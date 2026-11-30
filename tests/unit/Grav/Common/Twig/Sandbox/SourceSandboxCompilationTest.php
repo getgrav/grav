@@ -581,6 +581,46 @@ class SourceSandboxCompilationTest extends TestCase
     }
 
     /**
+     * The Form plugin's `forms/data.*` templates only `{% extends %}` its
+     * `forms/default/data.*` ones, and form email and save bodies include either
+     * name. Both are trusted partials, so a data template that switches escaping
+     * off (a tag content may not use) renders from an email body instead of the
+     * email going out with the raw Twig. A text partial is still escaped there.
+     *
+     * @dataProvider defaultFormDataPartialProvider
+     */
+    public function testDefaultFormDataPartials_RenderFromEmailBody(string $name, string $expected): void
+    {
+        $this->writeFormDataPartial($name);
+        $env = $this->env(['@EmailVar:body' => "{% include '" . $name . "' %}"]);
+        $form = new SourceSandboxForm('<b>Hi</b>');
+
+        self::assertSame($expected, $env->render('@EmailVar:body', ['form' => $form]));
+    }
+
+    public static function defaultFormDataPartialProvider(): array
+    {
+        return [
+            'forms/default/data.txt.twig' => ['forms/default/data.txt.twig', "Message: <b>Hi</b>\n"],
+            'forms/default/data.html.twig' => ['forms/default/data.html.twig', "Message: <b>Hi</b>\n"],
+            'forms/default/data.save.txt.twig' => ['forms/default/data.save.txt.twig', "Message: &lt;b&gt;Hi&lt;/b&gt;\n"],
+        ];
+    }
+
+    /**
+     * Another template in the same folder is not trusted: the same code included
+     * from an email body still runs under the sandbox and is refused.
+     */
+    public function testDefaultFormDataPartials_OtherFormsTemplatesStaySandboxed(): void
+    {
+        $this->writeFormDataPartial('forms/default/other.txt.twig');
+        $env = $this->env(['@EmailVar:body' => "{% include 'forms/default/other.txt.twig' %}"]);
+
+        $this->expectException(SecurityError::class);
+        $env->render('@EmailVar:body', ['form' => new SourceSandboxForm('Hi')]);
+    }
+
+    /**
      * Through Grav's own Twig: the Form plugin's default save body keeps writing
      * the submitted text as is, and page content that includes the same
      * template gets it escaped.
@@ -946,6 +986,14 @@ class SourceSandboxCompilationTest extends TestCase
             mkdir($this->dir . '/forms', 0777, true);
         }
         $this->writeTemplate('forms/data.save.txt.twig', "{%- autoescape false %}{% for field in form.fields %}{{ field.label }}: {{ form.value(field.name) ~ \"\\n\" }}{% endfor %}{%- endautoescape %}");
+    }
+
+    private function writeFormDataPartial(string $name): void
+    {
+        if (!is_dir(\dirname($this->dir . '/' . $name))) {
+            mkdir(\dirname($this->dir . '/' . $name), 0777, true);
+        }
+        $this->writeTemplate($name, "{%- autoescape false %}{% for field in form.fields %}{{ field.label }}: {{ form.value(field.name) ~ \"\\n\" }}{% endfor %}{%- endautoescape %}");
     }
 
     private function writeGadgets(): void
