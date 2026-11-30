@@ -1095,11 +1095,15 @@ class Pages
             return $children;
         }
 
-        if (!isset($this->sortOf($path)[$order_by])) {
-            $this->buildSort($path, $children, $order_by, $page->orderManual(), $sort_flags);
+        // Explicit sort flags get a per-request memo of their own, so they neither
+        // reuse nor replace the folder's stored order.
+        $key = $sort_flags === null ? $path : hash('xxh128', serialize([$path, $sort_flags]));
+        $built = $sort_flags === null ? $this->sortOf($path) : ($this->sort[$key] ?? []);
+        if (!isset($built[$order_by])) {
+            $this->buildSort($key, $children, $order_by, $page->orderManual(), $sort_flags);
         }
 
-        $sort = $this->sort[$path][$order_by];
+        $sort = $this->sort[$key][$order_by];
 
         if ($order_dir !== 'asc') {
             $sort = array_reverse($sort);
@@ -1126,7 +1130,7 @@ class Pages
 
         // The lookup key is a per-request memo, never a stored folder path, so
         // check memory only: asking the index store for it is always a miss.
-        $lookup = hash('xxh128', serialize([$items, $orderManual, $orderBy, $orderDir]));
+        $lookup = hash('xxh128', serialize([$items, $orderManual, $orderBy, $orderDir, $sort_flags]));
         if (!isset($this->sort[$lookup][$orderBy])) {
             $this->buildSort($lookup, $items, $orderBy, $orderManual, $sort_flags);
         }

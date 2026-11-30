@@ -400,7 +400,10 @@ final class SandboxDefaults
      * Templates that `{% include %}` in page content renders as a trusted
      * render on Grav's own variables, instead of under the sandbox. The Form
      * plugin's form template, and the data templates its stock `save` body and
-     * the Email plugin's default body include from sandboxed strings. See
+     * the Email plugin's default body include from sandboxed strings. The
+     * `forms/default/data.*` names are listed too: `forms/data.*` only
+     * `{% extends %}` them, so they are the same templates, and form emails and
+     * save bodies in the wild include either name. See
      * TwigEnvironment::includeFromContent(). Sites add more under
      * `security.twig_sandbox.trusted_partials`.
      *
@@ -413,6 +416,9 @@ final class SandboxDefaults
             'forms/data.html.twig',
             'forms/data.txt.twig',
             'forms/data.save.txt.twig',
+            'forms/default/data.html.twig',
+            'forms/default/data.txt.twig',
+            'forms/default/data.save.txt.twig',
         ];
     }
 
@@ -430,6 +436,7 @@ final class SandboxDefaults
     {
         return [
             'forms/data.save.txt.twig',
+            'forms/default/data.save.txt.twig',
         ];
     }
 

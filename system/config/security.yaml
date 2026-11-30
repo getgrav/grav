@@ -188,7 +188,8 @@ twig_sandbox:
   denied_properties: []
   # Templates that `{% include %}` in page content renders the way the theme
   # would, outside the sandbox, ADDED to the built-in defaults (the Form
-  # plugin's forms/form.html.twig and its forms/data.* templates, see
+  # plugin's forms/form.html.twig and its forms/data.* and forms/default/data.*
+  # templates, see
   # SandboxDefaults::trustedPartials). A listed partial gets Grav's own
   # variables (page, form, config, ...) and globals (grav); content can only
   # add plain values (text, numbers, lists) under names Grav does not set,
