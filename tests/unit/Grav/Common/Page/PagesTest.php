@@ -338,6 +338,20 @@ class PagesTest extends \PHPUnit\Framework\TestCase
         self::assertSame('Post 2|Post 10|', $template->render(['page' => $blog, 'flag' => 'SORT_NATURAL']));
     }
 
+    public function testSortWithFlagsKeepsTheFolderOrder(): void
+    {
+        $this->grav['config']->set('system.intl_enabled', false);
+        $blog = $this->pages->find('/blog');
+        $post = $this->pages->find('/blog/post-one');
+        $post->title('Post 10');
+        $this->pages->addPage($post);
+        $titles = fn(array $sorted): string => implode('|', array_map(fn($path) => $this->pages->get($path)->title(), array_keys($sorted)));
+
+        self::assertSame('Post 10|Post 2', $titles($this->pages->sort($blog, 'title', 'asc', SORT_STRING)));
+        self::assertSame('Post 2|Post 10', $titles($this->pages->sort($blog, 'title')));
+        self::assertSame('Post 2|Post 10', $titles($this->pages->sort($blog, 'title', 'asc', SORT_NATURAL)));
+    }
+
     public function testGetList(): void
     {
         $list = $this->pages->getList();

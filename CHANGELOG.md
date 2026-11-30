@@ -1,3 +1,9 @@
+# v2.2.36
+## 11/29/2026
+
+1. [](#bugfix)
+    * Collections sorted with different `sort_flags` in the same request each get their own order instead of reusing the first one's, and `Pages::sort()` with explicit flags no longer replaces the folder's stored order. Thanks @ZainnQureshii [#4431](https://github.com/getgrav/grav/pull/4431)
+
 # v2.2.35
 ## 11/24/2026
 
