@@ -1126,7 +1126,7 @@ class Pages
 
         // The lookup key is a per-request memo, never a stored folder path, so
         // check memory only: asking the index store for it is always a miss.
-        $lookup = hash('xxh128', serialize([$items, $orderManual, $orderBy, $orderDir]));
+        $lookup = hash('xxh128', serialize([$items, $orderManual, $orderBy, $orderDir, $sort_flags]));
         if (!isset($this->sort[$lookup][$orderBy])) {
             $this->buildSort($lookup, $items, $orderBy, $orderManual, $sort_flags);
         }

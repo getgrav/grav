@@ -318,6 +318,26 @@ class PagesTest extends \PHPUnit\Framework\TestCase
         self::assertSame($slugs(SORT_STRING), $slugs(['SORT_STRING', 'NO_SUCH_CONSTANT', 'PHP_OS']));
     }
 
+    public function testCollectionsUseTheirOwnSortFlags(): void
+    {
+        $this->grav['config']->set('system.intl_enabled', false);
+        $blog = $this->pages->find('/blog');
+        $post = $this->pages->find('/blog/post-one');
+        $post->title('Post 10');
+        $this->pages->addPage($post);
+
+        $twig = new \Twig\Environment(new \Twig\Loader\ArrayLoader());
+        $template = $twig->createTemplate(<<<'TWIG'
+            {% for child in page.collection({items: '@self.children', order: {by: 'title', sort_flags: [flag]}}) -%}
+                {{ child.title }}|
+            {%- endfor %}
+            TWIG);
+
+        self::assertSame('Post 2|Post 10|', $template->render(['page' => $blog, 'flag' => 'SORT_NATURAL']));
+        self::assertSame('Post 10|Post 2|', $template->render(['page' => $blog, 'flag' => 'SORT_STRING']));
+        self::assertSame('Post 2|Post 10|', $template->render(['page' => $blog, 'flag' => 'SORT_NATURAL']));
+    }
+
     public function testGetList(): void
     {
         $list = $this->pages->getList();
