@@ -1,8 +1,9 @@
 # v2.2.37
-## 12/02/2026
+## 12/03/2026
 
 1. [](#bugfix)
     * Signed-in users stay signed in on pages served with an accounts folder of their own, such as a sub-site with its own accounts. The check for a deleted account (2.2.34) looked the account up in the accounts folder of the request, didn't find it there, and signed the session out. It now checks the account file the session's account was read from, and an account under the same username in another accounts folder is no longer taken for the session's account
+    * Responsive images list each file in `srcset` at the width it actually has. With `resize()` before or after `derivatives()`, or with `@2x` files and a resize, the widths came from the original image, so a browser could pick a 320px file for a 640px slot. The list is also sorted by width, with one file per width [#4438](https://github.com/getgrav/grav/issues/4438)
 
 # v2.2.36
 ## 11/30/2026

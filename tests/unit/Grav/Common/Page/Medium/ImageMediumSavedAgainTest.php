@@ -160,7 +160,8 @@ class ImageMediumSavedAgainTest extends \Codeception\Test\Unit
         $src = $medium->resize(400, 100)->url(false);
         $srcset = $medium->srcset(false);
 
-        $this->assertStringEndsWith(', ' . $src . ' ' . $medium->get('width') . 'w', $srcset);
+        // src is the 400 wide file, listed at that width. getgrav/grav#4438.
+        $this->assertContains($src . ' 400w', explode(', ', $srcset));
         $this->assertSame($srcset, $medium->srcset(false));
         $this->assertSame($src, $medium->url());
     }

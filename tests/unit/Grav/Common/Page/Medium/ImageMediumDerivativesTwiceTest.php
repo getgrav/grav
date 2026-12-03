@@ -108,8 +108,9 @@ class ImageMediumDerivativesTwiceTest extends \Codeception\Test\Unit
             $sizes[(int) $width] = [$w, $h];
         }
 
-        // Every file is the same square crop, at its srcset width's share of 1188.
-        $this->assertSame([400 => [101, 101], 800 => [202, 202], 1188 => [300, 300]], $sizes);
+        // Every file is the same square crop, at its derivative's share of 1188,
+        // and listed at the width it came out. getgrav/grav#4438.
+        $this->assertSame([101 => [101, 101], 202 => [202, 202], 300 => [300, 300]], $sizes);
     }
 
     /**

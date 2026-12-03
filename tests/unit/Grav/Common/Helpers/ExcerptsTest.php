@@ -381,7 +381,8 @@ class ExcerptsTest extends \PHPUnit\Framework\TestCase
         // image, so every later embed of the shared medium lost its srcset.
         $folder = GRAV_ROOT . '/tests/fake/nested-site/user/pages/02.item2/02.item2-2/';
         $fixturePath = $folder . 'sample-image@2x.jpg';
-        copy($folder . 'sample-image.jpg', $fixturePath);
+        // Twice as wide: a copy at the same width is the same srcset candidate.
+        imagejpeg(imagescale(imagecreatefromjpeg($folder . 'sample-image.jpg'), 2048), $fixturePath);
 
         $this->page->media(new Media($this->page->getMediaFolder(), $this->page->getMediaOrder()));
 
