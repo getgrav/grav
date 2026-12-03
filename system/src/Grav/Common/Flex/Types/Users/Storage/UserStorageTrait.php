@@ -23,6 +23,10 @@ use function is_string;
  * change. Rows read from this storage carry a checksum of the stored account in `__META`, which stays with the object
  * (also when it is serialized). A save of such a row is refused (RuntimeException, code 409) when the stored account
  * is no longer the one the object was loaded from. Saves and removals hold the lock DataUser\User::save() takes.
+ *
+ * `__META` also records the account file the row was read from or written to (`account_file`). A site can use
+ * more than one accounts folder (a sub-site with accounts of its own), so whether the account still exists is
+ * checked against that file, not against the accounts folder of the request at hand.
  */
 trait UserStorageTrait
 {
@@ -35,6 +39,7 @@ trait UserStorageTrait
         $row = parent::loadRow($key);
         if (null !== $row && !isset($row['__ERROR'])) {
             $row['__META']['account_checksum'] = $this->getAccountChecksum($row);
+            $row['__META']['account_file'] = $this->getAccountFilename($key);
         }
 
         return $row;
@@ -68,6 +73,7 @@ trait UserStorageTrait
 
             // A later save of the same object compares against what was written now.
             $row['__META']['account_checksum'] = $this->readAccountChecksum((string)$row['__META']['storage_key']);
+            $row['__META']['account_file'] = $this->getAccountFilename((string)$row['__META']['storage_key']);
         } finally {
             $lock?->free();
         }

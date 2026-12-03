@@ -2576,7 +2576,8 @@ class Pages
             $index = $this->index;
             $lazy = false;
             if ($this->pages_cache_id) {
-                $store = $this->lazyIndexEnabled(count($this->index)) ? ($this->index_store ?? $this->openIndexStore($pages_dirs)) : null;
+                $wanted = $this->lazyIndexEnabled(count($this->index));
+                $store = $wanted ? ($this->index_store ?? $this->openIndexStore($pages_dirs)) : null;
                 if ($store && $store->rebuild($this->pages_cache_id, [
                     'pages' => $this->serializeIndex(),
                     'routes' => $this->routes,
@@ -2587,6 +2588,8 @@ class Pages
                     $this->index_store = $store;
                     $lazy = true;
                     $index = array_fill_keys(array_keys($this->index), true);
+                } elseif ($wanted) {
+                    $this->logIndexStoreUnavailable(count($this->index), $store !== null);
                 }
             }
 
@@ -2694,10 +2697,40 @@ class Pages
     }
 
     /**
+     * Say why a rebuild that should have written the lazy page index wrote the full pages cache instead.
+     *
+     * Only rebuilds get here, so this is logged once per change to the pages, not on every request.
+     *
+     * @param int $count Pages in the index.
+     * @param bool $opened True when the store opened but the rebuild could not be written.
+     * @return void
+     */
+    protected function logIndexStoreUnavailable(int $count, bool $opened): void
+    {
+        $setting = $this->grav['config']->get('system.pages.lazy_index', 'auto');
+        $setting = is_bool($setting) ? ($setting ? 'true' : 'false') : (string)$setting;
+
+        if ($opened) {
+            $reason = 'the index could not be written to cache/compiled/pages';
+        } elseif (PageIndexStore::engine() === null) {
+            $reason = 'no database engine is available: install the PHP pdo_sqlite extension (often packaged as php-sqlite3 or php-pdo_sqlite), or the database-yetisql plugin';
+        } else {
+            $reason = 'the index could not be opened in cache/compiled/pages';
+        }
+
+        $this->grav['log']->warning(sprintf(
+            'Pages: the lazy page index (system.pages.lazy_index: %s) is not used for these %d pages because %s. Every request loads the full pages cache instead.',
+            $setting,
+            $count,
+            $reason
+        ));
+    }
+
+    /**
      * Open the per-page index store backing the lazy regular pages index.
      * Returns null when the lazy index is off (see lazyIndexEnabled()), when
-     * Flex pages are active, or when no supported database engine (pdo_sqlite
-     * or YetiSQL) is available.
+     * Flex pages are active, or when no supported database engine (pdo_sqlite,
+     * or YetiSQL from the database-yetisql plugin) is available.
      *
      * @param array $pagesDirs
      * @param int|null $pageCount

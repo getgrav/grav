@@ -263,13 +263,43 @@ class ImageMedium extends Medium implements ImageMediaInterface, ImageManipulate
             return '';
         }
 
+        // Each width is read from the file the URL points at. The stored width
+        // is the one the medium was made with: a resize on this image reaches
+        // the alternatives at their share of it after their width was set, and
+        // never changes this image's own. getgrav/grav#4438.
         $srcset = [];
-        foreach ($this->alternatives as $ratio => $medium) {
-            $srcset[] = $medium->url($reset) . ' ' . $medium->get('width') . 'w';
+        foreach ($this->alternatives as $medium) {
+            $url = $medium->url($reset);
+            $srcset[$medium instanceof self ? $medium->savedWidth() : (int) $medium->get('width')] = $url;
         }
-        $srcset[] = $this->url($reset) . ' ' . $this->get('width') . 'w';
+        // One candidate per width, and this image takes it from an alternative
+        // that came out the same size: it is the `src` already downloaded.
+        $url = $this->url($reset);
+        $srcset[$this->savedWidth()] = $url;
+        ksort($srcset, SORT_NUMERIC);
 
-        return implode(', ', $srcset);
+        $entries = [];
+        foreach ($srcset as $width => $url) {
+            $entries[] = $url . ' ' . $width . 'w';
+        }
+
+        return implode(', ', $entries);
+    }
+
+    /**
+     * The width of the file url() last saved, or the stored width when it cannot be read.
+     *
+     * @return int
+     */
+    private function savedWidth(): int
+    {
+        $file = (string) $this->saved_image_path;
+        if ($file !== '' && !is_file($file)) {
+            $file = GRAV_ROOT . '/' . ltrim($file, '/');
+        }
+        $info = $file !== '' ? @getimagesize($file) : false;
+
+        return $info ? (int) $info[0] : (int) $this->get('width');
     }
 
     /**

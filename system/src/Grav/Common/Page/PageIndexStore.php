@@ -20,10 +20,12 @@ use Throwable;
  * a single-file SQL database, and Pages::get() hydrates only the pages a
  * request actually touches - the same shape Flex pages use for their index.
  *
- * The native pdo_sqlite driver is used when available, with the pure-PHP
- * YetiSQL engine as a fallback; when neither exists the caller keeps the
- * classic full-blob behavior. Rebuilds write a temporary file and atomically
- * rename it into place, so concurrent readers never see a partial index.
+ * The native pdo_sqlite driver is used when available. Without it, the
+ * pure-PHP YetiSQL engine is used when its classes are loaded: Grav does not
+ * ship it, the database-yetisql plugin does. When neither exists the caller
+ * keeps the classic full-blob behavior and Pages logs a warning on each
+ * rebuild. Rebuilds write a temporary file and atomically rename it into
+ * place, so concurrent readers never see a partial index.
  */
 final class PageIndexStore
 {
@@ -92,6 +94,17 @@ final class PageIndexStore
         }
 
         return new self($pdo, $file, $engine);
+    }
+
+    /**
+     * The database engine the store would use: 'sqlite', 'yetisql', or null when
+     * neither is available (or GRAV_PAGES_INDEX_ENGINE asks for one that is not).
+     *
+     * @return string|null
+     */
+    public static function engine(): ?string
+    {
+        return self::detectEngine();
     }
 
     /**

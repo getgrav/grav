@@ -40,7 +40,7 @@ home:
 pages:
   type: regular                                  # EXPERIMENTAL: Page type: regular or flex
   dirs: ['page://']                              # Advanced functionality, allows for multiple page paths
-  lazy_index: auto                               # Load pages, routes and taxonomy on demand from a per-page index (SQLite/YetiSQL) instead of one big cache blob: true, false, or auto (on for sites with 1,000 pages or more). Falls back to the blob automatically when no database engine is available
+  lazy_index: auto                               # Load pages, routes and taxonomy on demand from a per-page index (SQLite) instead of one big cache blob: true, false, or auto (on for sites with 1,000 pages or more). Needs the PHP pdo_sqlite extension, or the database-yetisql plugin on hosts without it. With neither, Grav uses the blob and logs a warning on each pages rebuild
   theme: quark2                                  # Default theme (defaults to "quark2" theme)
   order:
     by: default                                  # Order pages by "default", "alpha" or "date"

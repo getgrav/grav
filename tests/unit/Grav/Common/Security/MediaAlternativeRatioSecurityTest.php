@@ -58,7 +58,7 @@ class MediaAlternativeRatioSecurityTest extends \Codeception\Test\Unit
     }
 
     /**
-     * @return array<int, string>
+     * @return array<int, string> the size of each file by its srcset width
      */
     private function rendered(ImageMedium $medium): array
     {
@@ -78,12 +78,12 @@ class MediaAlternativeRatioSecurityTest extends \Codeception\Test\Unit
         $this->png('team.png', 40, 30);
         $this->png('team@2x.png', 80, 60);
 
-        self::assertSame([40 => '30x30', 80 => '60x60'], $this->rendered($this->medium('team.png')->cropZoom(30, 30)));
+        self::assertSame([30 => '30x30', 60 => '60x60'], $this->rendered($this->medium('team.png')->cropZoom(30, 30)));
         // The arguments of a Markdown image are strings.
-        self::assertSame([40 => '30x30', 80 => '60x60'], $this->rendered($this->medium('team.png')->forceResize('30', '30')));
+        self::assertSame([30 => '30x30', 60 => '60x60'], $this->rendered($this->medium('team.png')->forceResize('30', '30')));
         // A ratio that is not whole.
         $this->png('team@3x.png', 100, 75);
-        self::assertSame([40 => '30x30', 80 => '60x60', 100 => '75x75'], $this->rendered($this->medium('team.png')->cropZoom(30, 30)));
+        self::assertSame([30 => '30x30', 60 => '60x60', 75 => '75x75'], $this->rendered($this->medium('team.png')->cropZoom(30, 30)));
     }
 
     /**
@@ -98,7 +98,7 @@ class MediaAlternativeRatioSecurityTest extends \Codeception\Test\Unit
 
         $rendered = $this->rendered($this->medium('team.png')->{$action}(...$args));
 
-        self::assertSame([40 => '30x30', 80 => '60x60'], $rendered);
+        self::assertSame([30 => '30x30', 60 => '60x60'], $rendered);
     }
 
     public static function providerEnlargingActions(): array
@@ -116,9 +116,9 @@ class MediaAlternativeRatioSecurityTest extends \Codeception\Test\Unit
         $this->png('team.png', 40, 30);
         $this->png('team@2x.png', 1000, 250);
 
-        self::assertSame([40 => '30x23', 1000 => '750x188'], $this->rendered($this->medium('team.png')->cropResize(30, 30)));
+        self::assertSame([30 => '30x23', 750 => '750x188'], $this->rendered($this->medium('team.png')->cropResize(30, 30)));
         // A plain resize pads to the box, but no further than the image's own size.
-        self::assertSame([40 => '30x30', 1000 => '750x250'], $this->rendered($this->medium('team.png')->resize(30, 30)));
+        self::assertSame([30 => '30x30', 750 => '750x250'], $this->rendered($this->medium('team.png')->resize(30, 30)));
     }
 
     public function testSizeIsFollowedThroughAChainOfActions(): void
@@ -131,7 +131,7 @@ class MediaAlternativeRatioSecurityTest extends \Codeception\Test\Unit
 
         $rendered = $this->rendered($this->medium('team.png')->cropZoom(1, 30)->forceResize(30));
 
-        self::assertSame([40 => '30x900', 80 => '60x1800'], $rendered);
+        self::assertSame([30 => '30x900', 60 => '60x1800'], $rendered);
     }
 
     /**
@@ -147,7 +147,7 @@ class MediaAlternativeRatioSecurityTest extends \Codeception\Test\Unit
         $rendered = $this->rendered($this->medium('team.png')->{$action}(...$args));
 
         self::assertArrayNotHasKey(1, $rendered);
-        self::assertSame('60x60', $rendered[80]);
+        self::assertSame('60x60', $rendered[60]);
     }
 
     public static function providerSubPixelActions(): array
@@ -161,9 +161,9 @@ class MediaAlternativeRatioSecurityTest extends \Codeception\Test\Unit
         $this->png('team@2x.png', 80, 60);
 
         // Half of each file, not "50%" times the ratio.
-        self::assertSame([40 => '20x15', 80 => '40x30'], $this->rendered($this->medium('team.png')->resize('50%')));
-        self::assertSame([40 => '5x4', 80 => '10x8'], $this->rendered($this->medium('team.png')->cropResize('12.5%')));
-        self::assertSame([40 => '160x120', 80 => '320x240'], $this->rendered($this->medium('team.png')->forceResize('400%')));
+        self::assertSame([20 => '20x15', 40 => '40x30'], $this->rendered($this->medium('team.png')->resize('50%')));
+        self::assertSame([5 => '5x4', 10 => '10x8'], $this->rendered($this->medium('team.png')->cropResize('12.5%')));
+        self::assertSame([160 => '160x120', 320 => '320x240'], $this->rendered($this->medium('team.png')->forceResize('400%')));
         // Above the limit for the alternative only.
         $this->png('team@2x.png', 400, 300);
         self::assertSame([], $this->rendered($this->medium('team.png')->forceResize('400%')));
@@ -204,7 +204,7 @@ class MediaAlternativeRatioSecurityTest extends \Codeception\Test\Unit
         $this->png('team.png', 40, 30);
         $this->png('team@2x.png', 1000, 250);
 
-        self::assertSame([40 => '30x30', 1000 => '750x750'], $this->rendered($this->medium('team.png')->cropZoom(30, 30)));
+        self::assertSame([30 => '30x30', 750 => '750x750'], $this->rendered($this->medium('team.png')->cropZoom(30, 30)));
     }
     public function testFourTimesAlternativeStaysWithinTheCanvasLimit(): void
     {

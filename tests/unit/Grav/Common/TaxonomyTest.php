@@ -36,4 +36,30 @@ class TaxonomyTest extends \Codeception\Test\Unit
         $this->assertSame($map, $taxonomy->taxonomy('string'));
         $this->assertCount(0, $taxonomy->findTaxonomy(['config' => ['x']]));
     }
+    public function testEachPageKeepsItsOwnSlugInTheMap(): void
+    {
+        $this->grav['config']->set('site.taxonomies', ['category', 'tag']);
+        $taxonomy = new Taxonomy($this->grav);
+
+        $page = function (string $path, string $slug, array $terms): \Grav\Common\Page\Page {
+            $page = new \Grav\Common\Page\Page();
+            $page->path($path);
+            $page->slug($slug);
+            $page->taxonomy($terms);
+
+            return $page;
+        };
+
+        $taxonomy->addTaxonomy($page('/p/one', 'one', ['category' => ['news'], 'tag' => ['a', 'b']]));
+        $taxonomy->addTaxonomy($page('/p/two', 'two', ['category' => ['news'], 'tag' => ['b']]));
+        $taxonomy->addTaxonomy($page('/p/three', 'one', ['tag' => ['a']]));
+
+        $this->assertSame([
+            'category' => ['news' => ['/p/one' => ['slug' => 'one'], '/p/two' => ['slug' => 'two']]],
+            'tag' => [
+                'a' => ['/p/one' => ['slug' => 'one'], '/p/three' => ['slug' => 'one']],
+                'b' => ['/p/one' => ['slug' => 'one'], '/p/two' => ['slug' => 'two']],
+            ],
+        ], $taxonomy->taxonomy());
+    }
 }
