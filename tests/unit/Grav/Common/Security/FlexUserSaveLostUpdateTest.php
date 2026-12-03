@@ -332,6 +332,79 @@ class FlexUserSaveLostUpdateTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
+     * Pages served with an accounts folder of their own (a sub-site with its own accounts) don't find the accounts
+     * of the main site. The session's account still exists in its own folder, so the session stays signed in.
+     */
+    public function testSessionIsKeptWhereAnotherAccountsFolderIsUsed(): void
+    {
+        $this->create();
+
+        /** @var UserObject $sessionUser */
+        $sessionUser = unserialize(serialize($this->load()));
+        $sessionUser->authenticated = true;
+        $sessionUser->authorized = true;
+
+        $this->useAccountsFolder('school-accounts');
+        self::assertFalse($this->load()->exists());
+
+        $this->startSessionWith($sessionUser);
+
+        self::assertSame('enabled', $sessionUser->get('state'));
+        self::assertTrue($sessionUser->authorize('api.pages.write'));
+    }
+
+    /**
+     * An account under the same username in the other accounts folder belongs to somebody else: the session's copy
+     * neither takes its access nor is signed out because of it.
+     */
+    public function testSameUsernameInAnotherAccountsFolderIsNotTheSessionsAccount(): void
+    {
+        $this->create(['created' => 1700000000]);
+
+        /** @var UserObject $sessionUser */
+        $sessionUser = unserialize(serialize($this->load()));
+        $sessionUser->authenticated = true;
+        $sessionUser->authorized = true;
+
+        $this->useAccountsFolder('school-accounts');
+        $this->create(['created' => 1800000000, 'access' => ['admin' => ['super' => true]]]);
+
+        $this->startSessionWith($sessionUser);
+
+        self::assertSame('enabled', $sessionUser->get('state'));
+        self::assertTrue($sessionUser->authorize('api.pages.write'));
+        self::assertSame(self::ACCOUNT['access'], $sessionUser->get('access'));
+    }
+
+    /** Deleting the account still signs the session out while pages with another accounts folder are open. */
+    public function testDeletedAccountIsSignedOutWhereAnotherAccountsFolderIsUsed(): void
+    {
+        $this->create();
+
+        /** @var UserObject $sessionUser */
+        $sessionUser = unserialize(serialize($this->load()));
+        $sessionUser->authenticated = true;
+        $sessionUser->authorized = true;
+
+        $this->load()->delete();
+        $this->useAccountsFolder('school-accounts');
+
+        $this->startSessionWith($sessionUser);
+
+        self::assertSame('disabled', $sessionUser->get('state'));
+        self::assertFalse($sessionUser->authorize('api.pages.write'));
+    }
+
+    /** The account file is kept with the object, not written into the account. */
+    public function testAccountFileIsNotStored(): void
+    {
+        $this->create();
+
+        self::assertSame($this->path, $this->load()->getMetaData()['account_file'] ?? null);
+        self::assertArrayNotHasKey('account_file', $this->stored());
+    }
+
+    /**
      * A session opened before the account was deleted and a new account was created under the same username: the
      * stored account is not the one the session signed in to, so the session is signed out instead of taking the
      * new account's access.
@@ -457,6 +530,21 @@ class FlexUserSaveLostUpdateTest extends \PHPUnit\Framework\TestCase
             'keep missing, demoted' => [true, self::DEMOTED],
             'keep missing, no access left' => [true, []],
         ];
+    }
+
+    /** Serve the next requests with another accounts folder, as a sub-site with accounts of its own does. */
+    private function useAccountsFolder(string $name): void
+    {
+        $folder = substr($this->root, strlen(GRAV_ROOT) + 1) . '/' . $name;
+        @mkdir(GRAV_ROOT . '/' . $folder, 0777, true);
+
+        $locator = $this->grav['locator'];
+        $property = new ReflectionProperty($locator, 'schemes');
+        $schemes = $property->getValue($locator);
+        $schemes['account'] = ['' => [$folder]];
+        $property->setValue($locator, $schemes);
+        $locator->clearCache();
+        $this->path = GRAV_ROOT . '/' . $folder . '/editor.yaml';
     }
 
     private function startSessionWith(UserObject $user): void

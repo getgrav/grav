@@ -714,8 +714,10 @@ class UserObject extends FlexObject implements UserInterface, Countable
      */
     public function setLoadedFrom(UserObject $stored): void
     {
+        $storedMeta = $stored->getMetaData();
         $meta = $this->getMetaData();
-        $meta['account_checksum'] = $stored->getMetaData()['account_checksum'] ?? null;
+        $meta['account_checksum'] = $storedMeta['account_checksum'] ?? null;
+        $meta['account_file'] = $storedMeta['account_file'] ?? null;
         $this->setMetaData($meta);
     }
 

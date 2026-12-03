@@ -459,6 +459,10 @@ class Session extends \Grav\Framework\Session\Session
      * write the old values back. A session whose account was deleted after sign-in, or deleted and created
      * again under the same username, is signed out.
      *
+     * The account is looked for in the file it was read from. A site can serve some pages with an accounts
+     * folder of their own (a sub-site with its own accounts): there the accounts of the main site are not
+     * found, but they still exist, and an account under the same username is somebody else's account.
+     *
      * @return void
      */
     protected function refreshUser(): void
@@ -468,7 +472,16 @@ class Session extends \Grav\Framework\Session\Session
             if (!$user instanceof UserInterface) {
                 return;
             }
-            if (!$user->exists()) {
+
+            $file = $this->getAccountFile($user);
+            if (null !== $file) {
+                clearstatcache(true, $file);
+                $gone = !is_file($file);
+            } else {
+                // Copies stored in the session before the account file was recorded.
+                $gone = !$user->exists();
+            }
+            if ($gone) {
                 // Read from an account which is gone now. A user a plugin keeps only in the session is left alone.
                 if ($this->wasReadFromAccount($user)) {
                     $user->set('state', 'disabled');
@@ -482,6 +495,10 @@ class Session extends \Grav\Framework\Session\Session
             $accounts = Grav::instance()['accounts'];
             $stored = $accounts->load($user->username);
             if ($stored === $user || !$stored->exists()) {
+                return;
+            }
+            if (null !== $file && $this->getAccountFile($stored) !== $file) {
+                // Stored in another accounts folder than the one this request uses: not this session's account.
                 return;
             }
             if (is_callable([$stored, 'refresh'])) {
@@ -532,5 +549,25 @@ class Session extends \Grav\Framework\Session\Session
         }
 
         return $user instanceof User && $user->wasReadFromAccount();
+    }
+
+    /**
+     * The account file the session's copy of the account was read from, null if it isn't known.
+     *
+     * @param UserInterface $user
+     * @return string|null
+     */
+    protected function getAccountFile(UserInterface $user): ?string
+    {
+        if ($user instanceof UserObject) {
+            $file = $user->getMetaData()['account_file'] ?? null;
+        } elseif ($user instanceof User && $user->wasReadFromAccount()) {
+            $storage = $user->file();
+            $file = $storage && method_exists($storage, 'filename') ? $storage->filename() : null;
+        } else {
+            $file = null;
+        }
+
+        return is_string($file) && $file !== '' ? $file : null;
     }
 }

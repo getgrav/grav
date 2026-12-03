@@ -1,3 +1,9 @@
+# v2.2.37
+## 12/02/2026
+
+1. [](#bugfix)
+    * Signed-in users stay signed in on pages served with an accounts folder of their own, such as a sub-site with its own accounts. The check for a deleted account (2.2.34) looked the account up in the accounts folder of the request, didn't find it there, and signed the session out. It now checks the account file the session's account was read from, and an account under the same username in another accounts folder is no longer taken for the session's account
+
 # v2.2.36
 ## 11/30/2026
 
