@@ -199,7 +199,13 @@ class Page implements PageInterface, PageUuidInterface
             }
             $raw = [];
         }
-        $this->process = Security::applyProcessDefaults((array) $raw);
+        // Every page starts from the same defaults: share one array between them while it is unchanged.
+        static $process = null;
+        $defaults = Security::applyProcessDefaults((array) $raw);
+        if ($defaults !== $process) {
+            $process = $defaults;
+        }
+        $this->process = $process;
         $this->published = true;
     }
 
@@ -2986,6 +2992,7 @@ class Page implements PageInterface, PageUuidInterface
     public function taxonomy($var = null)
     {
         if ($var !== null) {
+            $original = $var;
             // Plain data only, as the casts below would list an object's private and protected properties.
             $var = Header::plainData($var);
             if (is_object($var)) {
@@ -3001,7 +3008,9 @@ class Page implements PageInterface, PageUuidInterface
             array_walk_recursive($var, static function (&$value) {
                 $value = (string) $value;
             });
-            $this->taxonomy = $var;
+            // A header taxonomy that is already plain lists of strings comes out of the
+            // normalizing unchanged: keep the header's own array, so the page holds one copy.
+            $this->taxonomy = $var === $original ? $original : $var;
         }
 
         return $this->taxonomy;

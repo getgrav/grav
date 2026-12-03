@@ -230,6 +230,51 @@ class PagesLazyIndexTest extends \PHPUnit\Framework\TestCase
         self::assertSame('blob', $this->request(null)->getIndexStats()['mode']);
     }
 
+    public function testMissingEngineFallsBackToTheBlobAndSaysWhy(): void
+    {
+        if (class_exists(\YetiDevWorks\YetiSQL\PDO::class)) {
+            self::markTestSkipped('YetiSQL is loaded, so asking for it finds an engine.');
+        }
+
+        // Asking for YetiSQL where it is not installed leaves no engine, as on a host without pdo_sqlite.
+        $_SERVER['GRAV_PAGES_INDEX_ENGINE'] = 'yetisql';
+        $handler = new \Monolog\Handler\TestHandler();
+        $this->grav['log']->pushHandler($handler);
+        try {
+            self::assertNull(PageIndexStore::engine());
+
+            self::assertSame('blob', $this->request(true)->getIndexStats()['mode']);
+            $warnings = array_values(array_filter($handler->getRecords(), static fn($record) => str_contains((string)$record['message'], 'lazy page index')));
+            self::assertCount(1, $warnings, 'The rebuild says why the lazy index is not used');
+            self::assertStringContainsString('pdo_sqlite', (string)$warnings[0]['message']);
+            self::assertStringContainsString('database-yetisql', (string)$warnings[0]['message']);
+
+            // The next request loads the blob without rebuilding, so it logs nothing.
+            $handler->clear();
+            self::assertSame('blob', $this->request(true)->getIndexStats()['mode']);
+            self::assertFalse($handler->hasWarningRecords());
+        } finally {
+            unset($_SERVER['GRAV_PAGES_INDEX_ENGINE']);
+            $this->grav['log']->popHandler();
+        }
+    }
+
+    public function testBlobChosenOnPurposeLogsNothing(): void
+    {
+        $handler = new \Monolog\Handler\TestHandler();
+        $this->grav['log']->pushHandler($handler);
+        try {
+            // Off, and 'auto' below the threshold: the blob is what was asked for.
+            self::assertSame('blob', $this->request(false)->getIndexStats()['mode']);
+            $this->grav['cache']->store = [];
+            $this->grav['config']->set('system.pages.lazy_index', 'auto');
+            self::assertSame('blob', $this->request(null)->getIndexStats()['mode']);
+            self::assertFalse($handler->hasWarningRecords());
+        } finally {
+            $this->grav['log']->popHandler();
+        }
+    }
+
     public function testDisabledIndexIgnoresAStoreFromAnEarlierRequest(): void
     {
         $this->request(true);
