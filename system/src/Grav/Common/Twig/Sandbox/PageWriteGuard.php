@@ -73,6 +73,17 @@ final class PageWriteGuard extends AbstractExtension implements NodeVisitorInter
         'translatedlanguages', 'untranslatedlanguages', 'url', 'value',
     ];
 
+    /**
+     * The keys content may read through value(), plus `header.*`. value() reads
+     * by key, and other keys answer from what content may not call: `content`
+     * and `frontmatter` are a page's raw source, and a Flex page answers any
+     * stored property by name. Checked on every page, the rendered one too.
+     */
+    public const VALUE_KEYS = [
+        'folder', 'header', 'media', 'media.audio', 'media.file', 'media.image', 'media.video', 'menu', 'name', 'order',
+        'ordering', 'published', 'route', 'slug', 'visible',
+    ];
+
     /** @var list<PageInterface> */
     private static array $rendering = [];
 
@@ -109,16 +120,23 @@ final class PageWriteGuard extends AbstractExtension implements NodeVisitorInter
             return $arguments;
         }
 
-        $key = array_key_last(self::$rendering);
-        if (null !== $key && $object === self::$rendering[$key]) {
-            return $arguments;
-        }
-
         // A name that is not a string is refused rather than turned into one here,
         // before the sandbox has checked its __toString().
         $method = \is_string($method) ? strtolower($method) : null;
-        if (null !== $method && !\in_array($method, self::SETTER_METHODS, true)) {
-            return $arguments;
+        $value = 'value' === $method;
+        if ($value) {
+            $name = $arguments[0] ?? null;
+            if (\is_string($name) && (\in_array($name, self::VALUE_KEYS, true) || str_starts_with($name, 'header.'))) {
+                return $arguments;
+            }
+        } else {
+            $key = array_key_last(self::$rendering);
+            if (null !== $key && $object === self::$rendering[$key]) {
+                return $arguments;
+            }
+            if (null !== $method && !\in_array($method, self::SETTER_METHODS, true)) {
+                return $arguments;
+            }
         }
 
         if (!$env->hasExtension(SandboxExtension::class) || !$env->getExtension(SandboxExtension::class)->isSandboxed($source)) {
@@ -127,7 +145,9 @@ final class PageWriteGuard extends AbstractExtension implements NodeVisitorInter
 
         $method ??= '(dynamic)';
         $error = new SecurityNotAllowedMethodError(
-            sprintf('Calling "%s" method with arguments on a page other than the one being rendered is not allowed.', $method),
+            $value
+                ? 'Calling "value" method on a page is allowed only for header and page fields.'
+                : sprintf('Calling "%s" method with arguments on a page other than the one being rendered is not allowed.', $method),
             $object::class,
             $method
         );

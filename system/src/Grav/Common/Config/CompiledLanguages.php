@@ -11,6 +11,7 @@ namespace Grav\Common\Config;
 
 use Grav\Common\File\CompiledYamlFile;
 use Grav\Common\Utils;
+use Grav\Framework\File\Formatter\YamlFormatter;
 use RocketTheme\Toolbox\File\YamlFile;
 use Throwable;
 use function array_key_exists;
@@ -190,7 +191,12 @@ class CompiledLanguages extends CompiledBase
                     // skips the per-file compiled cache: writing one per file cost more on a cold
                     // request than it saved on the rare rebuild after that language changes.
                     $file = YamlFile::instance($filename2);
-                    $data = Utils::arrayMergeRecursiveUnique($data, [$code => $file->content()]);
+                    // libyaml reads plain `YES:` / `NO:` keys as booleans; parse those files with
+                    // Symfony, the same way CompiledYamlFile::decode() does.
+                    if (function_exists('yaml_parse') && YamlFormatter::hasBooleanLikeKey((string)$file->raw())) {
+                        $file->settings(['native' => false]);
+                    }
+                    $data =Utils::arrayMergeRecursiveUnique($data, [$code => $file->content()]);
                     $file->free();
                 }
             }

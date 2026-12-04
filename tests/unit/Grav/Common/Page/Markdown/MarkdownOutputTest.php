@@ -238,6 +238,49 @@ class MarkdownOutputTest extends \PHPUnit\Framework\TestCase
         }
     }
 
+    public function testDateKeepsThePrecisionOfTheHeader(): void
+    {
+        $page = $this->page('/item1');
+        $previous = date_default_timezone_get();
+        date_default_timezone_set('Europe/Berlin');
+        try {
+            self::assertSame('2025-01-04', $this->output->editorialDate('2025-01-04', $page));
+            self::assertSame('2025-01-04T10:35:00+01:00', $this->output->editorialDate('2025-01-04 10:35', $page));
+            self::assertSame('2025-01-04', $this->output->editorialDate(gmmktime(0, 0, 0, 1, 4, 2025), $page));
+            self::assertNull($this->output->editorialDate(null, $page));
+            self::assertNull($this->output->editorialDate('', $page));
+        } finally {
+            date_default_timezone_set($previous);
+        }
+    }
+
+    public function testFrontmatterHasNoDateWithoutOneInTheHeader(): void
+    {
+        $page = $this->page('/item1');
+        unset($page->header()->date);
+
+        self::assertStringNotContainsString("\ndate:", $this->output->frontmatter($page));
+
+        $page->header()->date = '2025-01-04';
+        self::assertStringContainsString("\ndate: '2025-01-04'\n", $this->output->frontmatter($page));
+    }
+
+    public function testFrontmatterEventCanAddFields(): void
+    {
+        $page = $this->page('/item1');
+        $listener = static function ($event) {
+            $data = $event['frontmatter'];
+            $data['updated'] = '2026-12-04';
+            $event['frontmatter'] = $data;
+        };
+        $this->grav['events']->addListener('onMarkdownOutputFrontmatter', $listener);
+        try {
+            self::assertStringContainsString("\nupdated: '2026-12-04'\n", $this->output->frontmatter($page));
+        } finally {
+            $this->grav['events']->removeListener('onMarkdownOutputFrontmatter', $listener);
+        }
+    }
+
     public function testEstimateTokens(): void
     {
         self::assertSame(0, MarkdownOutput::estimateTokens(''));
