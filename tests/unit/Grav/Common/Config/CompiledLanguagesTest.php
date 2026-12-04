@@ -159,6 +159,17 @@ class CompiledLanguagesTest extends \PHPUnit\Framework\TestCase
         self::assertSame('b', $copy->get('it.A'));
     }
 
+    public function testBooleanLikeKeysInASingleLanguageFileStayStrings(): void
+    {
+        // libyaml reads unquoted `YES:` and `NO:` keys as booleans, so with the yaml extension the
+        // strings ended up under `1` and `0` and GRAV.YES / GRAV.NO were never translated.
+        file_put_contents($this->workDir . '/system/languages/fr.yaml', "GRAV:\n  YES: Oui\n  NO: Non\n");
+
+        $languages = $this->load();
+
+        self::assertSame(['YES' => 'Oui', 'NO' => 'Non'], $languages->get('fr.GRAV'));
+    }
+
     public function testAPlainLanguagesObjectIsUnchanged(): void
     {
         $languages = new Languages(['en' => ['A' => 'a']]);
