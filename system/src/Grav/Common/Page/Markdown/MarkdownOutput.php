@@ -19,8 +19,10 @@ use Grav\Common\Page\Collection;
 use Grav\Common\Page\Interfaces\PageInterface;
 use Grav\Common\Twig\Twig;
 use Grav\Common\Uri;
+use Grav\Common\Utils;
 use League\HTMLToMarkdown\Converter\TableConverter;
 use League\HTMLToMarkdown\HtmlConverter;
+use RocketTheme\Toolbox\Event\Event;
 use Symfony\Component\Yaml\Yaml;
 use Throwable;
 use function count;
@@ -185,9 +187,9 @@ class MarkdownOutput
             $data['lang'] = $page->language() ?: $language->getActive() ?: $language->getDefault();
         }
 
-        $date = $page->date();
-        if ($date) {
-            $data['date'] = date('Y-m-d', $date);
+        $date = $this->editorialDate($page->header()->date ?? null, $page);
+        if ($date !== null) {
+            $data['date'] = $date;
         }
 
         $description = $this->description($page);
@@ -200,7 +202,39 @@ class MarkdownOutput
             $data['taxonomy'] = $taxonomy;
         }
 
+        // Lets a site add or change fields, such as an editorial `updated` date from its own header field.
+        $event = new Event(['page' => $page, 'frontmatter' => $data]);
+        $this->grav->fireEvent('onMarkdownOutputFrontmatter', $event);
+        $data = is_array($event['frontmatter']) ? $event['frontmatter'] : $data;
+
         return "---\n" . Yaml::dump($data, 4, 2) . "---";
+    }
+
+    /**
+     * A date from the page header, at the precision it was written with: `2025-01-04` stays a
+     * calendar date, `2025-01-04 10:35` becomes ISO 8601 with the site's timezone offset. A page
+     * without a date in its header gets none, rather than the date its file was last changed.
+     *
+     * @param mixed $value
+     * @param PageInterface $page
+     * @return string|null
+     */
+    public function editorialDate($value, PageInterface $page): ?string
+    {
+        if (is_int($value)) {
+            // An unquoted YAML date is already a timestamp, at midnight UTC when it has no time.
+            return gmdate('H:i:s', $value) === '00:00:00' ? gmdate('Y-m-d', $value) : date('c', $value);
+        }
+        if (!is_string($value) || trim($value) === '') {
+            return null;
+        }
+
+        $timestamp = Utils::date2timestamp($value, $page->dateformat());
+        if (!$timestamp) {
+            return null;
+        }
+
+        return preg_match('/\d:\d\d/', $value) ? date('c', $timestamp) : date('Y-m-d', $timestamp);
     }
 
     /**
