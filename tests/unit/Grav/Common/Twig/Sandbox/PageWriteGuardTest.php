@@ -172,6 +172,51 @@ class PageWriteGuardTest extends TestCase
         );
     }
 
+    /**
+     * value() reads by key, and some keys answer from methods content may not
+     * call: `content` and `frontmatter` are a page's raw source.
+     *
+     * @dataProvider pageSourceReadProvider
+     */
+    public function testValueDoesNotReadThePageSource(string $content): void
+    {
+        $output = $this->process($this->page('/about'), $content);
+
+        self::assertStringStartsWith($content, $output, 'Refused content falls back to its source');
+    }
+
+    public static function pageSourceReadProvider(): array
+    {
+        return [
+            'frontmatter'   => ["{{ page.find('/blog').value('frontmatter') }}ok"],
+            'content'       => ["{{ page.find('/blog').value('content') }}ok"],
+            'own page'      => ["{{ page.value('content') }}ok"],
+            'mixed case'    => ["{{ page.find('/blog').VALUE('frontmatter') }}ok"],
+            'dynamic name'  => ["{% set m = 'val' ~ 'ue' %}{{ page.find('/blog').(m)('content') }}ok"],
+            'attribute()'   => ["{{ attribute(page.find('/blog'), 'value', ['frontmatter']) }}ok"],
+            'not a string'  => ["{{ page.find('/blog').value(['content']) }}ok"],
+        ];
+    }
+
+    public function testFlexPageValueDoesNotReadStoredProperties(): void
+    {
+        $twig = $this->twig();
+        $flex = new Flex([], ['object' => $this->grav['config']->get('system.flex', [])]);
+        $flex->addDirectoryType('pages', 'blueprints://flex/pages.yaml', ['enabled' => true]);
+        $flexPage = $flex->getDirectory('pages')->createObject(['header' => ['title' => 'Flex'], 'markdown' => 'Source'], 'flex');
+        $about = $this->page('/about');
+
+        foreach (['content', 'markdown', 'frontmatter'] as $key) {
+            $twig->setTemplate('@Page:guard-flex-value-' . $key, "{{ other.value('{$key}') }}");
+            try {
+                PageWriteGuard::rendering($about, fn () => $twig->twig()->render('@Page:guard-flex-value-' . $key, ['page' => $about, 'other' => $flexPage]));
+                self::fail("value('{$key}') on a Flex page must be refused");
+            } catch (SecurityNotAllowedMethodError $e) {
+                self::assertSame('value', $e->getMethodName());
+            }
+        }
+    }
+
     // =========================================================================
     // The guard itself
     // =========================================================================

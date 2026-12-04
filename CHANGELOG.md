@@ -1,7 +1,9 @@
 # v2.2.38
 ## 12/04/2026
 
-1. [](#bugfix)
+1. [](#security)
+    * Twig in page content can read a page's header and page fields through `value()`, but no longer its raw source (`value('content')`, `value('frontmatter')`) or a Flex page's other stored properties. Thanks @manus-pi
+2. [](#bugfix)
     * `GRAV.YES` and `GRAV.NO` are translated again when PHP has the yaml extension, so form emails show "Yes" (or "Ja", "Oui") instead of `GRAV.YES` for a ticked checkbox. Single-language files such as `system/languages/en.yaml` now get the same check for `YES:` / `NO:` keys as every other YAML file. Thanks @nerdyjan [#4440](https://github.com/getgrav/grav/issues/4440)
 
 # v2.2.37
