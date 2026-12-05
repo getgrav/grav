@@ -46,6 +46,9 @@ class Setup extends Data
     /** @var bool True if the environment name is just the host name sent by the client. */
     private $hostEnvironment = false;
 
+    /** @var string|null Shared name for the compiled cache files of hosts without an environment folder. */
+    private $cacheKey;
+
     /** @var array */
     protected $streams = [
         'user' => [
@@ -401,6 +404,20 @@ class Setup extends Data
     }
 
     /**
+     * Name used for this request's files in cache://compiled.
+     *
+     * It is the environment name, except for a host that only comes from the request and
+     * has no environment folder: those hosts share one name, so a client cannot create a
+     * new set of compiled files by sending a new Host header.
+     *
+     * @return string
+     */
+    public function cacheKey(): string
+    {
+        return $this->cacheKey ?? (string) $this->get('environment');
+    }
+
+    /**
      * @return $this
      * @throws RuntimeException
      * @throws InvalidArgumentException
@@ -536,10 +553,12 @@ class Setup extends Data
                 }
             }
 
-            // Folderless hosts share compiled caches for the same stream configuration.
-            // Keep the original host in Setup::$environment for environment folder lookups.
+            // Folderless hosts share compiled caches for the same stream configuration, so a
+            // client cannot create a new set of cache files by sending a new Host header.
+            // Only the cache file names change: `environment` keeps the host name, because
+            // sites and plugins read it (e.g. `config.environment` in Twig) to tell hosts apart.
             if ($this->hostEnvironment && !$this->get('streams.schemes.environment.prefixes.')) {
-                $this->set('environment', '@' . substr(md5(json_encode($this->get('streams.schemes'))), 0, 8));
+                $this->cacheKey = '@' . substr(md5(json_encode($this->get('streams.schemes'))), 0, 8);
             }
 
             if (!$locator->findResource('environment://config', true)) {
