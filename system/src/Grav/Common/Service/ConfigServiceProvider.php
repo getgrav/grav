@@ -104,7 +104,7 @@ class ConfigServiceProvider implements ServiceProviderInterface
         $cache = $locator->findResource('cache://compiled/blueprints', true, true);
 
         // Try to load cached file list to avoid filesystem scanning on every request
-        $files = static::loadCachedFileList($locator, $cache, 'blueprints', $setup->environment);
+        $files = static::loadCachedFileList($locator, $cache, 'blueprints', $setup->cacheKey());
 
         if ($files === null) {
             // Cache miss - scan filesystem for blueprint files
@@ -117,10 +117,10 @@ class ConfigServiceProvider implements ServiceProviderInterface
             $files += (new ConfigFileFinder)->setBase('themes')->locateInFolders($paths, 'blueprints');
 
             // Save file list cache for next request
-            static::saveCachedFileList($locator, $cache, 'blueprints', $setup->environment, $files);
+            static::saveCachedFileList($locator, $cache, 'blueprints', $setup->cacheKey(), $files);
 
             // Also invalidate the compiled blueprints cache to force rebuild
-            $masterBlueprints = "{$cache}/master-{$setup->environment}.php";
+            $masterBlueprints = "{$cache}/master-{$setup->cacheKey()}.php";
             if (file_exists($masterBlueprints)) {
                 @unlink($masterBlueprints);
             }
@@ -128,7 +128,7 @@ class ConfigServiceProvider implements ServiceProviderInterface
 
         $blueprints = new CompiledBlueprints($cache, $files, GRAV_ROOT);
 
-        return $blueprints->name("master-{$setup->environment}")->load();
+        return $blueprints->name("master-{$setup->cacheKey()}")->load();
     }
 
     /**
@@ -146,7 +146,7 @@ class ConfigServiceProvider implements ServiceProviderInterface
         $cache = $locator->findResource('cache://compiled/config', true, true);
 
         // Try to load cached file list to avoid filesystem scanning on every request
-        $files = static::loadCachedFileList($locator, $cache, 'config', $setup->environment);
+        $files = static::loadCachedFileList($locator, $cache, 'config', $setup->cacheKey());
 
         if ($files === null) {
             // Cache miss - scan filesystem for config files
@@ -159,10 +159,10 @@ class ConfigServiceProvider implements ServiceProviderInterface
             $files += (new ConfigFileFinder)->setBase('themes')->locateInFolders($paths);
 
             // Save file list cache for next request
-            static::saveCachedFileList($locator, $cache, 'config', $setup->environment, $files);
+            static::saveCachedFileList($locator, $cache, 'config', $setup->cacheKey(), $files);
 
             // Also invalidate the compiled config cache to force rebuild
-            $masterConfig = "{$cache}/master-{$setup->environment}.php";
+            $masterConfig = "{$cache}/master-{$setup->cacheKey()}.php";
             if (file_exists($masterConfig)) {
                 @unlink($masterConfig);
             }
@@ -171,7 +171,7 @@ class ConfigServiceProvider implements ServiceProviderInterface
         $compiled = new CompiledConfig($cache, $files, GRAV_ROOT);
         $compiled->setBlueprints(fn() => $container['blueprints']);
 
-        $config = $compiled->name("master-{$setup->environment}")->load();
+        $config = $compiled->name("master-{$setup->cacheKey()}")->load();
         $config->environment = $setup->environment;
 
         return $config;
@@ -198,7 +198,7 @@ class ConfigServiceProvider implements ServiceProviderInterface
         // Process languages only if enabled in configuration.
         if ($config->get('system.languages.translations', true)) {
             // Try to load cached file list to avoid filesystem scanning on every request
-            $files = static::loadCachedFileList($locator, $cache, 'languages', $setup->environment);
+            $files = static::loadCachedFileList($locator, $cache, 'languages', $setup->cacheKey());
 
             if ($files === null) {
                 // Cache miss - scan filesystem for language files
@@ -211,10 +211,10 @@ class ConfigServiceProvider implements ServiceProviderInterface
                 $files += (new ConfigFileFinder)->locateFiles($paths);
 
                 // Save file list cache for next request
-                static::saveCachedFileList($locator, $cache, 'languages', $setup->environment, $files);
+                static::saveCachedFileList($locator, $cache, 'languages', $setup->cacheKey(), $files);
 
                 // Also invalidate the compiled languages cache to force rebuild
-                $masterLanguages = "{$cache}/master-{$setup->environment}.php";
+                $masterLanguages = "{$cache}/master-{$setup->cacheKey()}.php";
                 if (file_exists($masterLanguages)) {
                     @unlink($masterLanguages);
                 }
@@ -223,7 +223,7 @@ class ConfigServiceProvider implements ServiceProviderInterface
 
         $languages = new CompiledLanguages($cache, $files, GRAV_ROOT);
 
-        return $languages->name("master-{$setup->environment}")->load();
+        return $languages->name("master-{$setup->cacheKey()}")->load();
     }
 
     /**
