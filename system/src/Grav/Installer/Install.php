@@ -345,6 +345,7 @@ ERR;
 
         $installResult = false;
         $rootFiles = [];
+        $replaceBin = false;
 
         try {
             if (null === $this->updater) {
@@ -374,10 +375,20 @@ ERR;
             // only pending, the copy fails, and the file vanishes when the request ends.
             $rootFiles = $this->packageRootFiles();
 
+            // bin/ is replaced below for the same reason. The old Installer deletes the
+            // folder and copies the new one in; on Windows that leaves bin/gpm, the
+            // script running this upgrade, pending delete, so the copy back fails and
+            // bin/gpm vanishes when the process exits (getgrav/grav#4443).
+            $ignores = array_merge($this->ignores, $rootFiles);
+            $replaceBin = is_dir($this->location . DS . 'bin') && !is_link(GRAV_ROOT . DS . 'bin');
+            if ($replaceBin) {
+                $ignores[] = 'bin';
+            }
+
             $installResult = Installer::install(
                 $this->zip ?? '',
                 GRAV_ROOT,
-                ['sophisticated' => true, 'overwrite' => true, 'ignore_symlinks' => true, 'ignores' => array_merge($this->ignores, $rootFiles)],
+                ['sophisticated' => true, 'overwrite' => true, 'ignore_symlinks' => true, 'ignores' => $ignores],
                 $this->location,
                 !($this->zip && is_file($this->zip))
             );
@@ -414,6 +425,98 @@ ERR;
                 $this->logInstallError($message);
             }
         }
+
+        if ($replaceBin) {
+            foreach (self::replaceFolder($this->location . DS . 'bin', GRAV_ROOT . DS . 'bin', self::runningScript()) as $name) {
+                $message = sprintf('Could not replace bin/%s, so the previous copy was kept.', $name);
+                $this->relayProgress('warning', $message, null);
+                $this->logInstallError($message);
+            }
+            foreach (glob(GRAV_ROOT . DS . 'bin' . DS . '*') ?: [] as $binFile) {
+                @chmod($binFile, 0755);
+            }
+        }
+
+        // The upgrade is not a success if it leaves the site without its command-line launchers.
+        clearstatcache();
+        $missing = [];
+        foreach (['grav', 'gpm', 'plugin'] as $launcher) {
+            if (is_file($this->location . DS . 'bin' . DS . $launcher) && !is_file(GRAV_ROOT . DS . 'bin' . DS . $launcher)) {
+                $missing[] = 'bin/' . $launcher;
+            }
+        }
+        if ($missing) {
+            $message = sprintf('The upgrade finished but left %s missing. Copy it from the update package by hand.', implode(', ', $missing));
+            $this->relayProgress('error', $message, null);
+            $this->logInstallError($message);
+            Installer::setError($message);
+        }
+    }
+
+    /**
+     * Replace a folder's files one by one with replaceFile(), without deleting the folder first.
+     *
+     * Files the package no longer ships are removed, as the old folder swap did, except
+     * the script running this upgrade: deleting it on Windows only marks it pending.
+     *
+     * @param string      $source
+     * @param string      $target
+     * @param string|null $running Real path of the running script, never removed.
+     * @param string      $prefix
+     * @return string[] Files that could not be replaced (the previous copy was kept).
+     */
+    private static function replaceFolder(string $source, string $target, ?string $running, string $prefix = ''): array
+    {
+        if (!is_dir($target) && !@mkdir($target, 0755, true) && !is_dir($target)) {
+            return [rtrim($prefix, '/') ?: basename($target)];
+        }
+
+        $failed = [];
+        $keep = [];
+        foreach (new \DirectoryIterator($source) as $file) {
+            if ($file->isDot() || $file->isLink()) {
+                continue;
+            }
+            $name = $file->getFilename();
+            $keep[$name] = true;
+            $path = $target . DS . $name;
+            if ($file->isDir()) {
+                $failed = array_merge($failed, self::replaceFolder($file->getPathname(), $path, $running, $prefix . $name . '/'));
+            } elseif (!self::replaceFile($file->getPathname(), $path)) {
+                $failed[] = $prefix . $name;
+            }
+        }
+
+        foreach (new \DirectoryIterator($target) as $file) {
+            if ($file->isDot() || isset($keep[$file->getFilename()])) {
+                continue;
+            }
+            $path = $file->getPathname();
+            if ($file->isDir() && !$file->isLink()) {
+                try {
+                    Folder::delete($path);
+                } catch (Throwable $e) {
+                    // Best effort, a leftover must not fail the upgrade.
+                }
+            } elseif (null === $running || realpath($path) !== $running) {
+                @unlink($path);
+            }
+        }
+
+        return $failed;
+    }
+
+    /**
+     * Real path of the script running this request (bin/gpm on the command line).
+     *
+     * @return string|null
+     */
+    private static function runningScript(): ?string
+    {
+        $script = get_included_files()[0] ?? ($_SERVER['SCRIPT_FILENAME'] ?? null);
+        $path = is_string($script) ? realpath($script) : false;
+
+        return $path ?: null;
     }
 
     /**

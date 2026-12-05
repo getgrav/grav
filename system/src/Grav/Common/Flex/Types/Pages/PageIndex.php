@@ -451,9 +451,9 @@ class PageIndex extends FlexPageIndex implements PageCollectionInterface
                 }
             }
 
-            // We couldn't find a translation, remove entry from the list.
+            // No file in any of these languages: keep the entry as it is, so a listing
+            // (Admin2's page list) still shows the page, as untranslated.
             if (!isset($code, $template)) {
-                unset($entries['key']);
                 continue;
             }
 

@@ -1,3 +1,11 @@
+# v2.2.40
+## 12/05/2026
+
+1. [](#bugfix)
+    * On a multi-language site, pages loaded in a language (the Admin2 page list, translated pages on the frontend) are served from the object cache again instead of being read from disk on every request, which made big folders several times slower. Thanks @slalabs [#4442](https://github.com/getgrav/grav/issues/4442)
+    * Self-upgrade on Windows no longer leaves the site without `bin/gpm`. The upgrade replaced the whole `bin` folder, and Windows only marks the running `bin/gpm` for deletion, so the new copy never arrived while the upgrade still reported success. `bin` is now updated file by file in place, and a missing `bin/grav`, `bin/gpm` or `bin/plugin` afterwards is reported as an error. Thanks @roybaum [#4443](https://github.com/getgrav/grav/issues/4443)
+    * A URL with a trailing slash below a file, such as `/index.php/de/` from an old Joomla or WordPress link, redirects again on hosts that set `open_basedir`, instead of returning an empty 500. Thanks @apxwn [#4441](https://github.com/getgrav/grav/issues/4441)
+
 # v2.2.39
 ## 12/05/2026
 

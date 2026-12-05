@@ -133,6 +133,27 @@ class InitializeProcessorTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
+     * A path below a file (`/index.php/de/`) under open_basedir: is_dir() on it raised a
+     * warning, which Grav turns into a 500 (#4441). Runs in a child process, because
+     * open_basedir can only be narrowed, never lifted again.
+     */
+    public function testAPathBelowAFileIsNotAFolderUnderOpenBasedir(): void
+    {
+        $root = rtrim(GRAV_WEBROOT, '/');
+        $code = 'define("GRAV_WEBROOT", ' . var_export($root, true) . ');'
+            . 'require ' . var_export(GRAV_ROOT . '/vendor/autoload.php', true) . ';'
+            . 'set_error_handler(static function ($n, $s) { echo "WARNING: $s"; exit(1); });'
+            . '$m = new ReflectionMethod(Grav\Common\Processors\InitializeProcessor::class, "isFolderOnDisk");'
+            . 'echo json_encode([$m->invoke(null, "/index.php/de"), $m->invoke(null, "/system/src"), $m->invoke(null, "/missing/de")]);';
+
+        $command = escapeshellarg(PHP_BINARY) . ' -n -d open_basedir=' . escapeshellarg($root) . ' -r ' . escapeshellarg($code) . ' 2>&1';
+        exec($command, $output, $status);
+
+        self::assertSame(0, $status, implode("\n", $output));
+        self::assertSame('[false,true,false]', implode('', $output));
+    }
+
+    /**
      * A path that would trip a naive prefix test if a base were involved. With no base
      * configured the new block is skipped entirely, so this must behave like any other.
      */
