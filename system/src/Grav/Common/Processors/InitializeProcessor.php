@@ -528,7 +528,18 @@ class InitializeProcessor extends ProcessorBase
             return false;
         }
 
-        return is_dir(GRAV_WEBROOT . '/' . $relative);
+        // Walk down one segment at a time so a path is never built below a file:
+        // with open_basedir set, is_dir('<root>/index.php/de') raises a warning that
+        // Grav's error handler turns into a 500 (#4441).
+        $path = GRAV_WEBROOT;
+        foreach (explode('/', $relative) as $segment) {
+            $path .= '/' . $segment;
+            if (!is_dir($path)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
