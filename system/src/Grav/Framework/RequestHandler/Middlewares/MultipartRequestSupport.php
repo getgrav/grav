@@ -9,6 +9,7 @@
 
 namespace Grav\Framework\RequestHandler\Middlewares;
 
+use Grav\Framework\Psr7\Response;
 use Grav\Framework\Psr7\UploadedFile;
 use Nyholm\Psr7\Stream;
 use Psr\Http\Message\ResponseInterface;
@@ -41,8 +42,28 @@ class MultipartRequestSupport implements MiddlewareInterface
         }
 
         $boundary = explode('; boundary=', $contentType, 2)[1] ?? '';
+        // RFC 2046 allows 1 to 70 characters; searching the body for a longer one can cost its length per body byte.
+        if ($boundary === '' || strlen($boundary) > 70) {
+            return $handler->handle($request->withParsedBody([])->withUploadedFiles([]));
+        }
+
         $parts = explode("--{$boundary}", $request->getBody()->getContents());
         $parts = array_slice($parts, 1, count($parts) - 2);
+
+        // Field and file names become array keys, so refuse more parts than PHP accepts in a POST.
+        $max = $this->getMaxParts();
+        if (count($parts) > $max) {
+            $body = json_encode([
+                'status' => 413,
+                'title' => 'Payload Too Large',
+                'detail' => sprintf('The multipart body has more than the %d parts allowed.', $max),
+            ]);
+
+            return new Response(413, [
+                'Content-Type' => 'application/problem+json',
+                'Cache-Control' => 'no-store, max-age=0',
+            ], (string) $body);
+        }
 
         $params = [];
         $files = [];
@@ -54,6 +75,22 @@ class MultipartRequestSupport implements MiddlewareInterface
     }
 
     /**
+     * Most parts one body may have: the limit PHP has for multipart POST requests.
+     *
+     * @return int
+     */
+    protected function getMaxParts(): int
+    {
+        $max = ini_get('max_multipart_body_parts');
+        if ($max === false || (int) $max < 0) {
+            // Not set: PHP allows as many parts as it allows fields and files.
+            $max = (int) ini_get('max_input_vars') + (int) ini_get('max_file_uploads');
+        }
+
+        return max(0, (int) $max);
+    }
+
+    /**
      * @param array $params
      * @param array $files
      * @param string $part
@@ -62,20 +99,26 @@ class MultipartRequestSupport implements MiddlewareInterface
     protected function processPart(array &$params, array &$files, string $part): void
     {
         $part = ltrim($part, "\r\n");
-        [$rawHeaders, $body] = explode("\r\n\r\n", $part, 2);
+        $sections = explode("\r\n\r\n", $part, 2);
+        if (count($sections) !== 2) {
+            return;
+        }
+        [$rawHeaders, $body] = $sections;
 
-        // Parse headers.
-        $rawHeaders = explode("\r\n", $rawHeaders);
-        $headers = array_reduce(
-            $rawHeaders,
-            static function (array $headers, $header) {
-                [$name, $value] = explode(':', $header);
-                $headers[strtolower($name)] = ltrim($value, ' ');
-
-                return $headers;
-            },
-            []
-        );
+        // Parse headers in place and retain colons in their values.
+        $headers = [];
+        foreach (explode("\r\n", $rawHeaders) as $header) {
+            $fields = explode(':', $header, 2);
+            if (count($fields) !== 2 || $fields[0] === '') {
+                continue;
+            }
+            [$name, $value] = $fields;
+            $name = strtolower($name);
+            // Keep the headers read below only: a name chosen by the client must not become an array key.
+            if ($name === 'content-disposition' || $name === 'content-type') {
+                $headers[$name] = ltrim($value, ' ');
+            }
+        }
 
         if (!isset($headers['content-disposition'])) {
             return;
@@ -83,14 +126,19 @@ class MultipartRequestSupport implements MiddlewareInterface
 
         // Parse content disposition header.
         $contentDisposition = $headers['content-disposition'];
-        preg_match('/^(.+); *name="([^"]+)"(; *filename="([^"]+)")?/', $contentDisposition, $matches);
+        preg_match('/^(.+); *name="([^"]+)"(; *filename="([^"]+)")?/', (string) $contentDisposition, $matches);
+        if (!isset($matches[2])) {
+            return;
+        }
         $name = $matches[2];
         $filename = $matches[4] ?? null;
 
         if ($filename !== null) {
+            // Drop any client-supplied path, as PHP does for POST uploads in $_FILES.
+            $filename = basename(str_replace('\\', '/', $filename));
             $stream = Stream::create($body);
             $this->addFile($files, $name, new UploadedFile($stream, strlen($body), UPLOAD_ERR_OK, $filename, $headers['content-type'] ?? null));
-        } elseif (strpos($contentDisposition, 'filename') !== false) {
+        } elseif (str_contains((string) $contentDisposition, 'filename')) {
             // Not uploaded file.
              $stream = Stream::create('');
             $this->addFile($files, $name, new UploadedFile($stream, 0, UPLOAD_ERR_NO_FILE));

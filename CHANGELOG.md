@@ -1,3 +1,9 @@
+# v1.7.53.13
+## 12/04/2026
+
+1. [](#bugfix)
+    * [security] Multipart `PUT` requests with more parts than PHP allows in a POST are refused, an empty or over-long boundary is ignored, and only the part headers Grav reads are kept
+
 # v1.7.53.12
 ## 11/24/2026
 
