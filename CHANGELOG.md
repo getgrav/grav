@@ -2,6 +2,7 @@
 ## 12/05/2026
 
 1. [](#bugfix)
+    * On a multi-language site, pages loaded in a language (the Admin2 page list, translated pages on the frontend) are served from the object cache again instead of being read from disk on every request, which made big folders several times slower. Thanks @slalabs [#4442](https://github.com/getgrav/grav/issues/4442)
     * A URL with a trailing slash below a file, such as `/index.php/de/` from an old Joomla or WordPress link, redirects again on hosts that set `open_basedir`, instead of returning an empty 500. Thanks @apxwn [#4441](https://github.com/getgrav/grav/issues/4441)
 
 # v2.2.39

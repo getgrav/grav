@@ -868,6 +868,11 @@ class FlexDirectory implements FlexDirectoryInterface
                         $objectMeta = $value['__META'] ?? [];
                     }
                     $indexMeta = $index->getMetaData($key);
+                    if (!$indexMeta && ($pos = strpos($key, '|')) !== false) {
+                        // A translated page key (`folder|template.lang`) is not in the index: the folder's
+                        // entry is, and its checksum covers every file in the folder, translations included.
+                        $indexMeta = $index->getMetaData(substr($key, 0, $pos));
+                    }
 
                     $indexChecksum = $indexMeta['checksum'] ?? $indexMeta['storage_timestamp'] ?? null;
                     $objectChecksum = $objectMeta['checksum'] ?? $objectMeta['storage_timestamp'] ?? null;
