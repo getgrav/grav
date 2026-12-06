@@ -1,3 +1,9 @@
+# v2.2.41
+## 12/05/2026
+
+1. [](#improved)
+    * Updated `rhukster/dom-sanitizer` to 1.0.21, which scheme-checks more URL attributes and always removes `srcdoc`
+
 # v2.2.40
 ## 12/05/2026
 
