@@ -25,6 +25,10 @@ use Grav\Console\Cli\SchedulerCommand;
 use Grav\Console\Cli\SecurityCommand;
 use Grav\Console\Cli\ServerCommand;
 use Grav\Console\Cli\YamlLinterCommand;
+use Symfony\Component\Console\Input\InputDefinition;
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
+use Symfony\Component\Console\Output\OutputInterface;
 
 /**
  * Class GravApplication
@@ -54,5 +58,39 @@ class GravApplication extends Application
             new PageSystemValidatorCommand(),
             new PageIdsCommand(),
         ]);
+    }
+
+    /**
+     * @param InputInterface $input
+     * @param OutputInterface $output
+     * @return int
+     */
+    public function doRun(InputInterface $input, OutputInterface $output): int
+    {
+        if ($input->hasParameterOption('--version-only', true)) {
+            $output->writeln($this->getVersion());
+
+            return 0;
+        }
+
+        return parent::doRun($input, $output);
+    }
+
+    /**
+     * @return InputDefinition
+     */
+    protected function getDefaultInputDefinition(): InputDefinition
+    {
+        $inputDefinition = parent::getDefaultInputDefinition();
+        $inputDefinition->addOption(
+            new InputOption(
+                '--version-only',
+                '',
+                InputOption::VALUE_NONE,
+                'Display only the Grav version'
+            )
+        );
+
+        return $inputDefinition;
     }
 }
