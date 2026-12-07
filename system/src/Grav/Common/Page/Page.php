@@ -440,14 +440,19 @@ class Page implements PageInterface, PageUuidInterface
         $name = substr((string) $this->name, 0, -strlen($this->extension()));
         $dir = $this->path . DS . $this->folder . DS;
 
-        // Prefer the target language file; fall back through the default language
-        // file and the language-agnostic file, matching Grav's content fallback so
-        // an untranslated ancestor inherits the slug the reader would actually see.
-        $candidates = ["{$name}.{$languageCode}.md"];
-        if ($languageCode !== $defaultCode) {
-            $candidates[] = "{$name}.{$defaultCode}.md";
+        // Prefer the target language file, then walk the same fallback chain Grav
+        // uses to load the page in that language (`languages.content_fallback`,
+        // e.g. fr-ca -> fr-fr -> en-us, then the language-agnostic file), so an
+        // untranslated node gets the slug the reader would actually be served.
+        /** @var Language $language */
+        $language = Grav::instance()['language'];
+        $candidates = [];
+        foreach ($language->getFallbackPageExtensions(null, $languageCode) as $extension) {
+            $candidates[] = $name . $extension;
         }
-        $candidates[] = "{$name}.md";
+        if (!$candidates) {
+            $candidates = ["{$name}.{$languageCode}.md", "{$name}.{$defaultCode}.md", "{$name}.md"];
+        }
 
         $slug = null;
         $routesDefault = null;
