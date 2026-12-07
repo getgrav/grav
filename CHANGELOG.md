@@ -3,6 +3,9 @@
 
 1. [](#improved)
     * Updated `rhukster/dom-sanitizer` to 1.0.21, which scheme-checks more URL attributes and always removes `srcdoc`
+1. [](#bugfix)
+    * A page's route in another language (used for hreflang tags and language switcher links) now follows `languages.content_fallback`. A language without its own page files, such as `fr-ca` falling back to `fr-fr`, got the default language's slug instead of the fallback language's one, so its hreflang link pointed at a URL that returns 404
+    * A URL with both a language prefix and `?lang=`, such as `/en-gb/features?lang=en-us`, returns the page again instead of a 404. `?lang=` still sets the language, but the prefix was left on the route
 
 # v2.2.40
 ## 12/05/2026
