@@ -2,6 +2,7 @@
 ## 12/05/2026
 
 1. [](#improved)
+    * `bin/grav install` falls back between `master` and `main` when a `.dependencies` branch is missing, so skeletons and older dependency files keep installing now that the Grav repos have renamed their stable branch to `main`
     * Updated `rhukster/dom-sanitizer` to 1.0.21, which scheme-checks more URL attributes and always removes `srcdoc`
 1. [](#bugfix)
     * A page's route in another language (used for hreflang tags and language switcher links) now follows `languages.content_fallback`. A language without its own page files, such as `fr-ca` falling back to `fr-fr`, got the default language's slug instead of the fallback language's one, so its hreflang link pointed at a URL that returns 404

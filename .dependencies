@@ -2,11 +2,11 @@ git:
     problems:
         url: https://github.com/getgrav/grav-plugin-problems
         path: user/plugins/problems
-        branch: master
+        branch: main
     error:
         url: https://github.com/getgrav/grav-plugin-error
         path: user/plugins/error
-        branch: master
+        branch: main
     github-markdown-alerts:
         url: https://github.com/trilbymedia/grav-plugin-github-markdown-alerts
         path: user/plugins/github-markdown-alerts
@@ -14,7 +14,7 @@ git:
     shortcode-core:
         url: https://github.com/getgrav/grav-plugin-shortcode-core
         path: user/plugins/shortcode-core
-        branch: master
+        branch: main
     quark2:
         url: https://github.com/getgrav/grav-theme-quark2
         path: user/themes/quark2
