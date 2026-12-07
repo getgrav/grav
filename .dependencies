@@ -2,19 +2,19 @@ git:
     problems:
         url: https://github.com/getgrav/grav-plugin-problems
         path: user/plugins/problems
-        branch: master
+        branch: main
     error:
         url: https://github.com/getgrav/grav-plugin-error
         path: user/plugins/error
-        branch: master
+        branch: main
     markdown-notices:
         url: https://github.com/getgrav/grav-plugin-markdown-notices
         path: user/plugins/markdown-notices
-        branch: master
+        branch: main
     quark:
         url: https://github.com/getgrav/grav-theme-quark
         path: user/themes/quark
-        branch: master
+        branch: main
 links:
     problems:
         src: grav-plugin-problems
