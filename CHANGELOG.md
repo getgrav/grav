@@ -1,6 +1,8 @@
 # v2.2.41
-## 12/05/2026
+## 12/07/2026
 
+1. [](#new)
+    * `bin/grav --version-only` prints just the Grav version number, for scripts that need it without parsing `bin/grav -V`. Thanks @NginxL [#4444](https://github.com/getgrav/grav/issues/4444)
 1. [](#improved)
     * `bin/grav install` falls back between `master` and `main` when a `.dependencies` branch is missing, so skeletons and older dependency files keep installing now that the Grav repos have renamed their stable branch to `main`
     * Updated `rhukster/dom-sanitizer` to 1.0.21, which scheme-checks more URL attributes and always removes `srcdoc`
