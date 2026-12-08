@@ -419,6 +419,35 @@ class PagesTest extends \PHPUnit\Framework\TestCase
         );
     }
 
+    public function testTranslatedRouteFollowsContentFallback(): void
+    {
+        /** @var UniformResourceLocator $locator */
+        $locator = $this->grav['locator'];
+        $folder = $locator->findResource('tests://');
+
+        $language = $this->grav['language'];
+        $config = $this->grav['config'];
+        $languages = $language->getLanguages();
+        $fallback = $config->get('system.languages.content_fallback');
+
+        try {
+            // fr-ca has no page files of its own and falls back to fr (then en), so its
+            // route must use the fr slug Grav actually serves, not the default-language one.
+            $language->setLanguages(array_merge($languages, ['fr-ca']));
+            $config->set('system.languages.content_fallback', ['fr-ca' => 'fr,en']);
+            $language->resetFallbackPageExtensions();
+
+            $page = $this->pages->get($folder . '/fake/simple-site/user/pages/07.localized-category/01.item');
+            $this->assertInstanceOf(PageInterface::class, $page);
+            $this->assertSame('/categorie-localisee/article', $page->translatedRoute('fr-ca'));
+            $this->assertSame('/localized-category/item', $page->translatedRoute('en'));
+        } finally {
+            $language->setLanguages($languages);
+            $config->set('system.languages.content_fallback', $fallback);
+            $language->resetFallbackPageExtensions();
+        }
+    }
+
     public function testGetTypes(): void
     {
     }

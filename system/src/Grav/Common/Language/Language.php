@@ -266,6 +266,13 @@ class Language
                         $this->grav['session']->active_language = $this->active;
                     }
 
+                    // ?lang= wins over a language prefix in the URL, but the prefix still has
+                    // to come off the route: /en-gb/features?lang=en-us is /features, not a
+                    // page called "en-gb/features" (which 404s).
+                    if (preg_match($regex, $uri, $matches)) {
+                        $uri = preg_replace("/\\" . $matches[1] . '/', '', $uri, 1);
+                    }
+
                     return $uri;
                 }
             }
