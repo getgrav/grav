@@ -151,6 +151,126 @@ abstract class Folder
     }
 
     /**
+     * realpath(), with a fallback for an existing path realpath() cannot resolve.
+     *
+     * On Windows, PHP's realpath() looks up every folder of the path with
+     * FindFirstFileExW(), which needs permission to list the folder above it.
+     * Shared IIS hosts commonly deny that for the folders above the site, so
+     * realpath() returns false for every path in the site while file_exists()
+     * still works (#4455). For such a path the fallback returns it with `.` and
+     * `..` resolved lexically and the platform's separators; symlinks stay
+     * unresolved. Relative paths and stream URLs get no fallback.
+     *
+     * @param string $path
+     * @return string|false False when the path does not exist.
+     */
+    public static function realpath(string $path): string|false
+    {
+        if ($path === '' || str_contains($path, "\0")) {
+            return false;
+        }
+
+        $real = realpath($path);
+        if ($real !== false) {
+            return $real;
+        }
+
+        // Normalize first: a stream URL is not absolute and never reaches file_exists().
+        $normalized = static::normalizeAbsolutePath($path);
+
+        return $normalized !== false && file_exists($normalized) ? $normalized : false;
+    }
+
+    /**
+     * Resolve `.` and `..` in an absolute path without touching the file system.
+     *
+     * Returns false for a relative path, a stream URL, or a path whose `..`
+     * climbs above its root. On Windows the root is a drive (`D:\`) or a UNC
+     * share (`\\server\share`), and either separator is accepted.
+     *
+     * @param string $path
+     * @param string $separator The platform separator, for tests.
+     * @return string|false
+     */
+    public static function normalizeAbsolutePath(string $path, string $separator = DIRECTORY_SEPARATOR): string|false
+    {
+        if ($separator === '\\') {
+            // A backslash is a separator only on Windows; elsewhere it is part of a name.
+            $path = str_replace('\\', '/', $path);
+            if (preg_match('#^[A-Za-z]:/#', $path)) {
+                $root = substr($path, 0, 3);
+            } elseif (preg_match('#^//([^/]+)/([^/]+)#', $path, $matches) && !in_array($matches[1], ['.', '..', '?'], true) && !in_array($matches[2], ['.', '..'], true)) {
+                $root = $matches[0] . '/';
+            } else {
+                return false;
+            }
+        } elseif (str_starts_with($path, '/')) {
+            $root = '/';
+        } else {
+            return false;
+        }
+
+        $parts = [];
+        foreach (explode('/', substr($path, strlen($root))) as $part) {
+            if ($part === '' || $part === '.') {
+                continue;
+            }
+            // Windows drops trailing dots and spaces from a name, so `.. ` would
+            // climb a level that this loop doesn't see, and `:` opens a data
+            // stream. No real folder name has either, so give up on them.
+            if ($separator === '\\' && $part !== '..' && (str_contains($part, ':') || rtrim($part, '. ') !== $part)) {
+                return false;
+            }
+            if ($part === '..') {
+                if (!$parts) {
+                    return false;
+                }
+                array_pop($parts);
+                continue;
+            }
+            $parts[] = $part;
+        }
+
+        $normalized = $root . implode('/', $parts);
+
+        return $separator === '\\' ? str_replace('/', '\\', $normalized) : $normalized;
+    }
+
+    /**
+     * Whether $path is $base or a file or folder inside it. Pass resolved paths
+     * (see Folder::realpath()): this only compares strings.
+     *
+     * The separator after $base keeps a sibling (`site-old` next to `site`) from
+     * matching by prefix. On Windows the comparison ignores case, like its file
+     * system, and accepts either separator.
+     *
+     * @param string $path
+     * @param string $base
+     * @param bool $allowSelf Whether $path equal to $base counts.
+     * @param string $separator The platform separator, for tests.
+     * @return bool
+     */
+    public static function isWithin(string $path, string $base, bool $allowSelf = true, string $separator = DIRECTORY_SEPARATOR): bool
+    {
+        if ($path === '' || $base === '') {
+            return false;
+        }
+
+        if ($separator === '\\') {
+            $path = strtolower(str_replace('\\', '/', $path));
+            $base = strtolower(str_replace('\\', '/', $base));
+        }
+        $path = rtrim($path, '/');
+        $base = rtrim($base, '/');
+
+        if ($path === $base) {
+            return $allowSelf;
+        }
+
+        return str_starts_with($path, $base . '/');
+    }
+
+    /**
      * Get relative path between target and base path. If path isn't relative, return full path.
      *
      * @param string $path
