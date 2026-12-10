@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Common\Yaml;
 use Grav\Framework\File\Formatter\YamlFormatter;
@@ -38,7 +37,7 @@ class SimpleStorageLostUpdateTest extends \PHPUnit\Framework\TestCase
 
     protected function tearDown(): void
     {
-        Folder::delete($this->root);
+        TestFolder::delete($this->root);
         parent::tearDown();
     }
 

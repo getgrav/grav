@@ -1,13 +1,14 @@
 <?php
 
 use Codeception\Util\Fixtures;
+use Grav\Common\Flex\Types\Generic\GenericObject;
 use Grav\Common\Grav;
 use Grav\Framework\Flex\Flex;
 use Grav\Framework\Flex\FlexDirectory;
 
 /**
  * Flex pages list `key` in their search fields. A page has no `key` property, so the search has to
- * match the page key (its route) itself, while other Flex types keep searching as before.
+ * match the page key (its route) itself, as generic objects match their key; accounts keep searching as before.
  */
 class FlexPageSearchTest extends \PHPUnit\Framework\TestCase
 {
@@ -49,6 +50,15 @@ class FlexPageSearchTest extends \PHPUnit\Framework\TestCase
 
         self::assertSame(0.0, $user->searchProperty('key', 'jdoe'));
         self::assertGreaterThan(0, $user->search('someone@'));
+    }
+
+    public function testGenericObjectsMatchTheKey(): void
+    {
+        $object = new GenericObject(['title' => 'Hello'], 'abc-123', $this->directory('user-accounts'));
+
+        self::assertGreaterThan(0, $object->searchProperty('key', 'abc-1'));
+        self::assertSame(0.0, $object->searchProperty('key', 'zzz'));
+        self::assertGreaterThan(0, $object->searchProperty('title', 'hello'));
     }
 
     protected function directory(string $type): FlexDirectory

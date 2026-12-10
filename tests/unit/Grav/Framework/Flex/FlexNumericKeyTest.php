@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Framework\Flex\Flex;
 use Grav\Framework\Flex\FlexDirectory;
@@ -31,7 +30,7 @@ class FlexNumericKeyTest extends \PHPUnit\Framework\TestCase
 
     protected function tearDown(): void
     {
-        Folder::delete(GRAV_ROOT . '/' . $this->folder);
+        TestFolder::delete($this->folder);
         parent::tearDown();
     }
 

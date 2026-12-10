@@ -54,7 +54,7 @@ class UserIndex extends FlexIndex implements UserCollectionInterface
         // Load up-to-date index.
         $entries = parent::loadEntriesFromStorage($storage);
 
-        return static::updateIndexFile($storage, $index['index'], $entries, ['force_update' => $force]);
+        return static::updateIndexFile($storage, $index['index'], $entries, ['force_update' => $force, 'timestamp' => $index['timestamp'] ?? 0]);
     }
 
     /**

@@ -21,8 +21,10 @@ trait FlexRelationshipsTrait
     public function getRelationships(): Relationships
     {
         if (!isset($this->_relationships)) {
-            $blueprint = $this->getBlueprint();
-            $options = $blueprint->get('config/relationships', []);
+            // The directory config holds the entries the normaliser adds for relation fields, too.
+            $options = method_exists($this, 'getFlexDirectory')
+                ? (array)$this->getFlexDirectory()->getConfig('relationships', [])
+                : $this->getBlueprint()->get('config/relationships', []);
             $parent = FlexIdentifier::createFromObject($this);
 
             $this->_relationships = new Relationships($parent, $options);

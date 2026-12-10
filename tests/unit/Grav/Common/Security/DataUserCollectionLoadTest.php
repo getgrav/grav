@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Common\User\DataUser\User;
 use Grav\Common\User\DataUser\UserCollection;
@@ -52,7 +51,7 @@ class DataUserCollectionLoadTest extends \PHPUnit\Framework\TestCase
             $locator->addPath('account', $prefix, $paths, false, true);
         }
 
-        Folder::delete($this->accounts);
+        TestFolder::delete($this->accounts);
 
         parent::tearDown();
     }

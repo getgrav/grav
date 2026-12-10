@@ -28,6 +28,7 @@ use Grav\Framework\Flex\Interfaces\FlexDirectoryInterface;
 use Grav\Framework\Flex\Interfaces\FlexFormInterface;
 use Grav\Framework\Flex\Interfaces\FlexIndexInterface;
 use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
+use Grav\Framework\Flex\Interfaces\FlexQueryableStorageInterface;
 use Grav\Framework\Flex\Interfaces\FlexStorageInterface;
 use Grav\Framework\Flex\Storage\SimpleStorage;
 use Grav\Framework\Flex\Traits\FlexAuthorizeTrait;
@@ -39,6 +40,7 @@ use RuntimeException;
 use Symfony\Component\Cache\Psr16Cache;
 use function call_user_func_array;
 use function count;
+use function in_array;
 use function is_array;
 use Grav\Common\Flex\Types\Generic\GenericObject;
 use Grav\Common\Flex\Types\Generic\GenericCollection;
@@ -64,6 +66,10 @@ class FlexDirectory implements FlexDirectoryInterface
      * @phpstan-var FlexIndexInterface<FlexObjectInterface>[]
      */
     protected $indexes = [];
+    /** @var bool */
+    private $indexReloadDeferred = false;
+    /** @var bool */
+    private $indexReloadPending = false;
     /**
      * @var FlexCollectionInterface|null
      * @phpstan-var FlexCollectionInterface<FlexObjectInterface>|null
@@ -90,6 +96,13 @@ class FlexDirectory implements FlexDirectoryInterface
 
     /** @var string|null */
     private $_authorize;
+
+    /** @var bool True when the permission group was generated because the blueprint has no `config.admin`. */
+    private $derivedPermissions = false;
+    /** @var array<string,FlexRelation>|null */
+    private $relations;
+    /** @var string|false|null Label template, false when the directory has none. */
+    private $labelTemplate;
 
     /**
      * FlexDirectory constructor.
@@ -161,16 +174,224 @@ class FlexDirectory implements FlexDirectoryInterface
     public function getConfig(?string $name = null, $default = null)
     {
         if (null === $this->config) {
-            $config = $this->getBlueprintInternal()->get('config', []);
-            $config = is_array($config) ? array_replace_recursive($config, $this->defaults, $this->getDirectoryConfig($config['admin']['views']['configure']['form'] ?? $config['admin']['configure']['form'] ?? null)) : null;
+            $blueprint = $this->getBlueprintInternal();
+            $config = $blueprint->get('config', []);
             if (!is_array($config)) {
-                throw new RuntimeException('Bad configuration');
+                throw new RuntimeException(sprintf('Flex: Bad configuration in %s: `config` must be a list of settings', $this->describe()));
+            }
+
+            // Plugin defaults and the site's `user/config/flex/<type>.yaml` count as explicit settings: merge them into
+            // the blueprint's config first, then expand the short form around what is spelled out.
+            $configForm = $config['admin']['views']['configure']['form'] ?? $config['admin']['configure']['form'] ?? null;
+            $generatePermissions = FlexDirectoryConfig::derivesPermissions(['config' => $config]);
+            $config = array_replace_recursive($config, $this->defaults, $this->getDirectoryConfig($configForm));
+
+            // The generated `flex.<type>` group is for a short-form blueprint, which declares no admin config or storage
+            // of its own; permissions supplied by a plugin or the site config are explicit too and replace it. A
+            // storage set there does not count: `migrate-storage --switch` writes one for a short-form blueprint.
+            $generatePermissions = $generatePermissions && empty($config['admin']['permissions']);
+
+            $source = [
+                'title' => $blueprint->get('title'),
+                'icon' => $blueprint->get('icon'),
+                'label' => $blueprint->get('label'),
+                'export' => $blueprint->get('export'),
+                'storage' => $blueprint->get('storage'),
+                'config' => $config,
+                'form' => ['fields' => $blueprint->fields()],
+            ];
+            $this->derivedPermissions = $generatePermissions;
+            try {
+                $config = FlexDirectoryConfig::normalize($this->type, $source, $generatePermissions);
+            } catch (\InvalidArgumentException $e) {
+                throw $this->withContext($e, 'Bad configuration');
             }
 
             $this->config = new Config($config);
+            if (isset($config['data']['storage_unknown'])) {
+                $this->logUnknownStorage((string)$config['data']['storage_unknown']);
+            }
         }
 
         return null === $name ? $this->config : $this->config->get($name, $default);
+    }
+
+    /**
+     * Log that the storage type the directory asks for isn't registered, so it uses the default file storage.
+     *
+     * @param string $name
+     * @return void
+     */
+    protected function logUnknownStorage(string $name): void
+    {
+        try {
+            $grav = Grav::instance();
+            if (isset($grav['log'])) {
+                $grav['log']->warning(sprintf(
+                    'Flex: %s asks for storage type `%s`, which is not registered; using the default file storage user-data://flex-objects/%s.json instead',
+                    $this->type,
+                    $name,
+                    $this->type
+                ));
+            }
+        } catch (\Throwable) {
+            // No logger yet: the doctor still reports the fallback from `data.storage_unknown`.
+        }
+    }
+
+    /**
+     * Fields whose values every index entry carries: the relation fields and the fields with `index: true`, as dotted
+     * names. Filters, sorting, backlinks and delete checks on them read the index instead of the objects. Empty for
+     * storages that can't keep them (other than the file, folder and simple storages).
+     *
+     * @return string[]
+     */
+    public function getIndexFields(): array
+    {
+        $storage = $this->getStorage();
+
+        return method_exists($storage, 'getIndexFields') ? $storage->getIndexFields() : [];
+    }
+
+    /**
+     * Relation fields of the directory: `[dotted field name => multiple]`, from the `config.relationships` entries
+     * that have a `field`.
+     *
+     * @return array<string,bool>
+     */
+    public function getRelationFields(): array
+    {
+        $list = [];
+        foreach ($this->getRelations() as $relation) {
+            $list[$relation->field] = $relation->multiple;
+        }
+
+        return $list;
+    }
+
+    /**
+     * Forward relations of the directory (its relation fields), keyed by name.
+     *
+     * @return array<string,FlexRelation>
+     */
+    public function getRelations(): array
+    {
+        if (null === $this->relations) {
+            $list = [];
+            foreach ((array)$this->getConfig('relationships', []) as $name => $config) {
+                $relation = FlexRelation::fromConfig($this->type, (string)$name, $config);
+                if ($relation) {
+                    $list[$relation->name] = $relation;
+                }
+            }
+            $this->relations = $list;
+        }
+
+        return $this->relations;
+    }
+
+    /**
+     * @param string $name
+     * @return FlexRelation|null
+     */
+    public function getRelation(string $name): ?FlexRelation
+    {
+        return $this->getRelations()[$name] ?? null;
+    }
+
+    /**
+     * Display name of an object, as relations show it. Plain string substitution, never Twig, so it is cheap enough
+     * for every row:
+     *
+     * 1. the blueprint's top-level `label`, else `admin.edit.title.template` when it only uses
+     *    `{{ object.field ?? 'fallback' }}` placeholders (with filters, which are ignored; dotted fields work);
+     * 2. else the value of the `admin.list.title` field;
+     * 3. else the object's key.
+     *
+     * `$value` reads the fields instead of the object (`fn(string $field): mixed`), so a caller can leave out the
+     * ones its reader may not see: a field it answers null for counts as empty.
+     *
+     * @param FlexObjectInterface $object
+     * @param (callable(string): mixed)|null $value
+     * @return string
+     * @since 2.2.43 `$value`
+     */
+    public function getObjectLabel(FlexObjectInterface $object, ?callable $value = null): string
+    {
+        if (null === $this->labelTemplate) {
+            $template = $this->getBlueprintInternal()->get('label');
+            if (!is_string($template) || trim($template) === '') {
+                $template = $this->getConfig('admin.edit.title.template');
+            }
+            $this->labelTemplate = is_string($template) && static::isLabelTemplate($template) ? $template : false;
+        }
+
+        $label = $this->labelTemplate !== false ? static::renderLabel($this->labelTemplate, $object, $value) : '';
+        if ($label === '') {
+            $field = $this->getConfig('admin.list.title');
+            if (is_string($field) && $field !== '') {
+                $title = $value ? $value($field) : $object->getNestedProperty($field);
+                $label = is_scalar($title) && !is_bool($title) ? trim((string)$title) : '';
+            }
+        }
+
+        return $label !== '' ? $label : (string)$object->getKey();
+    }
+
+    /** Placeholder of an object label: `{{ object.field ?? 'fallback' | filter }}`. */
+    private const LABEL_PLACEHOLDER = '/\{\{\s*object\.([\w.]+)\s*(?:\?\?\s*\'([^\']*)\')?\s*(?:\|\s*\w+\s*)*\}\}/';
+
+    /**
+     * Whether a template only uses label placeholders (see {@see getObjectLabel()}).
+     *
+     * @param string $template
+     * @return bool
+     */
+    public static function isLabelTemplate(string $template): bool
+    {
+        $rest = preg_replace(self::LABEL_PLACEHOLDER, '', $template, -1, $count);
+
+        return $count > 0 && is_string($rest) && !str_contains($rest, '{{') && !str_contains($rest, '{%') && !str_contains($rest, '{#');
+    }
+
+    /**
+     * Render a label template against an object. Empty when no placeholder has a value or a fallback, so literal
+     * separators alone (`, `) never become a label.
+     *
+     * @param string $template
+     * @param FlexObjectInterface $object
+     * @param (callable(string): mixed)|null $value Reads a field instead of the object, see {@see getObjectLabel()}.
+     * @return string
+     * @since 2.2.43 `$value`
+     */
+    public static function renderLabel(string $template, FlexObjectInterface $object, ?callable $value = null): string
+    {
+        $resolved = false;
+        $read = $value ?? static fn (string $field): mixed => $object->getNestedProperty($field);
+        $label = preg_replace_callback(self::LABEL_PLACEHOLDER, static function (array $match) use ($read, &$resolved): string {
+            $value = $read($match[1]);
+            if (is_scalar($value) && !is_bool($value) && (string)$value !== '') {
+                $resolved = true;
+
+                return (string)$value;
+            }
+
+            $fallback = $match[2] ?? '';
+            if ($fallback === '') {
+                return '';
+            }
+            $resolved = true;
+            if (preg_match('/^[A-Z][A-Z0-9_]*(\.[A-Z0-9_]+)+$/', $fallback)) {
+                $translated = Grav::instance()['language']->translate($fallback);
+                if (is_string($translated) && $translated !== '') {
+                    return $translated;
+                }
+            }
+
+            return $fallback;
+        }, $template);
+
+        return $resolved && is_string($label) ? trim($label) : '';
     }
 
     /**
@@ -413,6 +634,11 @@ class FlexDirectory implements FlexDirectoryInterface
     public function getIndex(?array $keys = null, ?string $keyField = null): FlexIndexInterface
     {
         $keyField ??= '';
+        if (null !== $keys && $this->usesPartialIndex($keyField)) {
+            // A queryable storage reads the entries of these keys only, instead of every entry.
+            return $this->loadPartialIndex($keys, $keyField);
+        }
+
         $index = $this->indexes[$keyField] ?? $this->loadIndex($keyField);
         $index = clone $index;
 
@@ -440,9 +666,120 @@ class FlexDirectory implements FlexDirectoryInterface
         }
 
         $keyField ??= '';
+        if ($this->usesPartialIndex($keyField)) {
+            // A queryable storage reads the entry of this key only, instead of every entry.
+            return $this->loadPartialIndex([$key], $keyField)->get($key);
+        }
+
         $index = $this->indexes[$keyField] ?? $this->loadIndex($keyField);
 
         return $index->get($key);
+    }
+
+    /**
+     * Ask the storage for the keys matching a query, when it can answer queries itself (a database).
+     *
+     * Returns null when the storage isn't queryable or can't answer this query exactly: the caller then uses the
+     * full index (`getIndex()->filterBy()...`), which gives the same keys. Otherwise the index holds the result keys
+     * in result order, keyed by `key` as {@see getIndex()} is, and {@see FlexIndex::getQueryTotal()} gives the
+     * number of matches before offset and limit when the query asked for it.
+     *
+     * Permissions are not checked here, as in {@see getIndex()}: callers build the query from what their own checks
+     * allow.
+     *
+     * @param FlexStorageQuery $query
+     * @return FlexIndexInterface|null
+     * @phpstan-return FlexIndexInterface<FlexObjectInterface>|null
+     * @since 2.2.43
+     */
+    public function queryIndex(FlexStorageQuery $query): ?FlexIndexInterface
+    {
+        if (!$this->hasQueryableStorage()) {
+            return null;
+        }
+
+        $storage = $this->getStorage();
+        if (!$storage instanceof FlexQueryableStorageInterface) {
+            return null;
+        }
+
+        $result = $storage->query($query);
+        if (null === $result) {
+            return null;
+        }
+
+        $index = $this->loadPartialIndex($result->keys, '');
+        if ($index instanceof FlexIndex) {
+            $index->setQueryTotal($result->total);
+        }
+
+        return $index;
+    }
+
+    /**
+     * Whether the storage answers queries itself ({@see FlexQueryableStorageInterface}). Read from the configured
+     * class until the storage exists, so asking never creates the storage.
+     *
+     * @return bool
+     */
+    protected function hasQueryableStorage(): bool
+    {
+        if (null !== $this->storage) {
+            return $this->storage instanceof FlexQueryableStorageInterface;
+        }
+
+        $class = $this->getConfig('data.storage.class');
+
+        return is_string($class) && is_a($class, FlexQueryableStorageInterface::class, true);
+    }
+
+    /**
+     * Whether keys looked up by this key field load only their own entries: the storage is queryable, the full
+     * index isn't in memory already, and the key field is the object key (which is the storage key there).
+     *
+     * @param string $keyField
+     * @return bool
+     */
+    protected function usesPartialIndex(string $keyField): bool
+    {
+        return !isset($this->indexes['storage_key'])
+            && in_array($keyField, ['', 'key', 'storage_key'], true)
+            && $this->hasQueryableStorage();
+    }
+
+    /**
+     * An index of the given keys only, in the order given, built from the storage metadata of those keys (missing
+     * keys are left out). When the full index is in memory already, it is selected from that one instead.
+     * Never kept as the directory's index.
+     *
+     * @param array $keys
+     * @param string $keyField
+     * @return FlexIndexInterface
+     * @phpstan-return FlexIndexInterface<FlexObjectInterface>
+     */
+    protected function loadPartialIndex(array $keys, string $keyField): FlexIndexInterface
+    {
+        if (isset($this->indexes['storage_key'])) {
+            return $this->getIndex($keys, $keyField);
+        }
+
+        $keys = array_values(array_unique(array_map('strval', $keys)));
+        $meta = $keys ? $this->getStorage()->getMetaData($keys) : [];
+
+        $entries = [];
+        foreach ($keys as $key) {
+            $entry = $meta[$key] ?? null;
+            if (is_array($entry)) {
+                $entries[$key] = $entry;
+            }
+        }
+
+        $index = $this->createIndex($entries, 'storage_key');
+        if ($keyField !== 'storage_key') {
+            $index = $index->withKeyField($keyField ?: null);
+        }
+
+        return $index;
     }
 
     /**
@@ -461,7 +798,10 @@ class FlexDirectory implements FlexDirectoryInterface
                 /** @var Cache $gravCache */
                 $gravCache = $grav['cache'];
                 $config = $this->getConfig('object.cache.' . $namespace);
-                if (empty($config['enabled'])) {
+                // A queryable storage keeps its rows in a database other servers may write to, and reading them is
+                // a cheap query: a persistent index or object cache would only add staleness.
+                $memoryOnly = ($namespace === 'index' || $namespace === 'object') && $this->hasQueryableStorage();
+                if ($memoryOnly || empty($config['enabled'])) {
                     $cache = new MemoryCache('flex-objects-' . $this->getFlexType());
                     $cache->setValidation(false);
                 } else {
@@ -504,6 +844,12 @@ class FlexDirectory implements FlexDirectoryInterface
      */
     protected function getStorageCacheKey(Cache $cache): string
     {
+        $storage = $this->getStorage();
+        if ($storage instanceof FlexQueryableStorageInterface) {
+            // Not filesystem based: the storage names where its rows live.
+            return $cache->getSharedKey() . '-' . substr(md5($storage->getStorageId()), 0, 8);
+        }
+
         /** @var UniformResourceLocator $locator */
         $locator = Grav::instance()['locator'];
 
@@ -627,7 +973,7 @@ class FlexDirectory implements FlexDirectoryInterface
         /** @phpstan-var class-string $className */
         $className = $this->objectClassName ?: $this->getObjectClass();
         if (!is_a($className, FlexObjectInterface::class, true)) {
-            throw new \RuntimeException('Bad object class: ' . $className);
+            throw new \RuntimeException(sprintf('Flex: Bad object class %s in %s: it must implement FlexObjectInterface', $className, $this->describe()));
         }
 
         return new $className($row, $key, $this, $validate);
@@ -644,7 +990,7 @@ class FlexDirectory implements FlexDirectoryInterface
         /** phpstan-var class-string $className */
         $className = $this->collectionClassName ?: $this->getCollectionClass();
         if (!is_a($className, FlexCollectionInterface::class, true)) {
-            throw new \RuntimeException('Bad collection class: ' . $className);
+            throw new \RuntimeException(sprintf('Flex: Bad collection class %s in %s: it must implement FlexCollectionInterface', $className, $this->describe()));
         }
 
         return $className::createFromArray($entries, $this, $keyField);
@@ -661,7 +1007,7 @@ class FlexDirectory implements FlexDirectoryInterface
         /** @phpstan-var class-string $className */
         $className = $this->indexClassName ?: $this->getIndexClass();
         if (!is_a($className, FlexIndexInterface::class, true)) {
-            throw new \RuntimeException('Bad index class: ' . $className);
+            throw new \RuntimeException(sprintf('Flex: Bad index class %s in %s: it must implement FlexIndexInterface', $className, $this->describe()));
         }
 
         return $className::createFromArray($entries, $this, $keyField);
@@ -854,7 +1200,15 @@ class FlexDirectory implements FlexDirectoryInterface
             }
 
             if ($fetched) {
-                $index = $this->loadIndex('storage_key');
+                // A queryable storage checks the cached objects against the metadata of these keys, not the full index.
+                $storage = $this->getStorage();
+                $meta = null;
+                $index = null;
+                if (!isset($this->indexes['storage_key']) && $storage instanceof FlexQueryableStorageInterface) {
+                    $meta = $storage->getMetaData(array_map('strval', array_keys($fetched)));
+                } else {
+                    $index = $this->loadIndex('storage_key');
+                }
 
                 // Make sure cached objects are up to date: compare against index checksum/timestamp.
                 /**
@@ -867,8 +1221,8 @@ class FlexDirectory implements FlexDirectoryInterface
                     } else {
                         $objectMeta = $value['__META'] ?? [];
                     }
-                    $indexMeta = $index->getMetaData($key);
-                    if (!$indexMeta && ($pos = strpos($key, '|')) !== false) {
+                    $indexMeta = $index ? $index->getMetaData($key) : (array)($meta[$key] ?? []);
+                    if (!$indexMeta && $index && ($pos = strpos($key, '|')) !== false) {
                         // A translated page key (`folder|template.lang`) is not in the index: the folder's
                         // entry is, and its checksum covers every file in the folder, translations included.
                         $indexMeta = $index->getMetaData(substr($key, 0, $pos));
@@ -897,10 +1251,105 @@ class FlexDirectory implements FlexDirectoryInterface
         // The index and the objects share a cache namespace, rendered output has one of its own.
         $this->getCache('index')->clear();
         $this->getCache('render')->clear();
-        $this->getIndex()::loadEntriesFromStorage($this->getStorage());
+        if ($this->indexReloadDeferred) {
+            // Many writes in a row (a delete plan): the index is rebuilt on its next use, or once when the
+            // deferral ends, instead of after every write.
+            $this->indexReloadPending = true;
+            $this->indexes = [];
+
+            return;
+        }
+        // The index class by name: getIndex() would build the index once more when none is in memory.
+        // A queryable storage has no index file to bring up to date: its index is read on its next use.
+        if (!$this->hasQueryableStorage()) {
+            /** @phpstan-var class-string<FlexIndexInterface> $className */
+            $className = $this->getIndexClass();
+            $className::loadEntriesFromStorage($this->getStorage());
+        }
 
         $this->indexes = [];
         $this->objects = [];
+    }
+
+    /**
+     * Defer the index rebuild that every save and delete does until the deferral ends, for code that writes many
+     * objects of the directory in a row. Caches are still cleared after every write, so anything reading the index
+     * meanwhile rebuilds it and sees the current data. Ending the deferral rebuilds the index once when anything was
+     * written.
+     *
+     * @param bool $defer
+     * @return void
+     * @since 2.2.43
+     */
+    public function deferIndexReload(bool $defer): void
+    {
+        $this->indexReloadDeferred = $defer;
+        if (!$defer && $this->indexReloadPending) {
+            $this->indexReloadPending = false;
+            $this->reloadIndex();
+        }
+    }
+
+    /**
+     * Save many objects of this directory at once: the ones already stored go to the storage in one write (one
+     * `replaceRows()` call, so a single-file storage writes its file once), and the index is rebuilt once at the end.
+     * Every object still fires `onFlexObjectBeforeSave` and `onFlexObjectAfterSave`, as its own `save()` would.
+     *
+     * New objects, objects of another directory and objects whose class saves in its own way (accounts, groups,
+     * pages) are saved one by one with their own `save()`, still with a single index rebuild.
+     *
+     * @param iterable<FlexObjectInterface> $objects
+     * @return void
+     * @since 2.2.43
+     */
+    public function saveObjects(iterable $objects): void
+    {
+        $batch = [];
+        $single = [];
+        foreach ($objects as $object) {
+            if ($object instanceof FlexObject
+                && $object->getFlexDirectory() === $this
+                && $object->getStorageKey() !== ''
+                && isset($object->getMetaData()['storage_key'])
+                && (new \ReflectionMethod($object, 'save'))->getDeclaringClass()->getName() === FlexObject::class
+            ) {
+                $batch[$object->getStorageKey()] = $object;
+            } else {
+                $single[] = $object;
+            }
+        }
+
+        $deferred = $this->indexReloadDeferred;
+        $this->deferIndexReload(true);
+        try {
+            FlexObject::saveStoredObjects($this, array_values($batch));
+            foreach ($single as $object) {
+                $object->save();
+            }
+        } finally {
+            if (!$deferred) {
+                $this->deferIndexReload(false);
+            }
+        }
+    }
+
+    /**
+     * Cache key of the index entries. Includes the declared index fields, so a blueprint that adds or removes one
+     * never reads entries cached for the old list.
+     *
+     * @return string
+     */
+    protected function getIndexCacheKey(): string
+    {
+        $storage = $this->getStorage();
+        $fields = $this->getIndexFields();
+        if (!$fields) {
+            return '__keys';
+        }
+
+        $relations = method_exists($storage, 'getIndexRelations') ? $storage->getIndexRelations() : [];
+
+        return '__keys.' . substr(sha1((string)json_encode([$fields, $relations])), 0, 12);
     }
 
     /**
@@ -923,6 +1372,45 @@ class FlexDirectory implements FlexDirectoryInterface
     }
 
     /**
+     * Rule that also grants an action on a directory whose permission group was generated from the blueprint
+     * (`flex.<type>`): such a directory had no permissions of its own before, so `<scope>.flex-object.<action>`
+     * keeps granting what it granted. Null for directories that declare their own permissions.
+     *
+     * @param string $scope
+     * @param string $action
+     * @return string|null
+     */
+    public function getLegacyAuthorizeRule(string $scope, string $action): ?string
+    {
+        $this->getConfig();
+
+        return $this->derivedPermissions ? "{$scope}.flex-object.{$action}" : null;
+    }
+
+    /**
+     * Whether the permission group of this directory was generated because its blueprint is in short form (no
+     * `config.admin` and no storage spelled out).
+     *
+     * @return bool
+     */
+    public function hasDerivedPermissions(): bool
+    {
+        $this->getConfig();
+
+        return $this->derivedPermissions;
+    }
+
+    /**
+     * Type and blueprint of the directory, for error messages.
+     *
+     * @return string
+     */
+    public function describe(): string
+    {
+        return sprintf('flex type "%s" (blueprint %s)', $this->type, $this->blueprint_file);
+    }
+
+    /**
      * @param string $type_view
      * @param string $context
      * @return Blueprint
@@ -941,7 +1429,7 @@ class FlexDirectory implements FlexDirectoryInterface
 
         if (!isset($this->blueprints[$cacheKey])) {
             if (!file_exists($this->blueprint_file)) {
-                throw new RuntimeException(sprintf('Flex: Blueprint file for %s is missing', $this->type));
+                throw new RuntimeException(sprintf('Flex: Blueprint file for %s is missing', $this->describe()));
             }
 
             $parts = explode('.', rtrim($type_view, '.'), 2);
@@ -963,7 +1451,11 @@ class FlexDirectory implements FlexDirectoryInterface
                 $blueprint->setContext($context);
             }
 
-            $blueprint->load($type ?: null);
+            try {
+                $blueprint->load($type ?: null);
+            } catch (RuntimeException $e) {
+                throw $this->withContext($e, 'Failed to load the blueprint');
+            }
             if ($isAdmin && $blueprint->get('type') === 'flex-objects') {
                 $blueprintBase = (new Blueprint('plugin://flex-objects/blueprints/flex-objects.yaml'))->load();
                 $blueprint->extend($blueprintBase, true);
@@ -1130,11 +1622,38 @@ class FlexDirectory implements FlexDirectoryInterface
         $className = $storage['class'] ?? SimpleStorage::class;
         $options = $storage['options'] ?? [];
 
-        if (!is_a($className, FlexStorageInterface::class, true)) {
-            throw new \RuntimeException('Bad storage class: ' . $className);
+        // Relation fields among the index fields are stored as keys (strings), the way related() reads them.
+        if (is_array($options) && !empty($options['index_fields']) && !isset($options['index_relations'])) {
+            $options['index_relations'] = $this->getRelationFields();
         }
 
-        return new $className($options);
+        if (!is_a($className, FlexStorageInterface::class, true)) {
+            throw new \RuntimeException(sprintf('Flex: Bad storage class %s in %s: it must implement FlexStorageInterface', $className, $this->describe()));
+        }
+
+        try {
+            return new $className($options);
+        } catch (\InvalidArgumentException | RuntimeException $e) {
+            throw $this->withContext($e, 'Failed to create the storage');
+        }
+    }
+
+    /**
+     * Add the flex type and blueprint path to an exception message, keeping the exception class. Exceptions of
+     * other classes than the plain SPL ones are returned unchanged, as their constructors may differ.
+     *
+     * @param \RuntimeException|\InvalidArgumentException $e
+     * @param string $what
+     * @return \RuntimeException|\InvalidArgumentException
+     */
+    protected function withContext(\RuntimeException|\InvalidArgumentException $e, string $what): \RuntimeException|\InvalidArgumentException
+    {
+        $class = get_class($e);
+        if (!in_array($class, [\RuntimeException::class, \InvalidArgumentException::class], true) || str_contains($e->getMessage(), $this->describe())) {
+            return $e;
+        }
+
+        return new $class(sprintf('Flex: %s of %s: %s', $what, $this->describe(), $e->getMessage()), (int)$e->getCode(), $e);
     }
 
     /**
@@ -1161,9 +1680,10 @@ class FlexDirectory implements FlexDirectoryInterface
 
             $storage = $this->getStorage();
             $cache = $this->getCache('index');
+            $cacheKey = $this->getIndexCacheKey();
 
             try {
-                $keys = $cache->get('__keys');
+                $keys = $cache->get($cacheKey);
             } catch (InvalidArgumentException $e) {
                 $debugger->addException($e);
                 $keys = null;
@@ -1180,7 +1700,7 @@ class FlexDirectory implements FlexDirectoryInterface
                     );
                 }
                 try {
-                    $cache->set('__keys', $keys);
+                    $cache->set($cacheKey, $keys);
                 } catch (InvalidArgumentException $e) {
                     $debugger->addException($e);
                     // TODO: log about the issue.

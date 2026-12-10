@@ -2,7 +2,6 @@
 
 use Codeception\Util\Fixtures;
 use Grav\Common\File\CompiledYamlFile;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Flex\Types\Users\UserIndex;
 use Grav\Common\Flex\Types\Users\UserObject;
 use Grav\Common\Grav;
@@ -71,7 +70,7 @@ class FlexUserAccountCheckTest extends \PHPUnit\Framework\TestCase
         $locator->clearCache();
 
         CompiledYamlFile::instance($this->root . '/accounts/webmaster.yaml')->free();
-        Folder::delete($this->root);
+        TestFolder::delete($this->root);
     }
 
     private function load(string $username): UserObject

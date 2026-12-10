@@ -2,7 +2,6 @@
 
 use Codeception\Util\Fixtures;
 use Grav\Common\Data\Validation;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Flex\Types\Users\UserIndex;
 use Grav\Common\Grav;
 use Grav\Common\User\DataUser\User;
@@ -49,7 +48,7 @@ class UserListEmailLookupTest extends \PHPUnit\Framework\TestCase
         $property = new ReflectionProperty($locator, 'schemes');
         $property->setValue($locator, $this->schemes);
         $locator->clearCache();
-        Folder::delete($this->accounts);
+        TestFolder::delete($this->accounts);
         parent::tearDown();
     }
 

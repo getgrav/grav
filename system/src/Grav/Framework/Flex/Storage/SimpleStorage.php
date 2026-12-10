@@ -65,6 +65,7 @@ class SimpleStorage extends AbstractFilesystemStorage
         $this->keyField = $options['key'] ?? 'storage_key';
         $this->keyLen = (int)($options['key_len'] ?? 32);
         $this->prefix = $options['prefix'] ?? null;
+        $this->initIndexOptions($options);
 
         // Make sure that the data folder exists.
         if (!file_exists($this->dataFolder)) {
@@ -138,7 +139,7 @@ class SimpleStorage extends AbstractFilesystemStorage
 
         $list = [];
         foreach ($rows as $key => $row) {
-            $list[$key] = $this->saveRow('@@', $rows);
+            $list[$key] = $this->saveRow('@@', $row);
         }
 
         if ($list) {

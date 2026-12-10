@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Flex\Types\Users\Storage\UserFolderStorage;
 use Grav\Common\Flex\Types\Users\UserIndex;
 use Grav\Common\Flex\Types\Users\UserObject;
@@ -61,7 +60,7 @@ class FlexFolderAccountNumericUsernameTest extends \PHPUnit\Framework\TestCase
         $property->setValue($locator, $this->schemes);
         $locator->clearCache();
 
-        Folder::delete($this->root);
+        TestFolder::delete($this->root);
     }
 
     /** The accounts directory as a new request sees it, set up as FlexServiceProvider does for `storage: folder`. */

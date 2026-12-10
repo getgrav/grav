@@ -427,7 +427,7 @@ PHP;
         $config->set('system.cache.check.method', 'file');
         $config->set('system.cache.check.interval', 0);
 
-        $cache = new class($this->grav) extends \Grav\Common\Cache {
+        $cache = new class($this->grav) extends \TestCache {
             /** @var array<string,mixed> */
             public $store = [];
 

@@ -64,6 +64,7 @@ class FolderStorage extends AbstractFilesystemStorage
 
         $this->initDataFormatter($options['formatter'] ?? []);
         $this->initOptions($options);
+        $this->initIndexOptions($options);
     }
 
     /**

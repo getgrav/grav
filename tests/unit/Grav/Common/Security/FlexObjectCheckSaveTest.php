@@ -68,7 +68,7 @@ class FlexObjectCheckSaveTest extends \PHPUnit\Framework\TestCase
         unset($grav['user']);
         $grav['user'] = $this->user;
 
-        Folder::delete(GRAV_ROOT . "/{$this->folder}");
+        TestFolder::delete($this->folder);
 
         parent::tearDown();
     }
