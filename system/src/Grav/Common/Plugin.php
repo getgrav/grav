@@ -21,6 +21,7 @@ use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
 use Symfony\Component\EventDispatcher\EventDispatcher;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use function defined;
+use function is_array;
 use function is_bool;
 use function is_string;
 
@@ -191,9 +192,13 @@ class Plugin implements EventSubscriberInterface, ArrayAccess
      */
     private function getPriority($params, $eventName)
     {
-        $override = implode('.', ['priorities', $this->name, $eventName, $params[0]]);
+        $config = $this->config ?? $this->grav['config'];
+        $priorities = $config->get('priorities');
+        if (is_array($priorities) && isset($priorities[$this->name][$eventName][$params[0]])) {
+            return $priorities[$this->name][$eventName][$params[0]];
+        }
 
-        return $this->grav['config']->get($override) ?? $params[1] ?? 0;
+        return $params[1] ?? 0;
     }
 
     /**
