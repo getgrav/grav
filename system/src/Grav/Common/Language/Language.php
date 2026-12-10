@@ -50,6 +50,9 @@ class Language
     /** @var bool */
     protected $lang_in_url = false;
 
+    /** @var array<string, array> */
+    protected $translated_languages_cache = [];
+
     /**
      * Constructor
      *
@@ -87,6 +90,7 @@ class Language
         $this->default = $default ?? reset($this->languages);
 
         $this->resetFallbackPageExtensions();
+        $this->translated_languages_cache = [];
 
         if (empty($this->languages)) {
             // If no languages are set, turn of multi-language support.
@@ -548,9 +552,13 @@ class Language
             }
 
             $languages = $languages ?: ['en'];
+            $languagesObj = $this->grav['languages'];
 
             foreach ((array)$languages as $lang) {
-                $translation = $this->getTranslation($lang, $lookup, $array_support);
+                $translation = $languagesObj->get($lang . '.' . $lookup, null);
+                if (!$array_support && is_array($translation)) {
+                    $translation = (string)array_shift($translation);
+                }
 
                 if ($translation) {
                     if (is_string($translation) && count($args) >= 1) {
@@ -620,7 +628,7 @@ class Language
             return $key;
         }
 
-        $translation = Grav::instance()['languages']->get($lang . '.' . $key, null);
+        $translation = $this->grav['languages']->get($lang . '.' . $key, null);
         if (!$array_support && is_array($translation)) {
             return (string)array_shift($translation);
         }
@@ -694,7 +702,13 @@ class Language
      */
     protected function getTranslatedLanguages(): array
     {
-        if ($this->config->get('system.languages.translations_fallback', true)) {
+        $fallback = (bool)$this->config->get('system.languages.translations_fallback', true);
+        $cacheKey = ($this->active ?: '') . '|' . ($this->default ?: '') . '|' . (int)$fallback;
+        if (isset($this->translated_languages_cache[$cacheKey])) {
+            return $this->translated_languages_cache[$cacheKey];
+        }
+
+        if ($fallback) {
             $languages = $this->getFallbackLanguages();
         } else {
             $languages = [$this->getLanguage()];
@@ -702,7 +716,7 @@ class Language
 
         $languages[] = 'en';
 
-        return array_values(array_unique($languages));
+        return $this->translated_languages_cache[$cacheKey] = array_values(array_unique($languages));
     }
 
     /**

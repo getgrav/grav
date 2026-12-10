@@ -256,4 +256,43 @@ class PerformanceOptimizationsTest extends \PHPUnit\Framework\TestCase
         self::assertSame('AFTER', $env->render('deferred.twig'));
         self::assertSame('[EMB]', $env->render('embed.twig'));
     }
+
+    public function testPageTaxonomyFastPathMatchesNormalizedBehavior(): void
+    {
+        $page = new \Grav\Common\Page\Page();
+
+        // Already normalized array of string lists keeps same data
+        $clean = ['category' => ['news', 'blog'], 'tag' => ['php']];
+        self::assertSame($clean, $page->taxonomy($clean));
+
+        // Scalar values and ints/nulls normalize identically to (array) + (string)
+        $mixed = ['category' => 'single', 'year' => [2026], 'empty' => null];
+        self::assertSame(['category' => ['single'], 'year' => ['2026'], 'empty' => []], $page->taxonomy($mixed));
+
+        // Numeric order prefix helpers handle numbered and non-numbered folders cleanly
+        $root = sys_get_temp_dir() . '/grav-page-scan-' . bin2hex(random_bytes(4));
+        $dir = $root . '/02.hello-world';
+        mkdir($dir, 0777, true);
+        $md = $dir . '/default.md';
+        file_put_contents($md, "---\ntitle: Hello\ntaxonomy:\n  tag: [fast]\n---\nBody");
+        try {
+            $p1 = new \Grav\Common\Page\Page();
+            $p1->init(new \SplFileInfo($md), '.md');
+
+            $p2 = new \Grav\Common\Page\Page();
+            $p2->initFromScan($md, '.md', (int)filemtime($md), false);
+
+            self::assertSame($p1->slug(), $p2->slug());
+            self::assertSame($p1->visible(), $p2->visible());
+            self::assertSame($p1->title(), $p2->title());
+            self::assertSame($p1->taxonomy(), $p2->taxonomy());
+            self::assertSame($p1->language(), $p2->language());
+            self::assertSame($p1->published(), $p2->published());
+            self::assertSame($p1->id(), $p2->id());
+        } finally {
+            @unlink($md);
+            @rmdir($dir);
+            @rmdir($root);
+        }
+    }
 }
