@@ -30,11 +30,14 @@ class StreamsServiceProvider implements ServiceProviderInterface
     public function register(Container $container)
     {
         $container['locator'] = function (Container $container) {
-            $locator = new UniformResourceLocator(GRAV_WEBROOT);
-
             /** @var Setup $setup */
             $setup = $container['setup'];
-            $setup->initializeLocator($locator);
+
+            $locator = $setup->takeLocator();
+            if (!$locator) {
+                $locator = new UniformResourceLocator(GRAV_WEBROOT);
+                $setup->initializeLocator($locator);
+            }
 
             return $locator;
         };

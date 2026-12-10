@@ -43,6 +43,12 @@ class CompiledLanguages extends CompiledBase
     /** @var array<string,array> Parsed multi-language files (languages.yaml), kept for this request. */
     protected $multiLanguageFiles = [];
 
+    /** @var array<string,array<string,array>>|null Files indexed by language code for fast checksum/merge lookup. */
+    protected $filesByCode;
+
+    /** @var array<string,array<string,array>>|null Multi-language files (languages.yaml) grouped by source group. */
+    protected $multiFileEntries;
+
     /**
      * CompiledLanguages constructor.
      * @param string $cacheFolder
@@ -236,11 +242,28 @@ class CompiledLanguages extends CompiledBase
      */
     protected function languageChecksum(string $code): string
     {
+        if (null === $this->filesByCode) {
+            $this->indexLanguageFiles();
+        }
+
+        $codeEntries = $this->filesByCode[$code] ?? [];
         $files = [];
+        // Preserve the exact group and entry ordering of $this->files so checksums stay identical.
         foreach ($this->files as $group => $list) {
-            foreach ($list as $name => $item) {
-                if ((string)$name === $code || $this->isMultiLanguageFile($item['file'])) {
-                    $files[$group][$name] = $item;
+            $groupMulti = $this->multiFileEntries[$group] ?? null;
+            $hasCode = isset($codeEntries[$group]);
+            if (!$hasCode && !$groupMulti) {
+                continue;
+            }
+            if (!$groupMulti) {
+                $files[$group][$code] = $codeEntries[$group];
+            } elseif (!$hasCode) {
+                $files[$group] = $groupMulti;
+            } else {
+                foreach ($list as $name => $item) {
+                    if ((string)$name === $code || isset($groupMulti[$name])) {
+                        $files[$group][$name] = $item;
+                    }
                 }
             }
         }
@@ -249,12 +272,33 @@ class CompiledLanguages extends CompiledBase
     }
 
     /**
+     * Partition $this->files once into single-language entries by code and multi-language entries.
+     *
+     * @return void
+     */
+    protected function indexLanguageFiles(): void
+    {
+        $this->filesByCode = [];
+        $this->multiFileEntries = [];
+
+        foreach ($this->files as $group => $list) {
+            foreach ($list as $name => $item) {
+                if ($this->isMultiLanguageFile($item['file'])) {
+                    $this->multiFileEntries[$group][$name] = $item;
+                } else {
+                    $this->filesByCode[(string)$name][$group] = $item;
+                }
+            }
+        }
+    }
+
+    /**
      * @param string $filename
      * @return bool
      */
     protected function isMultiLanguageFile(string $filename): bool
     {
-        return (bool)preg_match('|languages\.yaml$|', $filename);
+        return str_ends_with($filename, 'languages.yaml');
     }
 
     /**

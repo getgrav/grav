@@ -52,11 +52,7 @@ final class PluginAutoloader
             $classMap = $loader->getClassMap();
             if ($classMap) {
                 // First loader that maps a class wins; merge in order into one O(1) table.
-                foreach ($classMap as $class => $_) {
-                    if (!isset($this->classMap[$class])) {
-                        $this->classMap[$class] = $i;
-                    }
-                }
+                $this->classMap += array_fill_keys(array_keys($classMap), $i);
             }
             foreach (array_keys($loader->getPrefixesPsr4()) as $prefix) {
                 $this->prefixes[$prefix][] = $i;

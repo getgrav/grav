@@ -90,9 +90,15 @@ class Languages extends Data
         }
 
         if (isset($this->pending[$code])) {
+            $base = $this->items[$code] ?? [];
             foreach ($this->pending[$code] as $value) {
-                $this->items = Utils::arrayMergeRecursiveUnique($this->items, [$code => $value]);
+                if (is_array($base) && is_array($value)) {
+                    $base = Utils::arrayMergeRecursiveUnique($base, $value);
+                } else {
+                    $base = $value;
+                }
             }
+            $this->items[$code] = $base;
             unset($this->pending[$code]);
         }
     }
