@@ -506,12 +506,27 @@ class Installer
      * If the new copy cannot be moved in, the installed one is put back. A symlinked install
      * is replaced by the new folder; the folder it pointed to is left alone.
      *
+     * Where renaming folders can't be trusted (see Folder::renamesAreReliable()), the new files
+     * are copied over the installed copy instead, and files the new version dropped are removed,
+     * under the same flag and lock (getgrav/grav#4457).
+     *
      * @param string            $source_path
      * @param string            $install_path
      * @return bool
      */
     public static function moveInstall($source_path, $install_path)
     {
+        if (!is_link($install_path) && !Folder::renamesAreReliable(dirname($install_path))) {
+            if (!is_dir($source_path)) {
+                throw new RuntimeException('Cannot move non-existing folder.');
+            }
+            self::whileFoldersLocked(static function () use ($source_path, $install_path) {
+                self::mergeInstall($source_path, $install_path);
+            });
+
+            return true;
+        }
+
         $work = dirname($install_path) . DS . '.gpm-' . uniqid('', false);
         $new = $work . DS . 'new';
         $old = $work . DS . 'old';
@@ -525,42 +540,65 @@ class Installer
                 return true;
             }
 
-            $flag = GRAV_ROOT . '/.upgrading';
-            $raised = !file_exists($flag) && @file_put_contents($flag, date('Y-m-d H:i:s')) !== false;
-            try {
-                $lock = Plugins::lockFolders(true);
-                try {
-                    if (@rename($install_path, $old)) {
-                        if (!@rename($new, $install_path)) {
-                            Folder::move($old, $install_path);
+            self::whileFoldersLocked(static function () use ($install_path, $new, $old) {
+                if (@rename($install_path, $old)) {
+                    if (!@rename($new, $install_path)) {
+                        Folder::move($old, $install_path);
 
-                            throw new RuntimeException("Could not move the new copy into {$install_path}");
-                        }
-                    } elseif (!is_link($install_path)) {
-                        // Windows refuses to rename a folder while a file in it is open: overwrite it in place instead.
-                        self::mergeInstall($new, $install_path);
-                    } else {
-                        throw new RuntimeException("Could not replace the symbolic link {$install_path}");
+                        throw new RuntimeException("Could not move the new copy into {$install_path}");
                     }
-                } finally {
-                    Plugins::unlockFolders($lock);
+                } elseif (!is_link($install_path)) {
+                    // Windows refuses to rename a folder while a file in it is open: overwrite it in place instead.
+                    self::mergeInstall($new, $install_path);
+                } else {
+                    throw new RuntimeException("Could not replace the symbolic link {$install_path}");
                 }
-            } finally {
-                if ($raised) {
-                    @unlink($flag);
-                }
-                clearstatcache(true);
-            }
+            });
         } finally {
             // Removes the old copy (only the link, for a symlinked install) and anything left of the new one.
-            try {
-                Folder::delete($work);
-            } catch (\Throwable) {
-                // A leftover hidden folder is skipped when plugins are loaded.
-            }
+            static::discard($work);
         }
 
         return true;
+    }
+
+    /**
+     * Run $callback under the maintenance flag and the exclusive plugin folder lock.
+     *
+     * @param callable $callback
+     * @return void
+     */
+    private static function whileFoldersLocked(callable $callback): void
+    {
+        $flag = GRAV_ROOT . '/.upgrading';
+        $raised = !file_exists($flag) && @file_put_contents($flag, date('Y-m-d H:i:s')) !== false;
+        try {
+            $lock = Plugins::lockFolders(true);
+            try {
+                $callback();
+            } finally {
+                Plugins::unlockFolders($lock);
+            }
+        } finally {
+            if ($raised) {
+                @unlink($flag);
+            }
+            clearstatcache(true);
+        }
+    }
+
+    /**
+     * Delete the staging folder. A leftover hidden folder is skipped when plugins are loaded.
+     *
+     * @param string $work
+     * @return void
+     */
+    protected static function discard(string $work): void
+    {
+        try {
+            Folder::delete($work);
+        } catch (\Throwable) {
+        }
     }
 
     /**
