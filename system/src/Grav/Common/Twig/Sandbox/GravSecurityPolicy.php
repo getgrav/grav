@@ -26,6 +26,12 @@ use Twig\Sandbox\SecurityPolicyInterface;
  */
 final class GravSecurityPolicy implements SecurityPolicyInterface
 {
+    /** @var (callable(): self)|null */
+    private $factory = null;
+
+    /** @var self|null */
+    private ?self $resolved = null;
+
     /**
      * @param list<string>                         $allowedTags
      * @param list<string>                         $allowedFilters
@@ -47,6 +53,36 @@ final class GravSecurityPolicy implements SecurityPolicyInterface
     }
 
     /**
+     * Create a lazy policy that defers building the allow/deny tables (and firing
+     * `onBuildTwigSandboxPolicy`) until a sandboxed template actually runs a check.
+     *
+     * @param callable(): self $factory
+     * @return self
+     */
+    public static function lazy(callable $factory): self
+    {
+        $policy = new self();
+        $policy->factory = $factory;
+
+        return $policy;
+    }
+
+    private function resolve(): self
+    {
+        if ($this->resolved !== null) {
+            return $this->resolved;
+        }
+        if ($this->factory !== null) {
+            $factory = $this->factory;
+            $this->factory = null;
+
+            return $this->resolved = $factory();
+        }
+
+        return $this;
+    }
+
+    /**
      * Twig 3.28 added the `$tests` argument, required from Twig 4.0.
      *
      * Grav has no allowlist for tests yet, so the default is to leave them unrestricted, which is
@@ -58,6 +94,12 @@ final class GravSecurityPolicy implements SecurityPolicyInterface
      */
     public function checkSecurity($tags, $filters, $functions, array $tests = []): void
     {
+        if ($this->factory !== null || $this->resolved !== null) {
+            $this->resolve()->checkSecurity($tags, $filters, $functions, $tests);
+
+            return;
+        }
+
         foreach ($tests as $test) {
             $allowed = null !== $this->allowedTests
                 ? in_array($test, $this->allowedTests, true)
@@ -88,6 +130,12 @@ final class GravSecurityPolicy implements SecurityPolicyInterface
 
     public function checkMethodAllowed($obj, $method): void
     {
+        if ($this->factory !== null || $this->resolved !== null) {
+            $this->resolve()->checkMethodAllowed($obj, $method);
+
+            return;
+        }
+
         $method = strtolower($method);
 
         // Denials win, and are matched by type exactly as grants are, so a denial
@@ -131,6 +179,10 @@ final class GravSecurityPolicy implements SecurityPolicyInterface
      */
     public function isClassAllowed(object $obj): bool
     {
+        if ($this->factory !== null || $this->resolved !== null) {
+            return $this->resolve()->isClassAllowed($obj);
+        }
+
         foreach (array_keys($this->allowedMethods) as $class) {
             if ($obj instanceof $class) {
                 return true;
@@ -142,6 +194,12 @@ final class GravSecurityPolicy implements SecurityPolicyInterface
 
     public function checkPropertyAllowed($obj, $property): void
     {
+        if ($this->factory !== null || $this->resolved !== null) {
+            $this->resolve()->checkPropertyAllowed($obj, $property);
+
+            return;
+        }
+
         foreach ($this->deniedProperties as $class => $properties) {
             $props = is_array($properties) ? $properties : [$properties];
             if ($obj instanceof $class && (in_array('*', $props, true) || in_array($property, $props, true))) {

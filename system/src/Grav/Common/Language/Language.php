@@ -245,11 +245,10 @@ class Language
      */
     public function setActiveFromUri($uri)
     {
-        // Pass delimiter '/' to getAvailable() to properly escape language codes for regex
-        $regex = '/(^\/(' . $this->getAvailable('/') . '))(?:\/|\?|$)/i';
-
         // if languages set
         if ($this->enabled()) {
+            // Pass delimiter '/' to getAvailable() to properly escape language codes for regex
+            $regex = '/(^\/(' . $this->getAvailable('/') . '))(?:\/|\?|$)/i';
             // Check for explicit language override via ?lang= query parameter.
             // This allows switching to any language (including the default language
             // when include_default_lang is false and the URL has no language prefix).

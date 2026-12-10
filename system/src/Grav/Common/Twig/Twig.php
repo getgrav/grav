@@ -21,6 +21,7 @@ use Grav\Common\Page\Pages;
 use Grav\Common\Security;
 use Grav\Common\Twig\Cache\ResilientFilesystemCache;
 use Grav\Common\Twig\Sandbox\ContentIncludeExtension;
+use Grav\Common\Twig\Sandbox\GravSecurityPolicy;
 use Grav\Common\Twig\Sandbox\GravSourcePolicy;
 use Grav\Common\Twig\Sandbox\PageWriteGuard;
 use Grav\Common\Twig\Sandbox\SandboxConfig;
@@ -309,7 +310,7 @@ class Twig
             // without any sandbox checks at all.
             if ($config->get('security.twig_sandbox.enabled', true)) {
                 $this->twig->addExtension(new SandboxExtension(
-                    Security::buildTwigSandboxPolicy(),
+                    GravSecurityPolicy::lazy(static fn(): GravSecurityPolicy => Security::buildTwigSandboxPolicy()),
                     false,
                     new GravSourcePolicy()
                 ));

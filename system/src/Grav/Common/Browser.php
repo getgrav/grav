@@ -106,15 +106,38 @@ class Browser
     /** @var string */
     protected $rawAgent = '';
 
+    /** @var bool */
+    private $hasAgent = false;
+
+    /** @var bool */
+    private $parsed = false;
+
     /**
      * Browser constructor.
      */
     public function __construct()
     {
-        $this->rawAgent = (string)($_SERVER['HTTP_USER_AGENT'] ?? '');
+        $this->hasAgent = isset($_SERVER['HTTP_USER_AGENT']);
+        $this->rawAgent = $this->hasAgent ? (string)$_SERVER['HTTP_USER_AGENT'] : '';
+    }
+
+    /**
+     * Parse the User-Agent string lazily on first access so requests that never
+     * inspect `browser` (e.g. standard Twig templates) skip the UA regex suite.
+     *
+     * @return void
+     */
+    protected function ensureParsed(): void
+    {
+        if ($this->parsed) {
+            return;
+        }
+        $this->parsed = true;
 
         try {
-            $this->useragent = parse_user_agent();
+            $this->useragent = $this->hasAgent
+                ? parse_user_agent($this->rawAgent)
+                : parse_user_agent("Mozilla/5.0 (compatible; Unknown;)");
         } catch (InvalidArgumentException) {
             $this->useragent = parse_user_agent("Mozilla/5.0 (compatible; Unknown;)");
         }
@@ -146,6 +169,8 @@ class Browser
      */
     public function getBrowser()
     {
+        $this->ensureParsed();
+
         return strtolower($this->useragent['browser'] ?? '');
     }
 
@@ -184,6 +209,8 @@ class Browser
      */
     public function getPlatform()
     {
+        $this->ensureParsed();
+
         return strtolower($this->useragent['platform'] ?? '');
     }
 
@@ -194,6 +221,8 @@ class Browser
      */
     public function getLongVersion()
     {
+        $this->ensureParsed();
+
         return $this->useragent['version'] ?? '';
     }
 

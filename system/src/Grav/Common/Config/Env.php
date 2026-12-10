@@ -89,16 +89,16 @@ final class Env
      */
     public static function load(string $root): void
     {
-        if (!class_exists(Dotenv::class)) {
-            return;
-        }
-
         $base = self::resolveBase($root);
 
-        // Fast bail-out: nothing to do when no env files exist.
+        // Fast bail-out: nothing to do when no env files exist, and avoid autoloading Dotenv.
         $env = self::get(self::ENV_KEY);
         if (!is_file($base) && !is_file($base . '.dist') && !is_file($base . '.local')
             && !($env !== null && is_file($base . '.' . $env))) {
+            return;
+        }
+
+        if (!class_exists(Dotenv::class)) {
             return;
         }
 
