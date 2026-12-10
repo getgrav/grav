@@ -262,9 +262,10 @@ class Backups
             throw new RuntimeException("Backup location: {$backup_root} does not exist...");
         }
 
-        // Security: Resolve real path and ensure it's within GRAV_ROOT to prevent path traversal
-        $realBackupRoot = realpath($backup_root);
-        $realGravRoot = realpath(GRAV_ROOT);
+        // Security: Resolve real path and ensure it's within GRAV_ROOT to prevent path traversal.
+        // Folder::realpath() still resolves `..` where realpath() fails on Windows hosts (#4455).
+        $realBackupRoot = Folder::realpath($backup_root);
+        $realGravRoot = Folder::realpath(GRAV_ROOT);
 
         if ($realBackupRoot === false || $realGravRoot === false) {
             throw new RuntimeException("Invalid backup location: {$backup_root}");
@@ -276,9 +277,7 @@ class Backups
         // /opt, /mnt, /srv) still fell through and had its contents archived. Comparing
         // against GRAV_ROOT with a trailing separator also prevents a sibling directory
         // (e.g. `/var/www/site-evil` next to `/var/www/site`) from matching by prefix.
-        $isWithinGravRoot = $realBackupRoot === $realGravRoot
-            || strpos($realBackupRoot, $realGravRoot . DIRECTORY_SEPARATOR) === 0;
-        if (!$isWithinGravRoot) {
+        if (!Folder::isWithin($realBackupRoot, $realGravRoot)) {
             throw new RuntimeException("Backup location not allowed (outside site root): {$backup_root}");
         }
 

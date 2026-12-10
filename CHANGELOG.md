@@ -1,3 +1,9 @@
+# v2.2.42
+## 12/09/2026
+
+1. [](#bugfix)
+    * Backups work again on Windows hosts, such as shared IIS hosting, where PHP's `realpath()` can't resolve the site folder because the account isn't allowed to list the folders above it. Every backup failed with "Invalid backup location". The check that keeps the backup inside the site now falls back to resolving the path itself, and blueprint files on those hosts are no longer treated as untrusted for the same reason [#4455](https://github.com/getgrav/grav/issues/4455)
+
 # v2.2.41
 ## 12/08/2026
 

@@ -11,6 +11,7 @@ namespace Grav\Common\Data;
 
 use Grav\Common\Config\Config;
 use Grav\Common\File\CompiledYamlFile;
+use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Common\Security;
 use Grav\Common\Twig\Sandbox\SandboxConfig;
@@ -785,7 +786,9 @@ class Blueprint extends BlueprintForm
         // A blueprint file is a `.yaml` file, a name no upload can have
         // (Utils::checkFilename()). The folder alone does not make a file the
         // author's: a form can store an upload in a plugin or theme folder.
-        $realPath = realpath($filename);
+        // Folder::realpath() also works where realpath() can't list the folders
+        // above the site, as on shared IIS hosts (#4455).
+        $realPath = Folder::realpath($filename);
         if ($realPath === false || !str_ends_with(strtolower($realPath), '.yaml')) {
             return false;
         }
@@ -806,7 +809,7 @@ class Blueprint extends BlueprintForm
                 if ($isPlain && str_starts_with($filename, $folder . '/')) {
                     return true;
                 }
-                $realRoot = realpath($folder);
+                $realRoot = Folder::realpath($folder);
                 // The trailing separator keeps `user/plugins` from matching
                 // `user/plugins-old`.
                 if ($realRoot !== false && str_starts_with($realPath, $realRoot . DIRECTORY_SEPARATOR)) {

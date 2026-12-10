@@ -273,7 +273,7 @@ class ZipArchiver extends Archiver
         }
 
         // Get real path for our folder
-        $rootPath = realpath($source);
+        $rootPath = Folder::realpath((string) $source);
         if (!$rootPath) {
             throw new InvalidArgumentException('ZipArchiver: ' . $source . ' cannot be found...');
         }
