@@ -48,6 +48,12 @@ class TwigEnvironment extends Environment
      */
     private SplStack $renders;
 
+    /** @var bool|null */
+    private static ?bool $escaperIsFinal = null;
+
+    /** @var EscaperExtension|null */
+    private ?EscaperExtension $escaperShim = null;
+
     /**
      * @param LoaderInterface $loader
      * @param array $options
@@ -70,9 +76,11 @@ class TwigEnvironment extends Environment
         // In Twig 3.9+, setEscaper() moved to EscaperRuntime.
         // In Twig 3.10+, EscaperExtension is final and cannot be extended.
         if ($name === EscaperExtension::class && class_exists(EscaperRuntime::class)) {
-            $reflection = new ReflectionClass(EscaperExtension::class);
-            if (!$reflection->isFinal()) {
-                return new class($extension, $this) extends EscaperExtension {
+            if (self::$escaperIsFinal === null) {
+                self::$escaperIsFinal = (new ReflectionClass(EscaperExtension::class))->isFinal();
+            }
+            if (!self::$escaperIsFinal) {
+                return $this->escaperShim ??= new class($extension, $this) extends EscaperExtension {
                     private $original;
                     private $env;
 

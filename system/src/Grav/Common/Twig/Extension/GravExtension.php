@@ -112,6 +112,14 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
     }
 
     /**
+     * @return array{}
+     */
+    public function getSandboxSignatureEntries(): array
+    {
+        return [];
+    }
+
+    /**
      * Return a list of all filters.
      *
      * @return array

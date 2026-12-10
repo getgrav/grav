@@ -17,6 +17,7 @@ use Twig\Extension\AbstractExtension;
 use Twig\Extension\SandboxExtension;
 use Twig\Node\Expression\ConstantExpression;
 use Twig\Node\Expression\GetAttrExpression;
+use Twig\Node\ModuleNode;
 use Twig\Node\Node;
 use Twig\NodeVisitor\NodeVisitorInterface;
 use Twig\Sandbox\SecurityNotAllowedMethodError;
@@ -160,6 +161,21 @@ final class PageWriteGuard extends AbstractExtension implements NodeVisitorInter
     public function getNodeVisitors(): array
     {
         return [$this];
+    }
+
+    /**
+     * @return array{}
+     */
+    public function getSandboxSignatureEntries(): array
+    {
+        return [];
+    }
+
+    public function shouldTraverse(Node $node, Environment $env): bool
+    {
+        // SandboxNodeVisitor (priority 0, before us at priority 10) sets sandbox_trusted_module
+        // only when the module is trusted and has no sandbox tags, arrow functions, or embeds.
+        return !($node instanceof ModuleNode && $node->hasAttribute('sandbox_trusted_module'));
     }
 
     public function enterNode(Node $node, Environment $env): Node
