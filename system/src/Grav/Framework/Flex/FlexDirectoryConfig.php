@@ -9,6 +9,7 @@
 
 namespace Grav\Framework\Flex;
 
+use Grav\Common\Grav;
 use Grav\Framework\File\Formatter\YamlFormatter;
 use Grav\Framework\Flex\Interfaces\FlexQueryableStorageInterface;
 use Grav\Framework\Flex\Interfaces\FlexStorageInterface;
@@ -131,6 +132,18 @@ final class FlexDirectoryConfig
         if (!isset($config['data']['storage'])) {
             $short = $blueprint['storage'] ?? null;
             $config['data']['storage'] = $short !== null && $short !== '' && $short !== [] ? $short : "user-data://flex-objects/{$type}.json";
+        }
+        $unknown = static::unknownStorageName($config['data']['storage']);
+        if (null !== $unknown) {
+            // An unknown storage type falls back to the default file storage, so a typo or a storage type from a
+            // plugin that isn't installed doesn't take the site down. The built-in accounts, groups and pages types
+            // have no safe default (an empty account list would reopen the first-account setup), so they still throw.
+            if (in_array($type, static::OWN_STORAGE_TYPES, true)) {
+                throw static::unknownStorageType($type, $unknown);
+            }
+            static::logUnknownStorage($type, $unknown);
+            $config['data']['storage'] = "user-data://flex-objects/{$type}.json";
+            $config['data']['storage_unknown'] = $unknown;
         }
         $config['data']['storage'] = static::resolveStorageType($type, $config['data']['storage'], $config);
 
@@ -267,7 +280,7 @@ final class FlexDirectoryConfig
     /**
      * Resolve a registered storage type name in `data.storage`: the string `<name>`, or `{ type: <name>, ... }`,
      * becomes `{ class: <registered class>, options: { ...given options } }`. Any other string keeps its folder
-     * meaning, except a bare word (no `/` and no `.`), which can only be a type name, so an unregistered one throws.
+     * meaning. Unknown type names never reach this method: normalize() swaps them for the default file storage first.
      * The built-in accounts, groups and pages types, and any directory whose index class loads its entries its own
      * way, can't use a registered type or a queryable storage.
      *
@@ -285,8 +298,6 @@ final class FlexDirectoryConfig
             if (null !== $class) {
                 $alias = $storage;
                 $storage = ['class' => $class, 'options' => []];
-            } elseif ($storage !== '' && !str_contains($storage, '/') && !str_contains($storage, '.')) {
-                throw static::unknownStorageType($type, $storage);
             }
         } elseif (is_array($storage) && array_key_exists('type', $storage)) {
             $name = $storage['type'];
@@ -316,6 +327,45 @@ final class FlexDirectoryConfig
         }
 
         return $storage;
+    }
+
+    /**
+     * The storage type name in `data.storage` when no storage type of that name is registered: a bare word (no `/`
+     * and no `.`, which can't be a folder or file) or `{ type: <name> }`. Null for a path, a class or a known type.
+     *
+     * @param mixed $storage
+     * @return string|null
+     */
+    public static function unknownStorageName($storage): ?string
+    {
+        if (is_string($storage)) {
+            return $storage !== '' && !str_contains($storage, '/') && !str_contains($storage, '.') && null === static::getStorageType($storage) ? $storage : null;
+        }
+        if (is_array($storage) && array_key_exists('type', $storage)) {
+            $name = $storage['type'];
+
+            return is_string($name) && null !== static::getStorageType($name) ? null : (is_scalar($name) ? (string)$name : gettype($name));
+        }
+
+        return null;
+    }
+
+    /**
+     * @param string $type
+     * @param string $name
+     * @return void
+     */
+    protected static function logUnknownStorage(string $type, string $name): void
+    {
+        $message = static::unknownStorageType($type, $name)->getMessage() . '; using the default file storage instead';
+        try {
+            $grav = Grav::instance();
+            if (isset($grav['log'])) {
+                $grav['log']->warning('Flex: ' . $message);
+            }
+        } catch (\Throwable) {
+            // No logger yet: the doctor still reports the fallback from `data.storage_unknown`.
+        }
     }
 
     /**

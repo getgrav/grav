@@ -656,19 +656,14 @@ class FlexQueryableStorageTest extends \PHPUnit\Framework\TestCase
         self::assertInstanceOf(ArrayQueryableStorage::class, $moved->getStorage());
     }
 
-    public function testAnUnregisteredTypeNamesTheTypeAndTheBlueprint(): void
+    public function testAnUnregisteredTypeFallsBackToTheDefaultFileStorage(): void
     {
         (new ReflectionProperty(FlexDirectoryConfig::class, 'storageTypes'))->setValue(null, []);
         $file = $this->blueprint('orphans', "    title: { type: text }\n");
         $orphans = new FlexDirectory('orphans', $file, ['enabled' => true]);
 
-        try {
-            $orphans->getConfig();
-            self::fail('Expected an error.');
-        } catch (InvalidArgumentException $e) {
-            self::assertStringContainsString('Storage type `database` of flex type "orphans" needs the flex-objects plugin 2.0 or newer', $e->getMessage());
-            self::assertStringContainsString($file, $e->getMessage());
-        }
+        self::assertSame('database', $orphans->getConfig('data.storage_unknown'));
+        self::assertInstanceOf(SimpleStorage::class, $orphans->getStorage());
     }
 
     public function testNormaliserResolvesTypeNamesInEveryForm(): void
@@ -732,25 +727,32 @@ class FlexQueryableStorageTest extends \PHPUnit\Framework\TestCase
         self::assertSame(['folder', 'index_fields'], array_keys($storage['options']));
     }
 
-    public function testUnknownTypeNamesAreRefused(): void
+    public function testUnknownTypeNamesFallBackToTheDefaultFileStorage(): void
     {
         foreach ([['storage' => 'databse'], ['config' => ['data' => ['storage' => 'mongo']]], ['storage' => ['type' => 'mongo']], ['config' => ['data' => ['storage' => ['type' => 'mongo', 'options' => []]]]]] as $blueprint) {
-            try {
-                FlexDirectoryConfig::normalize('things', $blueprint);
-                self::fail('Expected an error for ' . json_encode($blueprint));
-            } catch (InvalidArgumentException $e) {
-                self::assertMatchesRegularExpression('/^Unknown storage type `(databse|mongo)` for flex type "things"; registered types: database\./', $e->getMessage());
-            }
+            $data = FlexDirectoryConfig::normalize('things', $blueprint)['data'];
+            self::assertSame('user-data://flex-objects/things.json', $data['storage'], json_encode($blueprint));
+            self::assertContains($data['storage_unknown'], ['databse', 'mongo']);
         }
 
+        // Paths and known types are not unknown.
+        self::assertArrayNotHasKey('storage_unknown', FlexDirectoryConfig::normalize('things', ['storage' => 'user-data://things.yaml'])['data']);
+        self::assertArrayNotHasKey('storage_unknown', FlexDirectoryConfig::normalize('things', ['storage' => 'database'])['data']);
+
+        // Without the database type registered (flex-objects 2.0 missing), `database` falls back too.
         (new ReflectionProperty(FlexDirectoryConfig::class, 'storageTypes'))->setValue(null, []);
         foreach ([['storage' => 'database'], ['config' => ['data' => ['storage' => ['type' => 'database']]]]] as $blueprint) {
-            try {
-                FlexDirectoryConfig::normalize('things', $blueprint);
-                self::fail('Expected an error for ' . json_encode($blueprint));
-            } catch (InvalidArgumentException $e) {
-                self::assertSame('Storage type `database` of flex type "things" needs the flex-objects plugin 2.0 or newer', $e->getMessage());
-            }
+            $data = FlexDirectoryConfig::normalize('things', $blueprint)['data'];
+            self::assertSame('user-data://flex-objects/things.json', $data['storage']);
+            self::assertSame('database', $data['storage_unknown']);
+        }
+
+        // Accounts, groups and pages have no safe default, so they still refuse.
+        try {
+            FlexDirectoryConfig::normalize('user-accounts', ['storage' => 'mongo']);
+            self::fail('Expected an error for user-accounts');
+        } catch (InvalidArgumentException $e) {
+            self::assertMatchesRegularExpression('/^Unknown storage type `mongo` for flex type "user-accounts"/', $e->getMessage());
         }
     }
 
