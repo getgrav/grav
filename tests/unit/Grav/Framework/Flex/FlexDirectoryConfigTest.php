@@ -51,7 +51,7 @@ class FlexDirectoryConfigTest extends \PHPUnit\Framework\TestCase
         self::assertSame([
             'published' => null,
             'title' => ['link' => 'edit'],
-            'author' => ['width' => 20, 'field' => ['label' => 'By']],
+            'author' => ['width' => 20, 'field' => ['type' => 'text', 'label' => 'By']],
         ], $config['admin']['list']['fields']);
         self::assertSame('title', $config['admin']['list']['title']);
         self::assertSame('{{ object.title }}', $config['admin']['edit']['title']['template']);

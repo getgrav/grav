@@ -265,6 +265,10 @@ final class FlexDirectoryConfig
                     $column['link'] = is_string($hint['link']) ? $hint['link'] : 'edit';
                 }
                 if (isset($hint['label'])) {
+                    // A column label is rendered from a field definition of its own, so it carries the field type too.
+                    if (isset($field['type'])) {
+                        $column['field']['type'] = $field['type'];
+                    }
                     $column['field']['label'] = $hint['label'];
                 }
             }
