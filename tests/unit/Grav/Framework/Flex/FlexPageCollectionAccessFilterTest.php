@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Flex\Types\Pages\PageCollection;
 use Grav\Framework\Flex\FlexDirectory;
 
@@ -26,7 +25,7 @@ class FlexPageCollectionAccessFilterTest extends \PHPUnit\Framework\TestCase
 
     protected function tearDown(): void
     {
-        Folder::delete(GRAV_ROOT . '/' . $this->folder);
+        TestFolder::delete($this->folder);
         parent::tearDown();
     }
 

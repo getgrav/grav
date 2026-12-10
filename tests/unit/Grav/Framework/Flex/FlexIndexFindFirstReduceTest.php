@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Framework\Flex\FlexDirectory;
 
@@ -48,7 +47,7 @@ class FlexIndexFindFirstReduceTest extends \PHPUnit\Framework\TestCase
         $property = new ReflectionProperty($locator, 'schemes');
         $property->setValue($locator, $this->schemes);
         $locator->clearCache();
-        Folder::delete(dirname($this->accounts));
+        TestFolder::delete($this->accounts ? dirname($this->accounts) : null);
         parent::tearDown();
     }
 

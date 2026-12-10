@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Flex\Types\Generic\GenericIndex;
 use Grav\Common\Grav;
 use Grav\Framework\Cache\Adapter\MemoryCache;
@@ -358,7 +357,7 @@ class FlexQueryableStorageTest extends \PHPUnit\Framework\TestCase
         $property = new ReflectionProperty($locator, 'schemes');
         $property->setValue($locator, $this->schemes);
         $locator->clearCache();
-        Folder::delete($this->root);
+        TestFolder::delete($this->root);
         parent::tearDown();
     }
 

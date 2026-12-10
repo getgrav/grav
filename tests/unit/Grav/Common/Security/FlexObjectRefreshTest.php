@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Framework\Flex\FlexDirectory;
 use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
@@ -33,7 +32,7 @@ class FlexObjectRefreshTest extends \PHPUnit\Framework\TestCase
 
     protected function tearDown(): void
     {
-        Folder::delete(GRAV_ROOT . '/' . $this->folder);
+        TestFolder::delete($this->folder);
     }
 
     /** The directory as a new request sees it. */

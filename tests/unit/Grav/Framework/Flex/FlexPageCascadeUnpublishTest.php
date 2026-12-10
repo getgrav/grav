@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Flex\Types\Pages\PageObject;
 use Grav\Common\Grav;
 use Grav\Framework\Flex\FlexDirectory;
@@ -57,7 +56,7 @@ class FlexPageCascadeUnpublishTest extends \PHPUnit\Framework\TestCase
             Grav::instance()['config']->set($key, $value);
         }
 
-        Folder::delete(GRAV_ROOT . '/' . $this->folder);
+        TestFolder::delete($this->folder);
         parent::tearDown();
     }
 

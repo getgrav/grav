@@ -3,7 +3,6 @@
 use Codeception\Util\Fixtures;
 use Grav\Common\Data\Blueprint;
 use Grav\Common\File\CompiledYamlFile;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Common\Session;
 use Grav\Common\User\DataUser\User;
@@ -48,7 +47,7 @@ class UserSaveLostUpdateTest extends \PHPUnit\Framework\TestCase
     protected function tearDown(): void
     {
         CompiledYamlFile::instance($this->path)->free();
-        Folder::delete($this->root);
+        TestFolder::delete($this->root);
     }
 
     /** What UserCollection::load() does, in a request of its own. */

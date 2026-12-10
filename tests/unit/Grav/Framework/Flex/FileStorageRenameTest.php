@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Framework\File\Formatter\YamlFormatter;
 use Grav\Framework\Flex\Storage\FileStorage;
@@ -45,7 +44,7 @@ class FileStorageRenameTest extends \PHPUnit\Framework\TestCase
 
     protected function tearDown(): void
     {
-        Folder::delete($this->root);
+        TestFolder::delete($this->root);
         parent::tearDown();
     }
 

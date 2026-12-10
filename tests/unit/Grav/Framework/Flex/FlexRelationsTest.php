@@ -2,7 +2,6 @@
 
 use Codeception\Util\Fixtures;
 use Grav\Common\Data\Validation;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Framework\Flex\Flex;
 use Grav\Framework\Flex\FlexDirectory;
@@ -94,7 +93,7 @@ class FlexRelationsTest extends \PHPUnit\Framework\TestCase
         $property = new ReflectionProperty($locator, 'schemes');
         $property->setValue($locator, $this->schemes);
         $locator->clearCache();
-        Folder::delete($this->root);
+        TestFolder::delete($this->root);
         parent::tearDown();
     }
 

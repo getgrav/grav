@@ -66,7 +66,7 @@ class FlexObjectCreateGuardsTest extends \PHPUnit\Framework\TestCase
         unset($grav['user']);
         $grav['user'] = $this->user;
 
-        Folder::delete($this->tmp);
+        TestFolder::delete($this->tmp);
 
         parent::tearDown();
     }

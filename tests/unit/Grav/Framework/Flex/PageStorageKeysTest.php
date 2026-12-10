@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Flex\Types\Pages\PageObject;
 use Grav\Common\Flex\Types\Pages\Storage\PageStorage;
 use Grav\Common\Grav;
@@ -40,7 +39,7 @@ class PageStorageKeysTest extends \PHPUnit\Framework\TestCase
 
     protected function tearDown(): void
     {
-        Folder::delete($this->root);
+        TestFolder::delete($this->root);
         parent::tearDown();
     }
 

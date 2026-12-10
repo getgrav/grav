@@ -33,7 +33,7 @@ class MediaSidecarReservedKeysTest extends \Codeception\Test\Unit
 
     protected function tearDown(): void
     {
-        Folder::delete($this->folder);
+        TestFolder::delete($this->folder);
         parent::tearDown();
     }
 

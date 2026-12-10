@@ -39,7 +39,7 @@ class MediaAlternativeRatioSecurityTest extends \Codeception\Test\Unit
     protected function tearDown(): void
     {
         $this->grav['config']->set('system.images', $this->images);
-        Folder::delete($this->dir);
+        TestFolder::delete($this->dir);
         parent::tearDown();
     }
 

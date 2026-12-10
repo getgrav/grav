@@ -30,7 +30,7 @@ class SanitizeSvgFailClosedTest extends \PHPUnit\Framework\TestCase
 
     protected function tearDown(): void
     {
-        Folder::delete($this->tmp);
+        TestFolder::delete($this->tmp);
         @unlink($this->quarantined());
         @rmdir(dirname($this->quarantined()));
         parent::tearDown();

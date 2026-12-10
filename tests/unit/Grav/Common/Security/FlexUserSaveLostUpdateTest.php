@@ -2,7 +2,6 @@
 
 use Codeception\Util\Fixtures;
 use Grav\Common\File\CompiledYamlFile;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Flex\Types\Users\Storage\UserFileStorage;
 use Grav\Common\Flex\Types\Users\UserIndex;
 use Grav\Common\Flex\Types\Users\UserObject;
@@ -81,7 +80,7 @@ class FlexUserSaveLostUpdateTest extends \PHPUnit\Framework\TestCase
         $locator->clearCache();
 
         CompiledYamlFile::instance($this->path)->free();
-        Folder::delete($this->root);
+        TestFolder::delete($this->root);
     }
 
     /** The accounts directory as a new request sees it. */

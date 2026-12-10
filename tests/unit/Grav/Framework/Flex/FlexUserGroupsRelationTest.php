@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Common\User\Interfaces\UserInterface;
 use Grav\Framework\Flex\Flex;
@@ -121,7 +120,7 @@ YAML;
         $property = new ReflectionProperty($locator, 'schemes');
         $property->setValue($locator, $this->schemes);
         $locator->clearCache();
-        Folder::delete($this->root);
+        TestFolder::delete($this->root);
         parent::tearDown();
     }
 

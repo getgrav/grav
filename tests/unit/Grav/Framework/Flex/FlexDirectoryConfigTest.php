@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Framework\File\Formatter\YamlFormatter;
 use Grav\Framework\Flex\FlexDirectory;
@@ -31,7 +30,7 @@ class FlexDirectoryConfigTest extends \PHPUnit\Framework\TestCase
     protected function tearDown(): void
     {
         if ($this->root) {
-            Folder::delete(GRAV_ROOT . '/' . $this->root);
+            TestFolder::delete($this->root);
         }
 
         parent::tearDown();
