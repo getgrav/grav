@@ -9,7 +9,8 @@
     * Flex errors about a directory (missing blueprint, YAML errors, bad object, collection, index or storage class, bad config) now name the flex type and the blueprint file
 1. [](#bugfix)
     * The old `admin.flex-object.*` grants now keep working for a directory with a generated `flex.<type>` group when the account is a Flex user, and an explicit `flex.<type>.<action>: false` also wins for accounts that are not Flex users
-    * The list columns a short-form blueprint gets by default no longer pick password, 2FA secret or `security@` fields
+    * The list columns a short-form blueprint gets by default no longer pick password, 2FA secret or `security@` fields, including fields inside a section, tab or fieldset that has `security@` and fields that use the `@security` spelling
+    * A disabled group no longer stops the old `admin.flex-object.*` grant of an account that is not a Flex user
 
 # v2.2.42
 ## 12/09/2026

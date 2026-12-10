@@ -190,13 +190,15 @@ final class FlexDirectoryConfig
      * Containers (tabs, sections, columns...) are walked, display-only fields are skipped, and a child name that
      * starts with a dot is appended to its parent's name (`header` + `.title` = `header.title`), the same way the
      * blueprint schema names them. Form-only fields (names starting with `_`) and fields with `input@: false`
-     * are skipped.
+     * are skipped. A `security@` (or `@security`) on a section, tab or any other field with children applies to
+     * everything inside it, so the children carry it too.
      *
      * @param array $fields
      * @param string $parent
+     * @param mixed $security The `security@` of the enclosing field, if any.
      * @return array<string,array>
      */
-    public static function flattenFields(array $fields, string $parent = ''): array
+    public static function flattenFields(array $fields, string $parent = '', $security = null): array
     {
         $list = [];
         foreach ($fields as $key => $field) {
@@ -207,10 +209,14 @@ final class FlexDirectoryConfig
             $name = $key[0] === '.' ? ($parent !== '' ? $parent . $key : ltrim($key, '.')) : $key;
             $type = is_string($field['type'] ?? null) ? $field['type'] : 'text';
             $children = isset($field['fields']) && is_array($field['fields']) ? $field['fields'] : null;
+            $guard = $field['security@'] ?? $field['@security'] ?? $security;
+            if ($guard !== null && !static::isGuarded($field)) {
+                $field['security@'] = $guard;
+            }
 
             if (in_array($type, static::CONTAINER_TYPES, true)) {
                 if ($children !== null) {
-                    $list += static::flattenFields($children, $name);
+                    $list += static::flattenFields($children, $name, $guard);
                 }
                 continue;
             }
@@ -228,11 +234,22 @@ final class FlexDirectoryConfig
 
             // A list stores its children inside its own value. Any other field with children is walked as well.
             if ($children !== null && $type !== 'list') {
-                $list += static::flattenFields($children, $name);
+                $list += static::flattenFields($children, $name, $guard);
             }
         }
 
         return $list;
+    }
+
+    /**
+     * Whether a field has a `security@` rule, in either spelling.
+     *
+     * @param array $field
+     * @return bool
+     */
+    public static function isGuarded(array $field): bool
+    {
+        return array_key_exists('security@', $field) || array_key_exists('@security', $field);
     }
 
     /**
@@ -294,7 +311,7 @@ final class FlexDirectoryConfig
         if (!$hinted) {
             foreach ($fields as $name => $field) {
                 // A field guarded with `security@` is not for every user, so it is never a default column.
-                if (in_array($field['type'], static::NON_LIST_TYPES, true) || array_key_exists('security@', $field)) {
+                if (in_array($field['type'], static::NON_LIST_TYPES, true) || static::isGuarded($field)) {
                     continue;
                 }
                 $columns[$name] = null;

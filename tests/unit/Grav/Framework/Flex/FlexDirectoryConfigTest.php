@@ -171,6 +171,31 @@ class FlexDirectoryConfigTest extends \PHPUnit\Framework\TestCase
         self::assertSame(['tax_id'], array_keys($config['admin']['list']['fields']));
     }
 
+    public function testDefaultColumnsLeaveOutFieldsInsideAGuardedSectionAndThePrefixSpelling(): void
+    {
+        $fields = [
+            'restricted' => ['type' => 'section', 'security@' => 'admin.super', 'fields' => [
+                'cost_center' => ['type' => 'text'],
+                'inner' => ['type' => 'fieldset', 'fields' => ['budget' => ['type' => 'number']]],
+            ]],
+            'tabs' => ['type' => 'tabs', '@security' => 'admin.super', 'fields' => [
+                'main' => ['type' => 'tab', 'fields' => ['region' => ['type' => 'text']]],
+            ]],
+            'pin_hint' => ['type' => 'text', '@security' => 'admin.super'],
+            'name' => ['type' => 'text'],
+            'email' => ['type' => 'email'],
+        ];
+
+        $flat = FlexDirectoryConfig::flattenFields($fields);
+        self::assertSame('admin.super', $flat['cost_center']['security@']);
+        self::assertSame('admin.super', $flat['budget']['security@']);
+        self::assertSame('admin.super', $flat['region']['security@']);
+        self::assertArrayNotHasKey('security@', $flat['name']);
+
+        $config = FlexDirectoryConfig::normalize('vault', ['form' => ['fields' => $fields]]);
+        self::assertSame(['name', 'email'], array_keys($config['admin']['list']['fields']));
+    }
+
     public function testNestedFieldsInTabsAndSectionsUseTheirDataNames(): void
     {
         $fields = FlexDirectoryConfig::flattenFields([
@@ -404,8 +429,14 @@ class FlexDirectoryConfigTest extends \PHPUnit\Framework\TestCase
             self::assertFalse($books->isAuthorized('delete', 'admin'));
             $make($legacy + ['flex' => ['books' => ['delete' => true]]], ['denier']);
             self::assertTrue($books->isAuthorized('delete', 'admin'));
+
+            // A disabled group grants and denies nothing, as in UserTrait::authorize().
+            $config->set('groups.retired', ['enabled' => false, 'access' => ['flex' => ['books' => ['delete' => false]]]]);
+            $make($legacy, ['retired']);
+            self::assertTrue($books->isAuthorized('delete', 'admin'));
         } finally {
             $config->set('groups.denier', null);
+            $config->set('groups.retired', null);
         }
     }
 

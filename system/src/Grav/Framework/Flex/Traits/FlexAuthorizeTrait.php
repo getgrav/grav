@@ -140,9 +140,11 @@ trait FlexAuthorizeTrait
             return false;
         }
 
+        // Only the groups UserTrait::authorize() reads: enabled ones, named by a string.
         $config = Grav::instance()['config'];
         foreach ((array)$user->get('groups') as $group) {
-            if (null !== $config->get("groups.{$group}.access.{$rule}")) {
+            if (is_string($group) && $config->get("groups.{$group}.enabled", true)
+                && null !== $config->get("groups.{$group}.access.{$rule}")) {
                 return false;
             }
         }
