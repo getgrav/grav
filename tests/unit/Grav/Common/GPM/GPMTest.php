@@ -30,6 +30,17 @@ class GpmStub extends GPM
     {
         return $this->data;
     }
+
+    /**
+     * Keep unit tests offline: avoid fetching the live remote GPM repository index
+     * when cache/gpm is empty.
+     *
+     * @inheritdoc
+     */
+    public function getRepository()
+    {
+        return ['plugins' => [], 'themes' => []];
+    }
 }
 
 /**

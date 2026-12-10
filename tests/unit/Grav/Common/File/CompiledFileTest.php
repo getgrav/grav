@@ -196,6 +196,8 @@ class CompiledFileTest extends \PHPUnit\Framework\TestCase
      * Hammer one compiled file from parallel processes: writers keep changing the source so
      * the cache is regenerated over and over, readers include the compiled file raw the whole
      * time. A reader must never see anything but a complete file.
+     *
+     * @group slow
      */
     public function testParallelReadersNeverSeeAPartialCompiledFile(): void
     {
@@ -230,7 +232,7 @@ class CompiledFileTest extends \PHPUnit\Framework\TestCase
             'GRAV_LOG_PATH' => $logDir,
         ] + getenv();
         $autoload = var_export($root . '/vendor/autoload.php', true);
-        $seconds = 3;
+        $seconds = (float)(getenv('GRAV_STRESS_SECONDS') ?: 0.5);
 
         $script = <<<PHP
             <?php

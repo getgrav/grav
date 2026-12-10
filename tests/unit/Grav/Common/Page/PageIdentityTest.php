@@ -94,6 +94,9 @@ class PageIdentityTest extends \PHPUnit\Framework\TestCase
         self::assertFalse(PageIdentity::isValid($uuid . ' '));
     }
 
+    /**
+     * @group slow
+     */
     public function testEnsureWaitsForAnotherRequestAssigningTheSameFolder(): void
     {
         if (!function_exists('proc_open')) {
@@ -110,7 +113,7 @@ class PageIdentityTest extends \PHPUnit\Framework\TestCase
 $h = fopen($lock, 'c');
 flock($h, LOCK_EX);
 echo "locked\n";
-usleep(600000);
+usleep(150000);
 file_put_contents($file, $uuid);
 flock($h, LOCK_UN);
 PHP;

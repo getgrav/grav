@@ -12,5 +12,6 @@ settings:
 extensions:
     enabled:
         - Codeception\Extension\RunFailed
+        - Extension\TestMemoryReclaimer
 modules:
     config:

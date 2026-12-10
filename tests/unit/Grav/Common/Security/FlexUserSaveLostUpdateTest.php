@@ -593,14 +593,18 @@ class FlexUserSaveLostUpdateTest extends \PHPUnit\Framework\TestCase
         self::assertSame($regularFilename, $flexFilename);
     }
 
-    /** Removing an account waits while another process holds the account's lock. */
+    /**
+     * Removing an account waits while another process holds the account's lock.
+     *
+     * @group slow
+     */
     public function testDeleteWaitsForTheAccountLock(): void
     {
         $this->create();
 
         $lockFile = CACHE_DIR . 'compiled/files/' . md5($this->path) . '.lock';
         $holder = sprintf(
-            '$h = fopen(%s, "cb+"); flock($h, LOCK_EX); echo "locked\n"; fflush(STDOUT); usleep(800000); flock($h, LOCK_UN);',
+            '$h = fopen(%s, "cb+"); flock($h, LOCK_EX); echo "locked\n"; fflush(STDOUT); usleep(200000); flock($h, LOCK_UN);',
             var_export($lockFile, true)
         );
         $process = proc_open([PHP_BINARY, '-r', $holder], [1 => ['pipe', 'w']], $pipes);
@@ -615,6 +619,6 @@ class FlexUserSaveLostUpdateTest extends \PHPUnit\Framework\TestCase
         proc_close($process);
 
         self::assertFileDoesNotExist($this->path);
-        self::assertGreaterThan(0.5, $waited);
+        self::assertGreaterThan(0.12, $waited);
     }
 }

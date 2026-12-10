@@ -2,6 +2,9 @@
 
 use Grav\Common\Filesystem\Folder;
 
+/**
+ * @group slow
+ */
 class RouterTest extends \Codeception\Test\Unit
 {
     public function testServesWellKnownFiles(): void

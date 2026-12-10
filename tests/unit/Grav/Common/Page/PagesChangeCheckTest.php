@@ -411,6 +411,9 @@ class PagesChangeCheckTest extends \PHPUnit\Framework\TestCase
         $pages->unlock($lock);
     }
 
+    /**
+     * @group slow
+     */
     public function testLockOfAnEndedProcessIsFree(): void
     {
         $pages = $this->newPages(0.3);

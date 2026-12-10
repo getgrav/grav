@@ -2,6 +2,9 @@
 
 require_once GRAV_ROOT . '/tests/_support/HttpCgi.php';
 
+/**
+ * @group slow
+ */
 class CacheControlPrivateTest extends \PHPUnit\Framework\TestCase
 {
     public function testExplicitAndLateCookieHeadersArePrivate(): void
