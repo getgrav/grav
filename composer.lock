@@ -4194,12 +4194,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/getgrav/Twig.git",
-                "reference": "e29a8268bd113154b2f53c62a3b5c98bb8dbae28"
+                "reference": "ba8ab1d7d21f73731cdb55c7d6a3fd70a63cde6b"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/getgrav/Twig/zipball/e29a8268bd113154b2f53c62a3b5c98bb8dbae28",
-                "reference": "e29a8268bd113154b2f53c62a3b5c98bb8dbae28",
+                "url": "https://api.github.com/repos/getgrav/Twig/zipball/ba8ab1d7d21f73731cdb55c7d6a3fd70a63cde6b",
+                "reference": "ba8ab1d7d21f73731cdb55c7d6a3fd70a63cde6b",
                 "shasum": ""
             },
             "require": {
@@ -4260,7 +4260,7 @@
             "support": {
                 "source": "https://github.com/getgrav/Twig/tree/3.x"
             },
-            "time": "2026-11-06T02:42:03+00:00"
+            "time": "2026-12-10T06:25:36+00:00"
         },
         {
             "name": "wikimedia/minify",
