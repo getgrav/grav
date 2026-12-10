@@ -181,6 +181,14 @@ class Page implements PageInterface, PageUuidInterface
      */
     public function __construct()
     {
+        if (self::$scanConfig !== null) {
+            $this->taxonomy = [];
+            $this->process = self::$scanConfig['process'];
+            $this->published = true;
+
+            return;
+        }
+
         /** @var Config $config */
         $config = Grav::instance()['config'];
 
@@ -207,6 +215,118 @@ class Page implements PageInterface, PageUuidInterface
         }
         $this->process = $process;
         $this->published = true;
+    }
+
+    /**
+     * Transient config snapshot active during Pages::recurse() to avoid repeated
+     * Pimple container + dot-path config lookups on every page in the site.
+     *
+     * @var array{
+     *     hide_home_route: bool,
+     *     home_alias: string,
+     *     home_route: string,
+     *     force_lowercase_urls: bool,
+     *     is_admin: bool,
+     *     process_frontmatter_twig: bool,
+     *     publish_dates: bool,
+     *     append_url_extension: string
+     * }|null
+     */
+    private static ?array $scanConfig = null;
+
+    /** @var bool|null Transient hint from Pages::recurse() for whether frontmatter.yaml exists in the page's folder. */
+    private static ?bool $scanHasFrontmatterYaml = null;
+
+    /**
+     * @internal
+     */
+    public static function setScanConfig(?array $config): void
+    {
+        self::$scanConfig = $config;
+    }
+
+    /**
+     * Fast-path initializer used by Pages::recurse() where pathname, extension, mtime, and
+     * frontmatter.yaml presence are already known from the directory scan.
+     *
+     * @internal
+     */
+    public function initFromScan(string $pathname, string $extension, int $modified, bool $hasFrontmatterYaml): self
+    {
+        $cfg = self::$scanConfig;
+        $this->initialized = true;
+        $this->extension = $extension;
+
+        // extract page language from page extension ('.md' -> null, '.fr.md' -> 'fr')
+        if ($extension === '.md') {
+            $this->language = null;
+        } else {
+            $this->language = trim(Utils::basename($extension, 'md'), '.') ?: null;
+        }
+
+        if ($cfg !== null) {
+            $this->hide_home_route = $cfg['hide_home_route'];
+            $this->home_route = $cfg['home_route'];
+        } else {
+            $config = Grav::instance()['config'];
+            $this->hide_home_route = $config->get('system.home.hide_in_urls', false);
+            $this->home_route = $this->adjustRouteCase($config->get('system.home.alias'));
+        }
+
+        $this->filePath($pathname);
+        $this->modified = $modified;
+        $this->id = $modified . md5($pathname);
+        $this->routable = true;
+
+        self::$scanHasFrontmatterYaml = $hasFrontmatterYaml;
+        try {
+            $this->header();
+        } finally {
+            self::$scanHasFrontmatterYaml = null;
+        }
+
+        $this->date();
+        $this->visible();
+        $this->modularTwig(str_starts_with((string)$this->slug(), '_'));
+        $this->setPublishState();
+        $this->published();
+
+        if ($cfg !== null && $this->url_extension === null && $cfg['append_url_extension'] === '') {
+            $this->url_extension = '';
+        } else {
+            $this->urlExtension();
+        }
+
+        return $this;
+    }
+
+    /**
+     * Fast regex-free equivalent of preg_match(PAGE_ORDER_PREFIX_REGEX, $folder) ('/^[0-9]+\./u').
+     */
+    private static function hasOrderPrefix(?string $folder): bool
+    {
+        if ($folder === null || $folder === '' || $folder[0] < '0' || $folder[0] > '9') {
+            return false;
+        }
+        $len = strspn($folder, '0123456789');
+
+        return isset($folder[$len]) && $folder[$len] === '.';
+    }
+
+    /**
+     * Fast regex-free equivalent of preg_replace(PAGE_ORDER_PREFIX_REGEX, '', $folder).
+     */
+    private static function stripOrderPrefix(?string $folder): string
+    {
+        if ($folder === null || $folder === '') {
+            return '';
+        }
+        if ($folder[0] < '0' || $folder[0] > '9') {
+            return $folder;
+        }
+        $len = strspn($folder, '0123456789');
+
+        return (isset($folder[$len]) && $folder[$len] === '.') ? substr($folder, $len + 1) : $folder;
     }
 
     /**
@@ -604,60 +724,99 @@ class Page implements PageInterface, PageUuidInterface
             $this->id($this->memoryId());
         }
         if (!$this->header) {
-            $file = $this->file();
-            if ($file) {
-                try {
-                    $this->header = (object)$file->header();
-                    // A pages rebuild can reuse the header of an unchanged file without reading it;
-                    // frontmatter() then reads the text from the file if anything asks for it.
-                    $this->frontmatter = $file instanceof CompiledMarkdownFile && $file->isHeaderOnly() ? null : $file->frontmatter();
+            $scanHeader = $this->name ? CompiledMarkdownFile::getCachedScanHeader($this->filePath()) : null;
+            if ($scanHeader !== null) {
+                $this->header = (object)$scanHeader;
+                $this->frontmatter = null;
+                $cfg = self::$scanConfig;
+                $isAdmin = $cfg !== null ? $cfg['is_admin'] : Utils::isAdminPlugin();
+                if (!$isAdmin) {
+                    $checkFrontmatter = self::$scanHasFrontmatterYaml;
+                    $frontmatter_filename = $this->path . '/' . $this->folder . '/frontmatter.yaml';
+                    if ($checkFrontmatter === true || ($checkFrontmatter === null && file_exists($frontmatter_filename))) {
+                        $frontmatter_file = CompiledYamlFile::instance($frontmatter_filename);
+                        $frontmatter_data = $frontmatter_file->content();
+                        $this->header = (object)array_replace_recursive(
+                            $frontmatter_data,
+                            (array)$this->header
+                        );
+                        $frontmatter_file->free();
+                    }
 
-                    if (!Utils::isAdminPlugin()) {
-                        // If there's a `frontmatter.yaml` file merge that in with the page header
-                        // note page's own frontmatter has precedence and will overwrite any defaults
-                        $frontmatter_filename = $this->path . '/' . $this->folder . '/frontmatter.yaml';
-                        if (file_exists($frontmatter_filename)) {
-                            $frontmatter_file = CompiledYamlFile::instance($frontmatter_filename);
-                            $frontmatter_data = $frontmatter_file->content();
-                            $this->header = (object)array_replace_recursive(
-                                $frontmatter_data,
-                                (array)$this->header
-                            );
-                            $frontmatter_file->free();
-                        }
-
-                        // Process frontmatter with Twig if enabled. The
-                        // security.twig_content.process_enabled master gate must
-                        // also be on — frontmatter values run through
-                        // Twig::processString() which is the same SSTI surface
-                        // as page-content Twig.
-                        if (Grav::instance()['config']->get('system.pages.frontmatter.process_twig') === true) {
-                            if (Grav::instance()['config']->get('security.twig_content.process_enabled', false) === true) {
-                                $this->processFrontmatter();
-                            } else {
-                                Security::logTwigContentGateBlocked((string) ($this->route() ?? $this->filePath() ?? 'unknown'), 'frontmatter');
-                            }
+                    $processTwig = $cfg !== null
+                        ? $cfg['process_frontmatter_twig']
+                        : (Grav::instance()['config']->get('system.pages.frontmatter.process_twig') === true);
+                    if ($processTwig) {
+                        if (Grav::instance()['config']->get('security.twig_content.process_enabled', false) === true) {
+                            $this->processFrontmatter();
+                        } else {
+                            Security::logTwigContentGateBlocked((string) ($this->route() ?? $this->filePath() ?? 'unknown'), 'frontmatter');
                         }
                     }
-                } catch (Exception $e) {
-                    // The parser's message quotes the failing line of the file: show it as text.
-                    $message = strtr(htmlspecialchars($e->getMessage(), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'), [
-                        '{' => '&#123;', '}' => '&#125;', '[' => '&#91;', ']' => '&#93;',
-                        '`' => '&#96;', '*' => '&#42;', '_' => '&#95;', '\\' => '&#92;'
-                    ]);
-                    $file->raw(Grav::instance()['language']->translate([
-                        'GRAV.FRONTMATTER_ERROR_PAGE',
-                        $this->slug(),
-                        $file->filename(),
-                        $message,
-                        $file->raw()
-                    ]));
-                    $this->raw_content = $file->markdown();
-                    $this->frontmatter = $file->frontmatter();
-                    $this->header = (object)$file->header();
                 }
-                $file->free();
                 $var = true;
+            } else {
+                $file = $this->file();
+                if ($file) {
+                    try {
+                        $this->header = (object)$file->header();
+                        // A pages rebuild can reuse the header of an unchanged file without reading it;
+                        // frontmatter() then reads the text from the file if anything asks for it.
+                        $this->frontmatter = $file instanceof CompiledMarkdownFile && $file->isHeaderOnly() ? null : $file->frontmatter();
+
+                        $cfg = self::$scanConfig;
+                        $isAdmin = $cfg !== null ? $cfg['is_admin'] : Utils::isAdminPlugin();
+                        if (!$isAdmin) {
+                            // If there's a `frontmatter.yaml` file merge that in with the page header
+                            // note page's own frontmatter has precedence and will overwrite any defaults
+                            $checkFrontmatter = self::$scanHasFrontmatterYaml;
+                            $frontmatter_filename = $this->path . '/' . $this->folder . '/frontmatter.yaml';
+                            if ($checkFrontmatter === true || ($checkFrontmatter === null && file_exists($frontmatter_filename))) {
+                                $frontmatter_file = CompiledYamlFile::instance($frontmatter_filename);
+                                $frontmatter_data = $frontmatter_file->content();
+                                $this->header = (object)array_replace_recursive(
+                                    $frontmatter_data,
+                                    (array)$this->header
+                                );
+                                $frontmatter_file->free();
+                            }
+
+                            // Process frontmatter with Twig if enabled. The
+                            // security.twig_content.process_enabled master gate must
+                            // also be on — frontmatter values run through
+                            // Twig::processString() which is the same SSTI surface
+                            // as page-content Twig.
+                            $processTwig = $cfg !== null
+                                ? $cfg['process_frontmatter_twig']
+                                : (Grav::instance()['config']->get('system.pages.frontmatter.process_twig') === true);
+                            if ($processTwig) {
+                                if (Grav::instance()['config']->get('security.twig_content.process_enabled', false) === true) {
+                                    $this->processFrontmatter();
+                                } else {
+                                    Security::logTwigContentGateBlocked((string) ($this->route() ?? $this->filePath() ?? 'unknown'), 'frontmatter');
+                                }
+                            }
+                        }
+                    } catch (Exception $e) {
+                        // The parser's message quotes the failing line of the file: show it as text.
+                        $message = strtr(htmlspecialchars($e->getMessage(), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'), [
+                            '{' => '&#123;', '}' => '&#125;', '[' => '&#91;', ']' => '&#93;',
+                            '`' => '&#96;', '*' => '&#42;', '_' => '&#95;', '\\' => '&#92;'
+                        ]);
+                        $file->raw(Grav::instance()['language']->translate([
+                            'GRAV.FRONTMATTER_ERROR_PAGE',
+                            $this->slug(),
+                            $file->filename(),
+                            $message,
+                            $file->raw()
+                        ]));
+                        $this->raw_content = $file->markdown();
+                        $this->frontmatter = $file->frontmatter();
+                        $this->header = (object)$file->header();
+                    }
+                    $file->free();
+                    $var = true;
+                }
             }
         }
 
@@ -2138,11 +2297,7 @@ class Page implements PageInterface, PageUuidInterface
         if ($this->visible === null) {
             // Set item visibility in menu if folder is different from slug
             // eg folder = 01.Home and slug = Home
-            if (preg_match(PAGE_ORDER_PREFIX_REGEX, $this->folder)) {
-                $this->visible = true;
-            } else {
-                $this->visible = false;
-            }
+            $this->visible = self::hasOrderPrefix($this->folder);
         }
 
         return $this->visible;
@@ -2437,7 +2592,7 @@ class Page implements PageInterface, PageUuidInterface
         }
 
         if (empty($this->slug)) {
-            $this->slug = $this->adjustRouteCase(preg_replace(PAGE_ORDER_PREFIX_REGEX, '', (string) $this->folder)) ?: null;
+            $this->slug = $this->adjustRouteCase(self::stripOrderPrefix($this->folder)) ?: null;
         }
 
         return $this->slug;
@@ -2997,6 +3152,53 @@ class Page implements PageInterface, PageUuidInterface
     public function taxonomy($var = null)
     {
         if ($var !== null) {
+            // Fast path for plain arrays of strings/scalars (avoids Header::plainData() + array_walk closures).
+            if (is_array($var)) {
+                $clean = true;
+                $plain = true;
+                foreach ($var as $group) {
+                    if (is_array($group)) {
+                        foreach ($group as $item) {
+                            if (is_string($item)) {
+                                continue;
+                            }
+                            if (is_scalar($item) || $item === null) {
+                                $clean = false;
+                            } else {
+                                $plain = false;
+                                break 2;
+                            }
+                        }
+                    } elseif (is_scalar($group) || $group === null) {
+                        $clean = false;
+                    } else {
+                        $plain = false;
+                        break;
+                    }
+                }
+                if ($plain) {
+                    if ($clean) {
+                        $this->taxonomy = $var;
+                    } else {
+                        $normalized = [];
+                        foreach ($var as $key => $group) {
+                            if (is_array($group)) {
+                                $list = [];
+                                foreach ($group as $k => $item) {
+                                    $list[$k] = (string)$item;
+                                }
+                                $normalized[$key] = $list;
+                            } else {
+                                $normalized[$key] = $group === null ? [] : [(string)$group];
+                            }
+                        }
+                        $this->taxonomy = $normalized;
+                    }
+
+                    return $this->taxonomy;
+                }
+            }
+
             $original = $var;
             // Plain data only, as the casts below would list an object's private and protected properties.
             $var = Header::plainData($var);
@@ -3551,7 +3753,13 @@ class Page implements PageInterface, PageUuidInterface
     protected function setPublishState()
     {
         // Handle publishing dates if no explicit published option set
-        if (Grav::instance()['config']->get('system.pages.publish_dates') && !isset($this->header->published)) {
+        if (($this->unpublish_date === null && $this->publish_date === null) || isset($this->header->published)) {
+            return;
+        }
+        $publishDates = self::$scanConfig !== null
+            ? self::$scanConfig['publish_dates']
+            : (bool)Grav::instance()['config']->get('system.pages.publish_dates');
+        if ($publishDates) {
             // unpublish if required, if not clear cache right before page should be unpublished
             // The page is gone from the second of its unpublish date on (it is published from the second of its
             // publish date on), so the cache is never asked to end in the current second.
@@ -3577,7 +3785,9 @@ class Page implements PageInterface, PageUuidInterface
      */
     protected function adjustRouteCase($route)
     {
-        $case_insensitive = Grav::instance()['config']->get('system.force_lowercase_urls');
+        $case_insensitive = self::$scanConfig !== null
+            ? self::$scanConfig['force_lowercase_urls']
+            : (bool)Grav::instance()['config']->get('system.force_lowercase_urls');
 
         return $case_insensitive ? mb_strtolower($route) : $route;
     }

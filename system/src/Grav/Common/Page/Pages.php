@@ -2834,6 +2834,25 @@ class Pages
                 $this->grav->fireEvent('onBuildPagesInitialized');
             }
 
+            $forceLowercase = (bool)$config->get('system.force_lowercase_urls');
+            $homeAlias = (string)$config->get('system.home.alias');
+            $rawProcess = $config->get('system.pages.process');
+            if ($rawProcess !== null && !is_array($rawProcess)) {
+                $rawProcess = [];
+            }
+            $pageScanConfig = [
+                'hide_home_route' => (bool)$config->get('system.home.hide_in_urls', false),
+                'home_alias' => $homeAlias,
+                'home_route' => $forceLowercase ? mb_strtolower($homeAlias) : $homeAlias,
+                'force_lowercase_urls' => $forceLowercase,
+                'is_admin' => Utils::isAdminPlugin(),
+                'process_frontmatter_twig' => $config->get('system.pages.frontmatter.process_twig') === true,
+                'publish_dates' => (bool)$config->get('system.pages.publish_dates'),
+                'append_url_extension' => (string)$config->get('system.pages.append_url_extension', ''),
+                'process' => \Grav\Common\Security::applyProcessDefaults((array)$rawProcess),
+            ];
+            Page::setScanConfig($pageScanConfig);
+
             $this->recurseContext = [
                 'order_dir' => $config->get('system.pages.order.dir'),
                 'order_by' => $config->get('system.pages.order.by'),
@@ -2842,6 +2861,8 @@ class Pages
                 'page_extensions' => array_flip($language->getFallbackPageExtensions()),
                 'ignore_files' => array_flip($this->ignore_files),
                 'ignore_folders' => array_flip($this->ignore_folders),
+                'events' => $this->grav['events'],
+                'page_scan_config' => $pageScanConfig,
             ];
         }
         $ctx = $this->recurseContext;
@@ -2873,6 +2894,8 @@ class Pages
         $folders = [];
         $page_found = null;
         $page_extension = '.md';
+        $page_modified = 0;
+        $has_frontmatter_yaml = false;
         $last_modified = 0;
 
         $ignore_files = $ctx['ignore_files'];
@@ -2929,6 +2952,10 @@ class Pages
                 }
             }
 
+            if ($filename === 'frontmatter.yaml') {
+                $has_frontmatter_yaml = true;
+            }
+
             // Page is the one that matches to $page_extensions list with the lowest index number.
             // Optimized version avoiding preg_match
             $pos = strpos($filename, '.');
@@ -2938,6 +2965,7 @@ class Pages
                     if ($page_found === null || $page_extensions[$ext] < $page_extensions[$page_extension]) {
                         $page_found = $pathname;
                         $page_extension = $ext;
+                        $page_modified = $modified;
                     }
                 }
             }
@@ -2955,11 +2983,11 @@ class Pages
 
         $content_exists = false;
         if ($parent && $page_found) {
-            $page->init(new SplFileInfo($page_found), $page_extension);
+            $page->initFromScan($page_found, $page_extension, $page_modified, $has_frontmatter_yaml);
 
             $content_exists = true;
 
-            if ($this->fire_events) {
+            if ($this->fire_events && $ctx['events']->hasListeners('onPageProcessed')) {
                 $this->grav->fireEvent('onPageProcessed', new Event(['page' => $page]));
             }
         }
@@ -2985,14 +3013,15 @@ class Pages
 
             $child = $this->recurse($path, $page);
 
-            if (preg_match('/^(\d+\.)_/', $filename)) {
+            $digitLen = strspn($filename, '0123456789');
+            if ($digitLen > 0 && isset($filename[$digitLen + 1]) && $filename[$digitLen] === '.' && $filename[$digitLen + 1] === '_') {
                 $child->routable(false);
                 $child->modularTwig(true);
             }
 
             $this->children[$page->path()][$child->path()] = ['slug' => $child->slug()];
 
-            if ($this->fire_events) {
+            if ($this->fire_events && $ctx['events']->hasListeners('onFolderProcessed')) {
                 $this->grav->fireEvent('onFolderProcessed', new Event(['page' => $page]));
             }
         }
@@ -3025,8 +3054,10 @@ class Pages
         }
 
         // Override the modified and ID so that it takes the latest change into account
-        $page->modified($last_modified);
-        $page->id($last_modified . md5($page->filePath() ?? ''));
+        if (!$content_exists || $last_modified !== $page->modified()) {
+            $page->modified($last_modified);
+            $page->id($last_modified . md5($page->filePath() ?? ''));
+        }
 
         // Sort based on Defaults or Page Overridden sort order
         $this->children[$page->path()] = $this->sort($page);
@@ -3035,6 +3066,7 @@ class Pages
         } finally {
             if ($ownContext) {
                 $this->recurseContext = $prevContext;
+                Page::setScanConfig($prevContext['page_scan_config'] ?? null);
             }
         }
     }

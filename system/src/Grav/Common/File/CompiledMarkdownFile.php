@@ -82,6 +82,41 @@ class CompiledMarkdownFile extends MarkdownFile
     }
 
     /**
+     * Fast path for Pages scan: return the reused header array directly when a file's mtime
+     * and size match the previous scan, avoiding CompiledMarkdownFile instantiation and free().
+     *
+     * @param string $filename
+     * @return array|null Cached header array on hit, or null to fall back to full file load.
+     * @internal
+     */
+    public static function getCachedScanHeader(string $filename): ?array
+    {
+        if (self::$scan === null) {
+            return null;
+        }
+
+        $known = self::$scan['files'][$filename] ?? null;
+        if (!is_array($known) || count($known) !== 4) {
+            return null;
+        }
+
+        $stat = @stat($filename);
+        if ($stat === false || $known[0] !== $stat['mtime'] || $known[1] !== $stat['size'] || $known[0] >= $known[3]) {
+            return null;
+        }
+
+        $header = self::$scan['current'][$known[2]] ?? self::$scan['previous'][$known[2]] ?? null;
+        if (!is_array($header)) {
+            return null;
+        }
+
+        self::$scan['current'][$known[2]] = $header;
+        self::$scan['filesCurrent'][$filename] = $known;
+
+        return $header;
+    }
+
+    /**
      * End a pages scan.
      *
      * @param bool|null $changed Set to true when the returned headers differ from the ones
