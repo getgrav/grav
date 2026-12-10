@@ -29,6 +29,11 @@ use function is_callable;
  */
 abstract class Folder
 {
+    /** @var array<string,bool> Result of renamesAreReliable() by device */
+    private static array $renamesReliable = [];
+    /** @var bool|null */
+    private static ?bool $renamesReliableOverride = null;
+
     /**
      * Recursively find the last modified time under given path.
      *
@@ -518,8 +523,11 @@ abstract class Folder
         // Make sure that path to the target exists before moving.
         self::create(dirname($target));
 
-        // Silence warnings (chmod failed etc).
-        @rename($source, $target);
+        // Silence warnings (chmod failed etc). Skipped where a renamed folder's subfolders end up
+        // at stale paths (#4457): the copy below gives the same result there.
+        if (self::renamesAreReliable(dirname($source))) {
+            @rename($source, $target);
+        }
 
         // Rename function can fail while still succeeding, so let's check if the folder exists.
         if (is_dir($source)) {
@@ -534,6 +542,111 @@ abstract class Folder
         @touch(dirname($source));
         @touch(dirname($target));
         @touch($target);
+    }
+
+    /**
+     * Whether folders on the filesystem that holds $dir can be renamed safely.
+     *
+     * VirtualBox shared folders (vboxsf) remember the host path of every folder they have opened,
+     * and a rename updates only the renamed folder's own path, not those of the folders inside it.
+     * Afterwards those subfolders can't be opened at the new location, and at the old location they
+     * show whatever now lives there, so deleting the old location deletes files that were moved
+     * away (getgrav/grav#4457). Rather than keep a list of filesystems that do this, the sequence is
+     * tried once per filesystem in a scratch folder: two folders whose subfolders have been listed
+     * and read are swapped with two renames, and both are read back through their new paths.
+     *
+     * @param string $dir An existing folder on the filesystem to check.
+     * @return bool True when renames can be trusted, and when the check can't run here (a rename
+     *              that fails outright is handled where it happens).
+     */
+    public static function renamesAreReliable(string $dir): bool
+    {
+        if (self::$renamesReliableOverride !== null) {
+            return self::$renamesReliableOverride;
+        }
+
+        $stat = @stat($dir);
+        if ($stat === false) {
+            return true;
+        }
+        $key = (string) $stat['dev'];
+
+        return self::$renamesReliable[$key] ??= self::probeRenames(self::renameProbeBase($dir, $stat['dev']));
+    }
+
+    /**
+     * Force the answer of renamesAreReliable(), or pass null to test the filesystem again.
+     *
+     * @internal For tests.
+     * @param bool|null $reliable
+     * @return void
+     */
+    public static function setRenamesReliable(?bool $reliable): void
+    {
+        self::$renamesReliableOverride = $reliable;
+        self::$renamesReliable = [];
+    }
+
+    /**
+     * Where to run the rename check for a folder on device $dev: the site's tmp/ folder when it is
+     * on the same filesystem, since a folder the check can't remove is harmless there, else $dir.
+     *
+     * @param string $dir
+     * @param int $dev
+     * @return string
+     */
+    private static function renameProbeBase(string $dir, int $dev): string
+    {
+        if (defined('GRAV_ROOT')) {
+            $tmp = GRAV_ROOT . '/tmp';
+            $stat = @stat($tmp);
+            if ($stat !== false && $stat['dev'] === $dev && is_dir($tmp) && is_writable($tmp)) {
+                return $tmp;
+            }
+        }
+
+        return $dir;
+    }
+
+    /**
+     * @param string $base
+     * @return bool
+     */
+    private static function probeRenames(string $base): bool
+    {
+        $probe = $base . '/.grav-rename-check-' . uniqid('', false);
+        try {
+            if (!@mkdir($probe . '/a/sub', 0775, true) || !@mkdir($probe . '/b/sub', 0775, true)
+                || @file_put_contents($probe . '/a/sub/file', 'a') === false
+                || @file_put_contents($probe . '/b/sub/file', 'b') === false
+                || @file_put_contents($probe . '/b/sub/only-b', 'b') === false
+            ) {
+                return true;
+            }
+
+            // Open every folder and read the files, as installing or editing them would.
+            foreach (['a', 'a/sub', 'b', 'b/sub'] as $folder) {
+                @scandir($probe . '/' . $folder);
+            }
+            @file_get_contents($probe . '/a/sub/file');
+            @file_get_contents($probe . '/b/sub/file');
+
+            if (!@rename($probe . '/a', $probe . '/old') || !@rename($probe . '/b', $probe . '/a')) {
+                return true;
+            }
+            clearstatcache(true);
+
+            return @file_get_contents($probe . '/a/sub/file') === 'b'
+                && is_file($probe . '/a/sub/only-b')
+                && @file_get_contents($probe . '/old/sub/file') === 'a'
+                && !file_exists($probe . '/old/sub/only-b');
+        } finally {
+            try {
+                self::delete($probe);
+            } catch (\Throwable) {
+                // Only the scratch folder is left behind.
+            }
+        }
     }
 
     /**
