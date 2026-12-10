@@ -555,6 +555,29 @@ class FlexQueryableStorageTest extends \PHPUnit\Framework\TestCase
         }
     }
 
+    public function testDeletePlansReadNoMoreReferrersThanTheLimitAndStillCountTheBlockers(): void
+    {
+        for ($i = 0; $i < FlexDeletePlan::MAX_WRITES + 100; $i++) {
+            ArrayQueryableStorage::$rows['books']["many{$i}"] = ['title' => "Many {$i}", 'author' => 'herbert'];
+            ArrayQueryableStorage::$rows['reviews']["bulk{$i}"] = ['title' => "Bulk {$i}", 'book' => 'hobbit'];
+        }
+
+        $plan = FlexDeletePlan::create($this->directory('authors')->getObject('herbert'));
+        self::assertTrue($plan->isBlocked());
+        self::assertCount(FlexDeletePlan::MAX_WRITES + 1, $plan->getBlockers()[0]['keys']);
+        self::assertSame(FlexDeletePlan::MAX_WRITES + 101, $plan->getBlockers()[0]['count'], 'Every blocker is counted, dune too');
+        foreach (ArrayQueryableStorage::$queries as $query) {
+            self::assertSame(FlexDeletePlan::MAX_WRITES + 1, $query->limit);
+            self::assertTrue($query->withTotal);
+        }
+
+        ArrayQueryableStorage::$queries = [];
+        $plan = FlexDeletePlan::create($this->directory('books')->getObject('hobbit'));
+        self::assertTrue($plan->isTooLarge());
+        self::assertFalse($plan->isBlocked());
+        self::assertLessThanOrEqual(FlexDeletePlan::MAX_WRITES + 2, $plan->getWriteCount());
+    }
+
     public function testRunningAPlanFiresOnFlexDeletePlanOnceWithTheGettersFilled(): void
     {
         $events = [];

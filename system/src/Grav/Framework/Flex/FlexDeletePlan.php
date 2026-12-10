@@ -55,7 +55,7 @@ final class FlexDeletePlan
     private array $referrers = [];
     /** @var array<string,array{type:string,key:string,changes:array<string,string[]>}> Objects to update. */
     private array $nullifies = [];
-    /** @var array<string,array{relation:FlexRelation,keys:array<string,string>}> */
+    /** @var array<string,array{relation:FlexRelation,keys:array<string,string>,more?:int}> `more`: blockers past the keys read. */
     private array $blockers = [];
     /** @var array<string,array{relation:FlexRelation,keys:array<string,string>}> */
     private array $nullified = [];
@@ -429,7 +429,12 @@ final class FlexDeletePlan
                 if ($relation->onDelete !== 'cascade') {
                     continue;
                 }
-                foreach ($this->referrers($relation, $current['key']) as $referrer) {
+                [$found, $more] = $this->referrers($relation, $current['key']);
+                if ($more > 0) {
+                    // More referrers than the limit: each is deleted or already is, so the plan is too large.
+                    $this->tooLarge = true;
+                }
+                foreach ($found as $referrer) {
                     $id = static::id($relation->sourceType, $referrer);
                     $this->referrers[$currentId][$id] = true;
                     if (isset($this->deletes[$id])) {
@@ -454,7 +459,14 @@ final class FlexDeletePlan
                 if ($relation->onDelete === 'cascade') {
                     continue;
                 }
-                foreach ($this->referrers($relation, $current['key']) as $referrer) {
+                [$found, $more] = $this->referrers($relation, $current['key']);
+                if ($more > 0 && $relation->onDelete === 'restrict') {
+                    // Only the first keys are read; the count still covers every blocker.
+                    $group = "{$relation->sourceType}/{$relation->name}";
+                    $this->blockers[$group] ??= ['relation' => $relation, 'keys' => []];
+                    $this->blockers[$group]['more'] = ($this->blockers[$group]['more'] ?? 0) + $more;
+                }
+                foreach ($found as $referrer) {
                     $id = static::id($relation->sourceType, $referrer);
                     if (isset($this->deletes[$id])) {
                         $this->referrers[$currentId][$id] = true;
@@ -471,29 +483,43 @@ final class FlexDeletePlan
                         }
                     }
                 }
+                if ($more > 0 && $relation->onDelete !== 'restrict') {
+                    // Each referrer is cleared or deleted, so more than the limit makes the plan too large.
+                    $this->tooLarge = true;
+                }
             }
         }
     }
 
     /**
-     * Keys of the source objects whose relation field holds the key: asked of the source storage when it answers
-     * queries itself, else read from the source index (index-only when the field is an index field).
+     * Keys of the source objects whose relation field holds the key, at most one past {@see MAX_WRITES}, and how many
+     * more there are: asked of the source storage when it answers queries itself, else read from the source index
+     * (index-only when the field is an index field).
      *
      * @param FlexRelation $relation
      * @param string $key
-     * @return string[]
+     * @return array{0: string[], 1: int}
      */
     private function referrers(FlexRelation $relation, string $key): array
     {
         $source = $this->flex?->getDirectory($relation->sourceType);
         if (null === $source) {
-            return [];
+            return [[], 0];
         }
 
-        $index = $source->queryIndex(new FlexStorageQuery([['field' => $relation->field, 'op' => 'eq', 'value' => $key]]))
-            ?? $source->getIndex()->filterBy([$relation->field => $key]);
+        $limit = self::MAX_WRITES + 1;
+        $conditions = [['field' => $relation->field, 'op' => 'eq', 'value' => $key]];
+        $index = $source->queryIndex(new FlexStorageQuery($conditions, limit: $limit, withTotal: true));
+        if (null !== $index) {
+            $keys = array_map('strval', $index->getKeys());
+            $total = $index instanceof FlexIndex ? $index->getQueryTotal() : null;
 
-        return array_map('strval', $index->getKeys());
+            return [$keys, max(0, ($total ?? count($keys)) - count($keys))];
+        }
+
+        $keys = array_map('strval', $source->getIndex()->filterBy([$relation->field => $key])->getKeys());
+
+        return [array_slice($keys, 0, $limit), max(0, count($keys) - $limit)];
     }
 
     /**
@@ -518,7 +544,7 @@ final class FlexDeletePlan
         $summary = [];
         foreach ($list as $group) {
             $keys = array_values($group['keys']);
-            $summary[] = ['relation' => $group['relation'], 'keys' => $keys, 'count' => count($keys)];
+            $summary[] = ['relation' => $group['relation'], 'keys' => $keys, 'count' => count($keys) + ($group['more'] ?? 0)];
         }
 
         return $summary;
