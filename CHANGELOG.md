@@ -10,6 +10,7 @@
     * `FlexDirectory::getObjectLabel()` and a blueprint `label` give objects a display name for relations
     * Blueprint dependencies can say `if_installed: true`: the version is required only when that package is already installed, so GPM updates an older copy but never installs it for the dependent package, and never offers to remove it with it
 2. [](#improved)
+    * Faster requests and cache rebuilds: page scans and page setup do less work per page, a cold config rebuild loads fewer blueprints and writes fewer compiled files, theme languages, `.env` files, browser detection, the Twig sandbox policy and backups load only when they're used, Twig skips strings that hold no Twig, and plugin lookups, autoloading and event priorities are quicker
     * In the Flex accounts directory, an account's `groups` is a relation to user groups, so deleting a group also removes it from its members. The account form keeps its select for Admin2 releases before 2.2.32
     * `admin.list`, `admin.edit` and `admin.configure` are the one spelling for directory views; blueprints with the older `admin.views.*` keys keep working
     * `filterBy()` matches a value inside a stored list, and compares relation keys as strings
