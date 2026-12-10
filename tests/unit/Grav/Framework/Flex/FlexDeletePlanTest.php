@@ -51,6 +51,18 @@ class FlexDeletePlanLoggingStorage extends FolderStorage
         return parent::replaceRows($rows);
     }
 
+    /** A row whose file write fails, after the rows before it in the same replaceRows() call were written. */
+    public static ?string $failWriteOn = null;
+
+    protected function saveRow(string $key, array $row): array
+    {
+        if (static::$failWriteOn === basename($this->dataFolder) . '/' . $key) {
+            throw new RuntimeException("Disk full writing {$key}");
+        }
+
+        return parent::saveRow($key, $row);
+    }
+
     public function deleteRows(array $rows): array
     {
         foreach (array_keys($rows) as $key) {
@@ -125,12 +137,14 @@ class FlexDeletePlanTest extends \PHPUnit\Framework\TestCase
 
         FlexDeletePlanLoggingStorage::$log = [];
         FlexDeletePlanLoggingStorage::$failOn = null;
+        FlexDeletePlanLoggingStorage::$failWriteOn = null;
         FlexDeletePlanLoggingStorage::$reads = FlexDeletePlanLoggingStorage::$scans = 0;
     }
 
     protected function tearDown(): void
     {
         FlexDeletePlanLoggingStorage::$failOn = null;
+        FlexDeletePlanLoggingStorage::$failWriteOn = null;
         $locator = $this->grav['locator'];
         $property = new ReflectionProperty($locator, 'schemes');
         $property->setValue($locator, $this->schemes);
@@ -289,6 +303,32 @@ class FlexDeletePlanTest extends \PHPUnit\Framework\TestCase
         self::assertSame('Changed', $this->stored('reviews', 'h1')['title']);
         self::assertNotSame('', $new->getStorageKey());
         self::assertSame('Emma', $this->stored('books', $new->getStorageKey())['title']);
+    }
+
+    public function testSaveObjectsRebuildsTheIndexWhenAWriteFailsPartWay(): void
+    {
+        $books = $this->flex->getDirectory('books');
+        self::assertSame(['dune'], $books->getIndex()->filterBy(['author' => 'herbert'])->getKeys());
+        $hobbit = $this->get('books', 'hobbit');
+        $hobbit->setNestedProperty('author', 'herbert');
+        $lotr = $this->get('books', 'lotr');
+        $lotr->setNestedProperty('author', 'herbert');
+        $dune = $this->get('books', 'dune');
+        $dune->setNestedProperty('author', 'tolkien');
+        FlexDeletePlanLoggingStorage::$failWriteOn = 'books/lotr';
+
+        try {
+            $books->saveObjects([$hobbit, $lotr, $dune]);
+            self::fail('The write of lotr fails');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('Disk full', $e->getMessage());
+        }
+
+        // hobbit was written before the failure, and the index says so.
+        self::assertSame('herbert', $this->stored('books', 'hobbit')['author']);
+        self::assertSame('tolkien', $this->stored('books', 'lotr')['author']);
+        self::assertEqualsCanonicalizing(['dune', 'hobbit'], $books->getIndex()->filterBy(['author' => 'herbert'])->getKeys());
+        self::assertSame('herbert', $this->get('books', 'hobbit')->getProperty('author'));
     }
 
     public function testCascadeDeletesDeepestFirst(): void

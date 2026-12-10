@@ -822,7 +822,7 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
     /**
      * Save stored objects of one directory with a single storage write, as {@see save()} saves one: each object's
      * `onBeforeSave` and `onAfterSave` fire, and its metadata, key and media are brought up to date. The index is
-     * reloaded once (or marked for reload while the directory defers it).
+     * reloaded once (or marked for reload while the directory defers it), also when the write fails part way.
      *
      * @param FlexDirectory $directory
      * @param FlexObject[] $objects Objects of the directory that are already stored (their metadata has a storage
@@ -842,32 +842,37 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
             $rows[$object->getStorageKey()] = $object->prepareStorage();
         }
 
-        $result = $directory->getStorage()->replaceRows($rows);
-
-        foreach ($objects as $object) {
-            $storageKey = $object->getStorageKey();
-            $object->storageWritten(array_key_exists($storageKey, $result) ? [$storageKey => $result[$storageKey]] : []);
-        }
-
-        Grav::instance()['locator']->clearCache();
-
-        foreach ($objects as $object) {
-            if (method_exists($object, 'saveUpdatedMedia')) {
-                $object->saveUpdatedMedia();
-            }
-        }
-
+        // The storage writes row by row: when it fails part way, the rows before are stored. So the index and the
+        // caches are rebuilt whatever happens from here on.
         try {
-            $directory->reloadIndex();
+            $result = $directory->getStorage()->replaceRows($rows);
+
             foreach ($objects as $object) {
-                if (method_exists($object, 'clearMediaCache')) {
-                    $object->clearMediaCache();
+                $storageKey = $object->getStorageKey();
+                $object->storageWritten(array_key_exists($storageKey, $result) ? [$storageKey => $result[$storageKey]] : []);
+            }
+
+            Grav::instance()['locator']->clearCache();
+
+            foreach ($objects as $object) {
+                if (method_exists($object, 'saveUpdatedMedia')) {
+                    $object->saveUpdatedMedia();
                 }
             }
-        } catch (Exception $e) {
-            /** @var Debugger $debugger */
-            $debugger = Grav::instance()['debugger'];
-            $debugger->addException($e);
+        } finally {
+            Grav::instance()['locator']->clearCache();
+            try {
+                $directory->reloadIndex();
+                foreach ($objects as $object) {
+                    if (method_exists($object, 'clearMediaCache')) {
+                        $object->clearMediaCache();
+                    }
+                }
+            } catch (Exception $e) {
+                /** @var Debugger $debugger */
+                $debugger = Grav::instance()['debugger'];
+                $debugger->addException($e);
+            }
         }
 
         foreach ($objects as $object) {
