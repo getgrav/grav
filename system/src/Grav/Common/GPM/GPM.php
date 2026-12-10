@@ -951,7 +951,7 @@ class GPM extends Iterator
      * @param string $slug The slug name of the package
      * @return array
      */
-    public function getPackagesThatDependOnPackage($slug)
+    public function getPackagesThatDependOnPackage($slug, bool $includeConditional = true)
     {
         $plugins = $this->getInstalledPlugins();
         $themes = $this->getInstalledThemes();
@@ -962,6 +962,10 @@ class GPM extends Iterator
             $dependencies = $package['dependencies'] ?? [];
             foreach ($dependencies as $dependency) {
                 if (is_array($dependency) && isset($dependency['name'])) {
+                    // An `if_installed` entry only sets a minimum version; the package works without it.
+                    if (!$includeConditional && self::isConditionalDependency($dependency)) {
+                        continue;
+                    }
                     $dependency = $dependency['name'];
                 }
 
@@ -1360,6 +1364,30 @@ class GPM extends Iterator
      * @return array
      */
     /**
+     * Whether a blueprint `dependencies` entry is conditional: `if_installed: true` asks for the version only when
+     * the package is already installed, and never installs it.
+     *
+     *     dependencies:
+     *       - { name: grav, version: '>=2.2.43' }
+     *       - { name: admin2, version: '>=2.2.32', if_installed: true }
+     *
+     * A Grav older than 2.2.43 ignores the key and treats the entry as required, so list a `grav` dependency of
+     * 2.2.43 or newer first: such an install then stops with "please update Grav" instead.
+     *
+     * @param mixed $dependency
+     * @return bool
+     */
+    public static function isConditionalDependency($dependency): bool
+    {
+        if (!is_array($dependency)) {
+            return false;
+        }
+        $flag = $dependency['if_installed'] ?? false;
+
+        return $flag === true || $flag === 1 || $flag === '1' || $flag === 'true';
+    }
+
+    /**
      * Keep only the dependency entries that apply to the Grav running now.
      *
      * An entry may carry an optional `grav` key naming the generation(s) it is
@@ -1446,6 +1474,13 @@ class GPM extends Iterator
         foreach ($this->filterDependenciesForGeneration($packageData->dependencies) as $dependency) {
             $dependencyName = $dependency['name'] ?? null;
             if (!$dependencyName) {
+                continue;
+            }
+
+            // An `if_installed` entry only sets a minimum version for a package that is already installed; when
+            // the package isn't there it is not a dependency at all, and neither are its own dependencies.
+            if (self::isConditionalDependency($dependency) && !isset($dependencies[$dependencyName])
+                && !$this->isPluginInstalled($dependencyName) && !$this->isThemeInstalled($dependencyName)) {
                 continue;
             }
 

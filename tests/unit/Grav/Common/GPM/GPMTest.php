@@ -521,6 +521,75 @@ $this->grav = Fixtures::get('grav');
         self::assertSame('install', $dependencies['fine'] ?? null, 'a satisfiable dependency is still reported');
     }
 
+    /**
+     * `if_installed: true` asks for a version only when the package is already installed: it is never installed
+     * for the dependent package, and neither are its own dependencies.
+     */
+    public function testConditionalDependencyIsSkippedWhenNotInstalled(): void
+    {
+        $this->gpm->data = [
+            'needs-admin' => (object)[
+                'dependencies' => [
+                    ['name' => 'fine', 'version' => '>=1.0.0'],
+                    ['name' => 'panel', 'version' => '>=2.2.32', 'if_installed' => true],
+                ]
+            ],
+            'fine' => (object)[],
+            'panel' => (object)['dependencies' => [['name' => 'panel-backend', 'version' => '>=1.0.0']]],
+            'panel-backend' => (object)[],
+        ];
+
+        $merged = $this->invokeMerge('needs-admin');
+        self::assertArrayNotHasKey('panel', $merged);
+        self::assertArrayNotHasKey('panel-backend', $merged, 'the dependencies of a skipped package are skipped too');
+
+        $dependencies = $this->gpm->getDependencies(['needs-admin']);
+        self::assertArrayNotHasKey('panel', $dependencies);
+        self::assertSame('install', $dependencies['fine'] ?? null);
+    }
+
+    /** An installed package keeps the requirement, so an older version gets updated. */
+    public function testConditionalDependencyAppliesWhenInstalled(): void
+    {
+        $gpm = new class extends GpmStub {
+            public function isPluginInstalled($slug): bool
+            {
+                return $slug === 'panel';
+            }
+        };
+        $gpm->data = [
+            'needs-admin' => (object)['dependencies' => [['name' => 'panel', 'version' => '>=2.2.32', 'if_installed' => true]]],
+            'panel' => (object)[],
+        ];
+
+        $method = new ReflectionMethod(GPM::class, 'calculateMergedDependenciesOfPackage');
+        self::assertSame(['panel' => '>=2.2.32'], $method->invoke($gpm, 'needs-admin', []));
+    }
+
+    /** When another package needs it outright, the package is installed as usual. */
+    public function testUnconditionalDependencyWinsOverConditionalOne(): void
+    {
+        foreach ([['conditional', 'required'], ['required', 'conditional']] as $order) {
+            $this->gpm->data = [
+                'conditional' => (object)['dependencies' => [['name' => 'panel', 'version' => '>=2.2.32', 'if_installed' => true]]],
+                'required' => (object)['dependencies' => [['name' => 'panel', 'version' => '>=2.0.0']]],
+                'panel' => (object)[],
+            ];
+
+            $dependencies = $this->gpm->getDependencies($order);
+            self::assertSame('install', $dependencies['panel'] ?? null, implode(' then ', $order));
+        }
+    }
+
+    public function testIsConditionalDependency(): void
+    {
+        self::assertTrue(GPM::isConditionalDependency(['name' => 'a', 'if_installed' => true]));
+        self::assertTrue(GPM::isConditionalDependency(['name' => 'a', 'if_installed' => 'true']));
+        self::assertFalse(GPM::isConditionalDependency(['name' => 'a', 'if_installed' => false]));
+        self::assertFalse(GPM::isConditionalDependency(['name' => 'a']));
+        self::assertFalse(GPM::isConditionalDependency('a'));
+    }
+
     public function testCalculateVersionNumberFromDependencyVersion(): void
     {
         self::assertSame('2.0', $this->gpm->calculateVersionNumberFromDependencyVersion('>=2.0'));

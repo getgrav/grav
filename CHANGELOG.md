@@ -8,6 +8,7 @@
     * Flex storage types by name (`FlexDirectoryConfig::registerStorageType()`) and `FlexQueryableStorageInterface`, for storages such as a database that answer queries themselves. An unknown storage type falls back to the default file storage and logs a warning
     * `FlexDirectory::saveObjects()` saves many objects with one write and one index rebuild
     * `FlexDirectory::getObjectLabel()` and a blueprint `label` give objects a display name for relations
+    * Blueprint dependencies can say `if_installed: true`: the version is required only when that package is already installed, so GPM updates an older copy but never installs it for the dependent package, and never offers to remove it with it
 2. [](#improved)
     * In the Flex accounts directory, an account's `groups` is a relation to user groups, so deleting a group also removes it from its members. The account form keeps its select for Admin2 releases before 2.2.32
     * `admin.list`, `admin.edit` and `admin.configure` are the one spelling for directory views; blueprints with the older `admin.views.*` keys keep working
