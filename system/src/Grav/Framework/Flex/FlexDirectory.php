@@ -39,6 +39,7 @@ use RuntimeException;
 use Symfony\Component\Cache\Psr16Cache;
 use function call_user_func_array;
 use function count;
+use function in_array;
 use function is_array;
 use Grav\Common\Flex\Types\Generic\GenericObject;
 use Grav\Common\Flex\Types\Generic\GenericCollection;
@@ -90,6 +91,9 @@ class FlexDirectory implements FlexDirectoryInterface
 
     /** @var string|null */
     private $_authorize;
+
+    /** @var bool True when the permission group was generated because the blueprint has no `config.admin`. */
+    private $derivedPermissions = false;
 
     /**
      * FlexDirectory constructor.
@@ -161,11 +165,25 @@ class FlexDirectory implements FlexDirectoryInterface
     public function getConfig(?string $name = null, $default = null)
     {
         if (null === $this->config) {
-            $config = $this->getBlueprintInternal()->get('config', []);
-            $config = is_array($config) ? array_replace_recursive($config, $this->defaults, $this->getDirectoryConfig($config['admin']['views']['configure']['form'] ?? $config['admin']['configure']['form'] ?? null)) : null;
+            $blueprint = $this->getBlueprintInternal();
+            $config = $blueprint->get('config', []);
             if (!is_array($config)) {
-                throw new RuntimeException('Bad configuration');
+                throw new RuntimeException(sprintf('Flex: Bad configuration in %s: `config` must be a list of settings', $this->describe()));
             }
+
+            // Expand the short form (derived defaults, field hints) before the site and directory overrides apply.
+            $source = [
+                'title' => $blueprint->get('title'),
+                'icon' => $blueprint->get('icon'),
+                'label' => $blueprint->get('label'),
+                'export' => $blueprint->get('export'),
+                'config' => $config,
+                'form' => ['fields' => $blueprint->fields()],
+            ];
+            $this->derivedPermissions = FlexDirectoryConfig::derivesPermissions($source);
+            $config = FlexDirectoryConfig::normalize($this->type, $source);
+
+            $config = array_replace_recursive($config, $this->defaults, $this->getDirectoryConfig($config['admin']['views']['configure']['form'] ?? $config['admin']['configure']['form'] ?? null));
 
             $this->config = new Config($config);
         }
@@ -627,7 +645,7 @@ class FlexDirectory implements FlexDirectoryInterface
         /** @phpstan-var class-string $className */
         $className = $this->objectClassName ?: $this->getObjectClass();
         if (!is_a($className, FlexObjectInterface::class, true)) {
-            throw new \RuntimeException('Bad object class: ' . $className);
+            throw new \RuntimeException(sprintf('Flex: Bad object class %s in %s: it must implement FlexObjectInterface', $className, $this->describe()));
         }
 
         return new $className($row, $key, $this, $validate);
@@ -644,7 +662,7 @@ class FlexDirectory implements FlexDirectoryInterface
         /** phpstan-var class-string $className */
         $className = $this->collectionClassName ?: $this->getCollectionClass();
         if (!is_a($className, FlexCollectionInterface::class, true)) {
-            throw new \RuntimeException('Bad collection class: ' . $className);
+            throw new \RuntimeException(sprintf('Flex: Bad collection class %s in %s: it must implement FlexCollectionInterface', $className, $this->describe()));
         }
 
         return $className::createFromArray($entries, $this, $keyField);
@@ -661,7 +679,7 @@ class FlexDirectory implements FlexDirectoryInterface
         /** @phpstan-var class-string $className */
         $className = $this->indexClassName ?: $this->getIndexClass();
         if (!is_a($className, FlexIndexInterface::class, true)) {
-            throw new \RuntimeException('Bad index class: ' . $className);
+            throw new \RuntimeException(sprintf('Flex: Bad index class %s in %s: it must implement FlexIndexInterface', $className, $this->describe()));
         }
 
         return $className::createFromArray($entries, $this, $keyField);
@@ -923,6 +941,44 @@ class FlexDirectory implements FlexDirectoryInterface
     }
 
     /**
+     * Rule that also grants an action on a directory whose permission group was generated from the blueprint
+     * (`flex.<type>`): such a directory had no permissions of its own before, so `<scope>.flex-object.<action>`
+     * keeps granting what it granted. Null for directories that declare their own permissions.
+     *
+     * @param string $scope
+     * @param string $action
+     * @return string|null
+     */
+    public function getLegacyAuthorizeRule(string $scope, string $action): ?string
+    {
+        $this->getConfig();
+
+        return $this->derivedPermissions ? "{$scope}.flex-object.{$action}" : null;
+    }
+
+    /**
+     * Whether the permission group of this directory was generated because its blueprint has no `config.admin`.
+     *
+     * @return bool
+     */
+    public function hasDerivedPermissions(): bool
+    {
+        $this->getConfig();
+
+        return $this->derivedPermissions;
+    }
+
+    /**
+     * Type and blueprint of the directory, for error messages.
+     *
+     * @return string
+     */
+    public function describe(): string
+    {
+        return sprintf('flex type "%s" (blueprint %s)', $this->type, $this->blueprint_file);
+    }
+
+    /**
      * @param string $type_view
      * @param string $context
      * @return Blueprint
@@ -941,7 +997,7 @@ class FlexDirectory implements FlexDirectoryInterface
 
         if (!isset($this->blueprints[$cacheKey])) {
             if (!file_exists($this->blueprint_file)) {
-                throw new RuntimeException(sprintf('Flex: Blueprint file for %s is missing', $this->type));
+                throw new RuntimeException(sprintf('Flex: Blueprint file for %s is missing', $this->describe()));
             }
 
             $parts = explode('.', rtrim($type_view, '.'), 2);
@@ -963,7 +1019,11 @@ class FlexDirectory implements FlexDirectoryInterface
                 $blueprint->setContext($context);
             }
 
-            $blueprint->load($type ?: null);
+            try {
+                $blueprint->load($type ?: null);
+            } catch (RuntimeException $e) {
+                throw $this->withContext($e, 'Failed to load the blueprint');
+            }
             if ($isAdmin && $blueprint->get('type') === 'flex-objects') {
                 $blueprintBase = (new Blueprint('plugin://flex-objects/blueprints/flex-objects.yaml'))->load();
                 $blueprint->extend($blueprintBase, true);
@@ -1131,10 +1191,32 @@ class FlexDirectory implements FlexDirectoryInterface
         $options = $storage['options'] ?? [];
 
         if (!is_a($className, FlexStorageInterface::class, true)) {
-            throw new \RuntimeException('Bad storage class: ' . $className);
+            throw new \RuntimeException(sprintf('Flex: Bad storage class %s in %s: it must implement FlexStorageInterface', $className, $this->describe()));
         }
 
-        return new $className($options);
+        try {
+            return new $className($options);
+        } catch (\InvalidArgumentException | RuntimeException $e) {
+            throw $this->withContext($e, 'Failed to create the storage');
+        }
+    }
+
+    /**
+     * Add the flex type and blueprint path to an exception message, keeping the exception class. Exceptions of
+     * other classes than the plain SPL ones are returned unchanged, as their constructors may differ.
+     *
+     * @param \RuntimeException|\InvalidArgumentException $e
+     * @param string $what
+     * @return \RuntimeException|\InvalidArgumentException
+     */
+    protected function withContext(\RuntimeException|\InvalidArgumentException $e, string $what): \RuntimeException|\InvalidArgumentException
+    {
+        $class = get_class($e);
+        if (!in_array($class, [\RuntimeException::class, \InvalidArgumentException::class], true) || str_contains($e->getMessage(), $this->blueprint_file)) {
+            return $e;
+        }
+
+        return new $class(sprintf('Flex: %s of %s: %s', $what, $this->describe(), $e->getMessage()), (int)$e->getCode(), $e);
     }
 
     /**

@@ -1,0 +1,357 @@
+<?php
+
+/**
+ * @package    Grav\Framework\Flex
+ *
+ * @copyright  Copyright (c) 2015 - 2026 Trilby Media, LLC. All rights reserved.
+ * @license    MIT License; see LICENSE file for details.
+ */
+
+namespace Grav\Framework\Flex;
+
+use Grav\Framework\File\Formatter\YamlFormatter;
+use function array_key_exists;
+use function in_array;
+use function is_array;
+use function is_string;
+
+/**
+ * Expands a short-form Flex directory blueprint into the full `config` array.
+ *
+ * The rule is "fill only what is missing": every key a blueprint spells out is
+ * kept as written, so full-form blueprints come out unchanged apart from the
+ * defaults they never declared. The short form adds a few optional top-level
+ * keys (`icon`, `label`, `export`) and field hints (`list`, `search`, `filter`,
+ * `index`) on the fields in `form.fields`.
+ *
+ * Pure functions only: no Grav instance, no file access.
+ */
+final class FlexDirectoryConfig
+{
+    /** Field types that only group or decorate other fields and hold no data of their own. */
+    public const CONTAINER_TYPES = ['tabs', 'tab', 'section', 'fieldset', 'columns', 'column', 'conditional', 'element'];
+
+    /** Field types that display something but store nothing. */
+    public const DISPLAY_TYPES = ['spacer', 'display', 'separator', 'divider'];
+
+    /** Field types good for a title, a link column or the edit screen heading. */
+    public const TITLE_TYPES = ['text', 'email', 'url', 'tel'];
+
+    /** Field types searched when nothing else says which fields to search. */
+    public const SEARCH_TYPES = ['text', 'email', 'url', 'tel', 'textarea', 'markdown', 'editor'];
+
+    /** Field types left out of the default list columns: hidden, secret, long or structured values. */
+    public const NON_LIST_TYPES = ['hidden', 'password', 'textarea', 'markdown', 'editor', 'list', 'array', 'elements', 'frontmatter', 'key-value', 'ignore'];
+
+    /**
+     * Expand a blueprint into its full `config` array.
+     *
+     * @param string $type Flex type (directory name).
+     * @param array $blueprint The whole blueprint: `title`, `description`, `icon`, `label`, `export`, `config`
+     *                         and `form.fields` are read, everything else is ignored.
+     * @return array The `config` array with every missing default filled in.
+     */
+    public static function normalize(string $type, array $blueprint): array
+    {
+        $config = is_array($blueprint['config'] ?? null) ? $blueprint['config'] : [];
+        $derivePermissions = static::derivesPermissions($blueprint);
+
+        $title = is_string($blueprint['title'] ?? null) && $blueprint['title'] !== '' ? $blueprint['title'] : ucfirst($type);
+        $fields = static::flattenFields(is_array($blueprint['form']['fields'] ?? null) ? $blueprint['form']['fields'] : []);
+
+        // Storage: the string shorthand picks SimpleStorage with the formatter from the file extension.
+        if (!isset($config['data']['storage'])) {
+            $config['data']['storage'] = "user-data://flex-objects/{$type}.json";
+        }
+
+        $admin = isset($config['admin']) && is_array($config['admin']) ? $config['admin'] : [];
+
+        // One spelling: `admin.views.<view>` is copied to `admin.<view>` when only the old spelling exists.
+        // The `views` keys stay so code that reads them keeps working.
+        foreach (['list', 'edit', 'configure'] as $view) {
+            if (!isset($admin[$view]) && isset($admin['views'][$view]) && is_array($admin['views'][$view])) {
+                $admin[$view] = $admin['views'][$view];
+            }
+        }
+
+        if ($derivePermissions) {
+            $admin['permissions'] = [
+                "flex.{$type}" => ['type' => 'crudpl', 'label' => $title],
+            ];
+        }
+
+        // List columns.
+        if (!isset($admin['list']['fields'])) {
+            $admin['list']['fields'] = static::deriveListFields($fields);
+        }
+        $listFields = is_array($admin['list']['fields'] ?? null) ? $admin['list']['fields'] : [];
+
+        if (!isset($admin['list']['title'])) {
+            foreach ($listFields as $name => $column) {
+                if (is_array($column) && !empty($column['link'])) {
+                    $admin['list']['title'] = (string)$name;
+                    break;
+                }
+            }
+        }
+
+        // Search fields.
+        if (!isset($config['data']['search']['fields'])) {
+            $search = static::deriveSearchFields($fields, $listFields);
+            if ($search) {
+                $config['data']['search']['fields'] = $search;
+            }
+        }
+
+        // Edit screen heading.
+        if (!isset($admin['edit']['title']['template'])) {
+            $label = $blueprint['label'] ?? null;
+            if (is_string($label) && $label !== '') {
+                $admin['edit']['title']['template'] = $label;
+            } else {
+                $first = static::firstTitleField($fields);
+                if ($first !== null) {
+                    $admin['edit']['title']['template'] = "{{ object.{$first} }}";
+                }
+            }
+        }
+
+        // Menu: only when the blueprint has no `admin.menu` at all, so an explicit (or empty) menu is respected.
+        if (!array_key_exists('menu', $admin)) {
+            $permissions = is_array($admin['permissions'] ?? null) ? $admin['permissions'] : [];
+            $prefix = $permissions ? (string)array_key_first($permissions) : 'admin.flex-object';
+            $admin['menu']['list'] = [
+                'route' => "/{$type}",
+                'title' => $title,
+                'icon' => static::normalizeIcon($blueprint['icon'] ?? null) ?? 'fa-list',
+                'authorize' => ["{$prefix}.list", 'admin.super'],
+                'priority' => 0,
+            ];
+        }
+
+        if (!isset($admin['router']['path'])) {
+            $admin['router']['path'] = "/{$type}";
+        }
+
+        if (!isset($admin['template'])) {
+            $admin['template'] = 'default';
+        }
+
+        // Export is opt-in: never derived unless the blueprint says `export: true`.
+        if (!isset($admin['export'])) {
+            $export = $blueprint['export'] ?? null;
+            if ($export === true || is_array($export)) {
+                $admin['export'] = array_replace_recursive([
+                    'enabled' => true,
+                    'method' => 'jsonSerialize',
+                    'formatter' => ['class' => YamlFormatter::class],
+                    'filename' => $type,
+                ], is_array($export) ? $export : []);
+            }
+        }
+
+        $config['admin'] = $admin;
+
+        return $config;
+    }
+
+    /**
+     * Whether the blueprint gets the generated `flex.<type>` permission group. Only a blueprint without any
+     * `config.admin` block does: one that declares its admin config keeps exactly the permissions it declares.
+     *
+     * @param array $blueprint
+     * @return bool
+     */
+    public static function derivesPermissions(array $blueprint): bool
+    {
+        $config = $blueprint['config'] ?? null;
+
+        return !is_array($config) || !array_key_exists('admin', $config) || $config['admin'] === null;
+    }
+
+    /**
+     * Flatten form fields into data fields, in form order, keyed by their data name.
+     *
+     * Containers (tabs, sections, columns...) are walked, display-only fields are skipped, and a child name that
+     * starts with a dot is appended to its parent's name (`header` + `.title` = `header.title`), the same way the
+     * blueprint schema names them. Form-only fields (names starting with `_`) and fields with `input@: false`
+     * are skipped.
+     *
+     * @param array $fields
+     * @param string $parent
+     * @return array<string,array>
+     */
+    public static function flattenFields(array $fields, string $parent = ''): array
+    {
+        $list = [];
+        foreach ($fields as $key => $field) {
+            if (!is_array($field) || !is_string($key) || $key === '') {
+                continue;
+            }
+
+            $name = $key[0] === '.' ? ($parent !== '' ? $parent . $key : ltrim($key, '.')) : $key;
+            $type = is_string($field['type'] ?? null) ? $field['type'] : 'text';
+            $children = isset($field['fields']) && is_array($field['fields']) ? $field['fields'] : null;
+
+            if (in_array($type, static::CONTAINER_TYPES, true)) {
+                if ($children !== null) {
+                    $list += static::flattenFields($children, $name);
+                }
+                continue;
+            }
+
+            if (in_array($type, static::DISPLAY_TYPES, true)) {
+                continue;
+            }
+
+            $isData = $name[0] !== '_' && !(array_key_exists('input@', $field) && !$field['input@']);
+            if ($isData) {
+                $field['type'] = $type;
+                $field['name'] = $name;
+                $list[$name] = $field;
+            }
+
+            // A list stores its children inside its own value. Any other field with children is walked as well.
+            if ($children !== null && $type !== 'list') {
+                $list += static::flattenFields($children, $name);
+            }
+        }
+
+        return $list;
+    }
+
+    /**
+     * Normalise a Font Awesome icon name: `book` becomes `fa-book`, `fa-book` and `fas fa-book` stay as they are.
+     *
+     * @param mixed $icon
+     * @return string|null
+     */
+    public static function normalizeIcon($icon): ?string
+    {
+        if (!is_string($icon) || ($icon = trim($icon)) === '') {
+            return null;
+        }
+
+        if (str_starts_with($icon, 'fa-') || str_contains($icon, ' ')) {
+            return $icon;
+        }
+
+        return 'fa-' . $icon;
+    }
+
+    /**
+     * @param array<string,array> $fields
+     * @return array<string,array|null>
+     */
+    protected static function deriveListFields(array $fields): array
+    {
+        $columns = [];
+        $hinted = false;
+        foreach ($fields as $name => $field) {
+            $hint = $field['list'] ?? null;
+            if ($hint === null || $hint === false) {
+                continue;
+            }
+
+            $hinted = true;
+            $column = [];
+            if ($hint === 'link') {
+                $column['link'] = 'edit';
+            } elseif (is_array($hint)) {
+                if (isset($hint['width'])) {
+                    $column['width'] = $hint['width'];
+                }
+                if (!empty($hint['link'])) {
+                    $column['link'] = is_string($hint['link']) ? $hint['link'] : 'edit';
+                }
+                if (isset($hint['label'])) {
+                    $column['field']['label'] = $hint['label'];
+                }
+            }
+
+            $columns[$name] = $column ?: null;
+        }
+
+        if (!$hinted) {
+            foreach ($fields as $name => $field) {
+                if (in_array($field['type'], static::NON_LIST_TYPES, true)) {
+                    continue;
+                }
+                $columns[$name] = null;
+                if (count($columns) >= 4) {
+                    break;
+                }
+            }
+        }
+
+        // Every list needs a way into the edit screen: link the first text-like column if nothing is linked yet.
+        foreach ($columns as $column) {
+            if (!empty($column['link'])) {
+                return $columns;
+            }
+        }
+        foreach ($columns as $name => $column) {
+            if (in_array($fields[$name]['type'] ?? 'text', static::TITLE_TYPES, true)) {
+                $columns[$name] = ['link' => 'edit'] + (array)$column;
+                break;
+            }
+        }
+
+        return $columns;
+    }
+
+    /**
+     * @param array<string,array> $fields
+     * @param array $listFields
+     * @return string[]
+     */
+    protected static function deriveSearchFields(array $fields, array $listFields): array
+    {
+        $search = [];
+        foreach ($fields as $name => $field) {
+            if (($field['search'] ?? false) === true) {
+                $search[] = (string)$name;
+            }
+        }
+        if ($search) {
+            return $search;
+        }
+
+        // The fallback FlexDirectory::getSearchProperties() has always used: list columns that link to the editor.
+        foreach ($listFields as $name => $column) {
+            if (is_array($column) && !empty($column['link'])) {
+                $search[] = (string)$name;
+            }
+        }
+        if ($search) {
+            return $search;
+        }
+
+        foreach ($listFields as $name => $column) {
+            $type = $column['field']['type'] ?? $fields[$name]['type'] ?? null;
+            if (in_array($type, static::SEARCH_TYPES, true)) {
+                $search[] = (string)$name;
+            }
+        }
+
+        return $search;
+    }
+
+    /**
+     * First text-like field with a plain (undotted) name, for the edit screen heading. Admin2 renders only
+     * `{{ object.<name> }}` placeholders, so a dotted name would show up as literal text.
+     *
+     * @param array<string,array> $fields
+     * @return string|null
+     */
+    protected static function firstTitleField(array $fields): ?string
+    {
+        foreach ($fields as $name => $field) {
+            if (in_array($field['type'], static::TITLE_TYPES, true) && preg_match('/^\w+$/', (string)$name)) {
+                return (string)$name;
+            }
+        }
+
+        return null;
+    }
+}

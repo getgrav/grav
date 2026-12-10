@@ -1,3 +1,13 @@
+# v2.2.43
+## 12/09/2026
+
+1. [](#new)
+    * Flex directory blueprints can use a short form. Field hints (`list`, `search`, `filter`) and the new top-level `icon`, `label` and `export` keys replace most of the `config` block: storage, list columns, search fields, edit title, menu, route and template are filled in from `form.fields` when the blueprint leaves them out. Anything a blueprint spells out still wins, so existing blueprints keep working unchanged
+    * A Flex blueprint with no `config.admin` block gets one permission group, `flex.<type>` (create, read, update, delete, publish, list), checked by Admin2 and the API. The old `admin.flex-object.*` grants keep working for these directories
+    * `admin.list`, `admin.edit` and `admin.configure` are now the one spelling for directory views; a blueprint that only has the older `admin.views.*` keys gets them copied over, and the old keys stay for code that reads them
+1. [](#improved)
+    * Flex errors about a directory (missing blueprint, YAML errors, bad object, collection, index or storage class, bad config) now name the flex type and the blueprint file
+
 # v2.2.42
 ## 12/09/2026
 
