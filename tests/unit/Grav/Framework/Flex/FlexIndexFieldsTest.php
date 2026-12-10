@@ -281,14 +281,14 @@ class FlexIndexFieldsTest extends \PHPUnit\Framework\TestCase
         file_put_contents($this->root . '/accounts/bob.yaml', "email: bob@example.com\nfullname: Bob\nstate: enabled\n");
         $cache = ['object' => ['cache' => ['index' => ['enabled' => false], 'object' => ['enabled' => false]]]];
 
-        // Without index fields the accounts index is written exactly as before.
+        // The account blueprint's `groups` relation is the only index field of the core accounts directory
+        // (FlexUserGroupsRelationTest compares the index with and without it).
         $accounts = new FlexDirectory('user-accounts', 'blueprints://flex/user-accounts.yaml', ['enabled' => true] + $cache);
         $accounts->getIndex();
         $before = \Symfony\Component\Yaml\Yaml::parse((string)file_get_contents($this->root . '/data/flex/indexes/accounts.yaml'));
-        if ($accounts->getIndexFields() === []) {
-            self::assertArrayNotHasKey('fields', $before);
-            self::assertSame(['storage_key', 'storage_timestamp', 'key', 'email'], array_keys($before['index']['alice']));
-        }
+        self::assertSame(['groups'], $accounts->getIndexFields());
+        self::assertSame(['groups'], $before['fields']);
+        self::assertSame(['storage_key', 'storage_timestamp', 'key', 'email', 'groups'], array_keys($before['index']['alice']));
         self::assertSame('1.2', $before['version']);
 
         // With index fields (here added by the site config): one rebuild, the header lists them, the entries carry
@@ -299,7 +299,7 @@ class FlexIndexFieldsTest extends \PHPUnit\Framework\TestCase
         $after = \Symfony\Component\Yaml\Yaml::parse((string)file_get_contents($this->root . '/data/flex/indexes/accounts.yaml'));
 
         self::assertSame('1.2', $after['version']);
-        self::assertContains('fullname', $after['fields']);
+        self::assertSame(['fullname', 'email', 'groups'], $after['fields']);
         self::assertSame('Alice', $after['index']['alice']['fullname']);
         self::assertSame('alice@example.com', $after['index']['alice']['email']);
         self::assertSame(['alice'], $index->filterBy(['fullname' => 'Alice'])->getKeys());

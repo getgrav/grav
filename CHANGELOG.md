@@ -12,6 +12,8 @@
     * New `relation` validation type: keys must exist in the target directory, a multiple relation is stored as a list of keys and also accepts a comma-separated string
     * Deleting a Flex object now follows its relations: `restrict` blocks the delete with a `FlexRestrictException` (HTTP 409) listing what points at it, `nullify` removes the key from the objects pointing at it, and `cascade` deletes them too. `FlexDeletePlan::create($object)` works out the whole plan first, so admin can show it before anything is written, and a plan that would change more than 500 other objects is refused
 1. [](#improved)
+    * The account `groups` field is now a relation to `user-groups` (`on_delete: nullify`, inverse `members`). Stored account files, group checks and the field's options are unchanged; deleting a group through Flex now also removes it from its members, so recreating a group with the same name no longer gives its old members their access back. The accounts index gains a `groups` entry after one rebuild. A site override that redefines `groups` as a select keeps today's behaviour
+    * User accounts and user groups have a blueprint `label`, so relations show the full name or the group name
     * Flex errors about a directory (missing blueprint, YAML errors, bad object, collection, index or storage class, bad config) now name the flex type and the blueprint file
     * `filterBy()` on a Flex collection or index now matches a stored list when it holds the value (`filterBy({genres: 'fantasy'})`), and relation fields compare their keys as strings. Other values still have to be identical
 1. [](#bugfix)

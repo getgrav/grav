@@ -136,8 +136,11 @@ form:
             fields:
                 groups:
                     security@: admin.super
-                    type: select
+                    type: relation
+                    to: user-groups
                     multiple: true
+                    on_delete: nullify
+                    inverse: members
                     size: large
                     label: PLUGIN_ADMIN.GROUPS
                     data-options@: '\Grav\Common\Flex\Types\UserGroups\UserGroupObject::groupNames'
