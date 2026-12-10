@@ -304,6 +304,9 @@ class DetectXssTest extends \PHPUnit\Framework\TestCase
             ['Errata: none. Stratadata: none.', 'two words ending in a protocol name'],
             ['Numbers (data: 2024) show a trend.', 'bare "data:" plus a space after an opening parenthesis'],
             ['Learn javascript: a practical guide', 'bare "javascript:" plus a space in running text'],
+            ['user-data://flex-objects/flex.sqlite', 'Grav user-data:// stream path'],
+            ['<a href="user-data://files/a.pdf">a</a>', 'user-data:// stream in an href'],
+            ['<a href="x.data:foo">a</a> <a href="x-javascript:foo">b</a>', 'longer schemes that end in a protocol name'],
         ];
     }
 

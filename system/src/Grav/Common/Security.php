@@ -379,7 +379,7 @@ class Security
         // sitting in a URL position, so what precedes it is a real delimiter
         // (`"`, `'`, `=`, `(`, `<`, `,`) or the start of the string — never a
         // space or the end of a sentence.
-        $protocol_url_regex = '#(?<![a-z0-9\s.])(' . $protocol_alt . ')(:|\&\#58)\S.*?#iUu';
+        $protocol_url_regex = '#(?<![a-z0-9\s.+-])(' . $protocol_alt . ')(:|\&\#58)\S.*?#iUu';
 
         // The `\S` guard above keeps prose like "metadata: value" out, but a
         // browser happily runs `href="javascript: alert(1)"`: the space is part
@@ -474,8 +474,10 @@ class Security
             // `data:`, and "newsfeed:" carries `feed:` (premium#619). Prefixing
             // a letter also breaks the payload for real — `xjavascript:alert(1)`
             // is an unknown scheme and does nothing in an href — so nothing is
-            // lost by requiring the boundary.
-            'invalid_protocols' => '#(?<![a-z0-9])(' . $protocol_alt . ')(:|\&\#58)\S.*?#iUu',
+            // lost by requiring the boundary. The same holds for `+`, `.` and
+            // `-`, which are scheme characters too: `user-data://` is Grav's
+            // stream, not a `data:` URI.
+            'invalid_protocols' => '#(?<![a-z0-9+.-])(' . $protocol_alt . ')(:|\&\#58)\S.*?#iUu',
 
             // Match -moz-bindings
             'moz_binding' => '#-moz-binding[a-z\x00-\x20]*:#u',
