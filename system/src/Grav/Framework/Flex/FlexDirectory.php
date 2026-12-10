@@ -281,10 +281,15 @@ class FlexDirectory implements FlexDirectoryInterface
      * 2. else the value of the `admin.list.title` field;
      * 3. else the object's key.
      *
+     * `$value` reads the fields instead of the object (`fn(string $field): mixed`), so a caller can leave out the
+     * ones its reader may not see: a field it answers null for counts as empty.
+     *
      * @param FlexObjectInterface $object
+     * @param (callable(string): mixed)|null $value
      * @return string
+     * @since 2.2.43 `$value`
      */
-    public function getObjectLabel(FlexObjectInterface $object): string
+    public function getObjectLabel(FlexObjectInterface $object, ?callable $value = null): string
     {
         if (null === $this->labelTemplate) {
             $template = $this->getBlueprintInternal()->get('label');
@@ -294,12 +299,12 @@ class FlexDirectory implements FlexDirectoryInterface
             $this->labelTemplate = is_string($template) && static::isLabelTemplate($template) ? $template : false;
         }
 
-        $label = $this->labelTemplate !== false ? static::renderLabel($this->labelTemplate, $object) : '';
+        $label = $this->labelTemplate !== false ? static::renderLabel($this->labelTemplate, $object, $value) : '';
         if ($label === '') {
             $field = $this->getConfig('admin.list.title');
             if (is_string($field) && $field !== '') {
-                $value = $object->getNestedProperty($field);
-                $label = is_scalar($value) && !is_bool($value) ? trim((string)$value) : '';
+                $title = $value ? $value($field) : $object->getNestedProperty($field);
+                $label = is_scalar($title) && !is_bool($title) ? trim((string)$title) : '';
             }
         }
 
@@ -328,13 +333,16 @@ class FlexDirectory implements FlexDirectoryInterface
      *
      * @param string $template
      * @param FlexObjectInterface $object
+     * @param (callable(string): mixed)|null $value Reads a field instead of the object, see {@see getObjectLabel()}.
      * @return string
+     * @since 2.2.43 `$value`
      */
-    public static function renderLabel(string $template, FlexObjectInterface $object): string
+    public static function renderLabel(string $template, FlexObjectInterface $object, ?callable $value = null): string
     {
         $resolved = false;
-        $label = preg_replace_callback(self::LABEL_PLACEHOLDER, static function (array $match) use ($object, &$resolved): string {
-            $value = $object->getNestedProperty($match[1]);
+        $read = $value ?? static fn (string $field): mixed => $object->getNestedProperty($field);
+        $label = preg_replace_callback(self::LABEL_PLACEHOLDER, static function (array $match) use ($read, &$resolved): string {
+            $value = $read($match[1]);
             if (is_scalar($value) && !is_bool($value) && (string)$value !== '') {
                 $resolved = true;
 

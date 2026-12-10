@@ -260,6 +260,15 @@ class FlexRelationsTest extends \PHPUnit\Framework\TestCase
         self::assertSame('Note A', $notes->getObjectLabel($notes->getObject('a')));
         self::assertSame('b', $notes->getObjectLabel($notes->getObject('b')));
 
+        // A value reader decides what the label may use: a field it answers null for is empty.
+        $hidden = static fn (string $field): mixed => null;
+        self::assertSame('tolkien', $authors->getObjectLabel($authors->getObject('tolkien'), $hidden));
+        self::assertSame('Untitled', $posts->getObjectLabel($posts->getObject('a'), $hidden));
+        self::assertSame('b', $notes->getObjectLabel($notes->getObject('b'), $hidden));
+        $only = static fn (string $field): mixed => $field === 'header.title' ? 'Read' : null;
+        self::assertSame('Read', $posts->getObjectLabel($posts->getObject('b'), $only));
+        self::assertSame('Note A', $notes->getObjectLabel($notes->getObject('a'), static fn (string $field): mixed => $field === 'name' ? 'Note A' : null));
+
         self::assertTrue(FlexDirectory::isLabelTemplate("{{ object.a }} - {{ object.b.c ?? 'x' | upper }}"));
         self::assertFalse(FlexDirectory::isLabelTemplate("{{ object.a|default('x') }}"));
         self::assertFalse(FlexDirectory::isLabelTemplate("{% if object.a %}{{ object.a }}{% endif %}"));
