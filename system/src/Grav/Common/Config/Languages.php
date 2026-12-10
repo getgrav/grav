@@ -50,6 +50,9 @@ class Languages extends Data
     /** @var array<string,array> Merges waiting for their language to be loaded. */
     protected $pending = [];
 
+    /** @var array<string,list<callable(): array>> Lazy file loaders waiting for their language to be loaded. */
+    protected $pendingLoaders = [];
+
     /**
      * Load languages on demand.
      *
@@ -101,6 +104,20 @@ class Languages extends Data
             $this->items[$code] = $base;
             unset($this->pending[$code]);
         }
+
+        if (isset($this->pendingLoaders[$code])) {
+            $base = $this->items[$code] ?? [];
+            foreach ($this->pendingLoaders[$code] as $loader) {
+                $value = $loader();
+                if (is_array($base) && is_array($value)) {
+                    $base = Utils::arrayMergeRecursiveUnique($base, $value);
+                } else {
+                    $base = $value;
+                }
+            }
+            $this->items[$code] = $base;
+            unset($this->pendingLoaders[$code]);
+        }
     }
 
     /**
@@ -120,6 +137,9 @@ class Languages extends Data
         foreach ($this->pending as $code => $values) {
             $this->loadLanguage((string)$code);
         }
+        foreach ($this->pendingLoaders as $code => $loaders) {
+            $this->loadLanguage((string)$code);
+        }
 
         // Put the languages in the order a full merge would have: languages from the files
         // first, then languages that only exist in later merges, in the order they came.
@@ -133,6 +153,7 @@ class Languages extends Data
 
         $this->loader = null;
         $this->pending = [];
+        $this->pendingLoaders = [];
     }
 
     /**
@@ -363,6 +384,31 @@ class Languages extends Data
         if (isset($this->items['plugins'])) {
             $this->items = array_merge_recursive($this->items, $this->items['plugins']);
             unset($this->items['plugins']);
+        }
+    }
+
+    /**
+     * Queue a lazy per-language loader to merge when `$code` is first read.
+     *
+     * If `$code` is already loaded (or lazy loading is not active), invokes `$loader` immediately.
+     *
+     * @param string $code
+     * @param callable(): array $loader
+     * @return void
+     */
+    public function mergeLanguageLazy(string $code, callable $loader): void
+    {
+        if ($this->loader !== null && !isset($this->loaded[$code])) {
+            $this->pendingLoaders[$code][] = $loader;
+
+            return;
+        }
+
+        $value = $loader();
+        if (isset($this->items[$code]) && is_array($this->items[$code]) && is_array($value)) {
+            $this->items[$code] = Utils::arrayMergeRecursiveUnique($this->items[$code], $value);
+        } else {
+            $this->items[$code] = $value;
         }
     }
 

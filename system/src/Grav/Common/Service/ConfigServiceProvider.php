@@ -45,6 +45,12 @@ class ConfigServiceProvider implements ServiceProviderInterface
         'languages' => 2,
     ];
 
+    /** @var array<int,array<int,callable>> Deferred language loaders registered before $container['languages'] is resolved. */
+    protected static $deferredLanguageLoaders = [];
+
+    /** @var array<int,string[]> Theme stream paths scanned when compiling config per container. */
+    protected static $compiledThemePaths = [];
+
     /**
      * @param Container $container
      * @return void
@@ -164,6 +170,7 @@ class ConfigServiceProvider implements ServiceProviderInterface
             $paths = $locator->findResources('plugins://');
             $files += (new ConfigFileFinder)->setBase('plugins')->locateInFolders($paths);
             $paths = $locator->findResources('themes://');
+            static::$compiledThemePaths[spl_object_id($container)] = $paths;
             $files += (new ConfigFileFinder)->setBase('themes')->locateInFolders($paths);
 
             // Also invalidate the compiled config cache to force rebuild
@@ -172,6 +179,8 @@ class ConfigServiceProvider implements ServiceProviderInterface
                 @unlink($masterConfig);
             }
             $needsSave = true;
+        } else {
+            static::$compiledThemePaths[spl_object_id($container)] = $locator->findResources('themes://');
         }
 
         $compiled = new CompiledConfig($cache, $files, GRAV_ROOT);
@@ -243,7 +252,46 @@ class ConfigServiceProvider implements ServiceProviderInterface
             $languages->setChecksum($checksum);
         }
 
-        return $languages->name("master-{$setup->cacheKey()}")->load();
+        $object = $languages->name("master-{$setup->cacheKey()}")->load();
+
+        $containerId = spl_object_id($container);
+        if (!empty(static::$deferredLanguageLoaders[$containerId])) {
+            $loaders = static::$deferredLanguageLoaders[$containerId];
+            unset(static::$deferredLanguageLoaders[$containerId]);
+            foreach ($loaders as $loader) {
+                $loader($object);
+            }
+        }
+
+        return $object;
+    }
+
+    /**
+     * Register a callback to run when `$container['languages']` is resolved, so theme
+     * language files do not eagerly force CompiledLanguages to boot on requests that
+     * never translate anything.
+     *
+     * @param Container $container
+     * @param callable $loader
+     * @return void
+     */
+    public static function addDeferredLanguageLoader(Container $container, callable $loader): void
+    {
+        static::$deferredLanguageLoaders[spl_object_id($container)][] = $loader;
+    }
+
+    /**
+     * Check whether the current `themes://` stream paths match those already compiled into `$container['config']`.
+     *
+     * @param Container $container
+     * @param array $currentPaths
+     * @return bool
+     */
+    public static function hasCompiledThemePaths(Container $container, array $currentPaths): bool
+    {
+        $id = spl_object_id($container);
+
+        return isset(static::$compiledThemePaths[$id]) && static::$compiledThemePaths[$id] === $currentPaths;
     }
 
     /**
