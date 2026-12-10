@@ -18,6 +18,7 @@
     * `SimpleStorage::createRows()` stores each new row on its own; every created row used to hold the whole list
     * Old `admin.flex-object.*` grants and explicit `flex.<type>` denies work the same for every kind of account
     * The default list columns and search fields of a short-form blueprint leave out password, 2FA and `security@` fields
+    * GPM checks the installed version of a theme another package depends on, instead of installing it again, and leaves a symlinked theme alone
 
 # v2.2.42
 ## 12/09/2026

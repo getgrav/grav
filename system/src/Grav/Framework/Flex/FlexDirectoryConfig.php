@@ -9,7 +9,6 @@
 
 namespace Grav\Framework\Flex;
 
-use Grav\Common\Grav;
 use Grav\Framework\File\Formatter\YamlFormatter;
 use Grav\Framework\Flex\Interfaces\FlexQueryableStorageInterface;
 use Grav\Framework\Flex\Interfaces\FlexStorageInterface;
@@ -141,7 +140,6 @@ final class FlexDirectoryConfig
             if (in_array($type, static::OWN_STORAGE_TYPES, true)) {
                 throw static::unknownStorageType($type, $unknown);
             }
-            static::logUnknownStorage($type, $unknown);
             $config['data']['storage'] = "user-data://flex-objects/{$type}.json";
             $config['data']['storage_unknown'] = $unknown;
         }
@@ -343,29 +341,15 @@ final class FlexDirectoryConfig
         }
         if (is_array($storage) && array_key_exists('type', $storage)) {
             $name = $storage['type'];
+            if (is_string($name) && $name !== '') {
+                return null !== static::getStorageType($name) ? null : $name;
+            }
 
-            return is_string($name) && null !== static::getStorageType($name) ? null : (is_scalar($name) ? (string)$name : gettype($name));
+            // Empty, null, a number or a boolean: still unknown, under a name the doctor can show.
+            return is_scalar($name) || null === $name ? (string)json_encode($name) : gettype($name);
         }
 
         return null;
-    }
-
-    /**
-     * @param string $type
-     * @param string $name
-     * @return void
-     */
-    protected static function logUnknownStorage(string $type, string $name): void
-    {
-        $message = static::unknownStorageType($type, $name)->getMessage() . '; using the default file storage instead';
-        try {
-            $grav = Grav::instance();
-            if (isset($grav['log'])) {
-                $grav['log']->warning('Flex: ' . $message);
-            }
-        } catch (\Throwable) {
-            // No logger yet: the doctor still reports the fallback from `data.storage_unknown`.
-        }
     }
 
     /**

@@ -662,8 +662,26 @@ class FlexQueryableStorageTest extends \PHPUnit\Framework\TestCase
         $file = $this->blueprint('orphans', "    title: { type: text }\n");
         $orphans = new FlexDirectory('orphans', $file, ['enabled' => true]);
 
-        self::assertSame('database', $orphans->getConfig('data.storage_unknown'));
-        self::assertInstanceOf(SimpleStorage::class, $orphans->getStorage());
+        $handler = new \Monolog\Handler\TestHandler();
+        $this->grav['log']->pushHandler($handler);
+        try {
+            self::assertSame('database', $orphans->getConfig('data.storage_unknown'));
+            self::assertInstanceOf(SimpleStorage::class, $orphans->getStorage());
+            self::assertTrue($handler->hasWarningThatContains('orphans asks for storage type `database`'), 'a live directory logs the fallback');
+            self::assertCount(1, $handler->getRecords(), 'once per directory');
+        } finally {
+            $this->grav['log']->popHandler();
+        }
+
+        // Normalising a blueprint on its own (the doctor, the builder preview) logs nothing.
+        $handler = new \Monolog\Handler\TestHandler();
+        $this->grav['log']->pushHandler($handler);
+        try {
+            FlexDirectoryConfig::normalize('orphans', ['storage' => 'database']);
+            self::assertFalse($handler->hasWarningRecords());
+        } finally {
+            $this->grav['log']->popHandler();
+        }
     }
 
     public function testNormaliserResolvesTypeNamesInEveryForm(): void
@@ -747,12 +765,21 @@ class FlexQueryableStorageTest extends \PHPUnit\Framework\TestCase
             self::assertSame('database', $data['storage_unknown']);
         }
 
+        // An empty, null or boolean type is unknown too, under a name the doctor can show.
+        foreach (['""' => '', 'null' => null, 'false' => false] as $expected => $name) {
+            $data = FlexDirectoryConfig::normalize('things', ['storage' => ['type' => $name]])['data'];
+            self::assertSame('user-data://flex-objects/things.json', $data['storage']);
+            self::assertSame($expected, $data['storage_unknown']);
+        }
+
         // Accounts, groups and pages have no safe default, so they still refuse.
-        try {
-            FlexDirectoryConfig::normalize('user-accounts', ['storage' => 'mongo']);
-            self::fail('Expected an error for user-accounts');
-        } catch (InvalidArgumentException $e) {
-            self::assertMatchesRegularExpression('/^Unknown storage type `mongo` for flex type "user-accounts"/', $e->getMessage());
+        foreach (FlexDirectoryConfig::OWN_STORAGE_TYPES as $type) {
+            try {
+                FlexDirectoryConfig::normalize($type, ['storage' => 'mongo']);
+                self::fail('Expected an error for ' . $type);
+            } catch (InvalidArgumentException $e) {
+                self::assertMatchesRegularExpression('/^Unknown storage type `mongo` for flex type "' . $type . '"/', $e->getMessage());
+            }
         }
     }
 

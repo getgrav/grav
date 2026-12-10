@@ -208,9 +208,35 @@ class FlexDirectory implements FlexDirectoryInterface
             }
 
             $this->config = new Config($config);
+            if (isset($config['data']['storage_unknown'])) {
+                $this->logUnknownStorage((string)$config['data']['storage_unknown']);
+            }
         }
 
         return null === $name ? $this->config : $this->config->get($name, $default);
+    }
+
+    /**
+     * Log that the storage type the directory asks for isn't registered, so it uses the default file storage.
+     *
+     * @param string $name
+     * @return void
+     */
+    protected function logUnknownStorage(string $name): void
+    {
+        try {
+            $grav = Grav::instance();
+            if (isset($grav['log'])) {
+                $grav['log']->warning(sprintf(
+                    'Flex: %s asks for storage type `%s`, which is not registered; using the default file storage user-data://flex-objects/%s.json instead',
+                    $this->type,
+                    $name,
+                    $this->type
+                ));
+            }
+        } catch (\Throwable) {
+            // No logger yet: the doctor still reports the fallback from `data.storage_unknown`.
+        }
     }
 
     /**

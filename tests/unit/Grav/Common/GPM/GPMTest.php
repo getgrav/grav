@@ -566,7 +566,10 @@ $this->grav = Fixtures::get('grav');
         self::assertSame(['panel' => '>=2.2.32'], $method->invoke($gpm, 'needs-admin', []));
     }
 
-    /** When another package needs it outright, the package is installed as usual. */
+    /**
+     * When another package needs it outright, the package is installed as usual, and the conditional version counts
+     * whichever order the packages come in.
+     */
     public function testUnconditionalDependencyWinsOverConditionalOne(): void
     {
         foreach ([['conditional', 'required'], ['required', 'conditional']] as $order) {
@@ -576,16 +579,94 @@ $this->grav = Fixtures::get('grav');
                 'panel' => (object)[],
             ];
 
-            $dependencies = $this->gpm->getDependencies($order);
-            self::assertSame('install', $dependencies['panel'] ?? null, implode(' then ', $order));
+            $label = implode(' then ', $order);
+            self::assertSame(['panel' => '>=2.2.32'], $this->gpm->calculateMergedDependenciesOfPackages($order), $label);
+            self::assertSame('install', $this->gpm->getDependencies($order)['panel'] ?? null, $label);
         }
+    }
+
+    /** Two requirements that cannot both be met fail in either order. */
+    public function testConditionalAndUnconditionalVersionsThatConflictFailInEitherOrder(): void
+    {
+        foreach ([['conditional', 'required'], ['required', 'conditional']] as $order) {
+            $this->gpm->data = [
+                'conditional' => (object)['dependencies' => [['name' => 'panel', 'version' => '~2.2.0', 'if_installed' => true]]],
+                'required' => (object)['dependencies' => [['name' => 'panel', 'version' => '~1.0.0']]],
+                'panel' => (object)[],
+            ];
+
+            try {
+                $this->gpm->calculateMergedDependenciesOfPackages($order);
+                self::fail('expected a conflict for ' . implode(' then ', $order));
+            } catch (\RuntimeException $e) {
+                self::assertStringContainsString('two incompatible versions', $e->getMessage());
+            }
+        }
+    }
+
+    /** A theme that is already installed is checked like an installed plugin, and a symlinked one is left alone. */
+    public function testConditionalDependencyOnASymlinkedThemeIsLeftAlone(): void
+    {
+        $gpm = new class extends GpmStub {
+            public function isThemeInstalled($slug): bool
+            {
+                return $slug === 'look';
+            }
+
+            public function getInstalledTheme($slug)
+            {
+                return $slug === 'look' ? (object)['symlink' => true] : null;
+            }
+        };
+        $gpm->data = [
+            'themed' => (object)['dependencies' => [['name' => 'look', 'version' => '>=2.0.0', 'if_installed' => true]]],
+            'look' => (object)[],
+        ];
+
+        self::assertSame(['look' => '>=2.0.0'], $gpm->calculateMergedDependenciesOfPackages(['themed']));
+        self::assertArrayNotHasKey('look', $gpm->getDependencies(['themed']), 'never reinstalled over the symlink');
+    }
+
+    /** Uninstalling a package only conditionally depended on doesn't count the conditional dependent. */
+    public function testPackagesThatDependOnPackageCanLeaveOutConditionalOnes(): void
+    {
+        $list = static fn (array $items) => new class($items) {
+            public function __construct(private array $items) {}
+            public function toArray(): array { return $this->items; }
+        };
+        $plugins = $list([
+            'needs-panel' => ['dependencies' => [['name' => 'panel', 'version' => '>=1.0.0']]],
+            'likes-panel' => ['dependencies' => [['name' => 'panel', 'version' => '>=2.2.32', 'if_installed' => true]]],
+            'other' => ['dependencies' => ['panel']],
+        ]);
+        $gpm = new class extends GpmStub {
+            public $plugins;
+            public function getInstalledPlugins()
+            {
+                return $this->plugins;
+            }
+
+            public function getInstalledThemes()
+            {
+                return new class {
+                    public function toArray(): array { return []; }
+                };
+            }
+        };
+        $gpm->plugins = $plugins;
+
+        self::assertSame(['needs-panel', 'likes-panel', 'other'], $gpm->getPackagesThatDependOnPackage('panel'));
+        self::assertSame(['needs-panel', 'other'], $gpm->getPackagesThatDependOnPackage('panel', false));
     }
 
     public function testIsConditionalDependency(): void
     {
         self::assertTrue(GPM::isConditionalDependency(['name' => 'a', 'if_installed' => true]));
         self::assertTrue(GPM::isConditionalDependency(['name' => 'a', 'if_installed' => 'true']));
+        self::assertTrue(GPM::isConditionalDependency(['name' => 'a', 'if_installed' => 'True']));
+        self::assertTrue(GPM::isConditionalDependency(['name' => 'a', 'if_installed' => 1]));
         self::assertFalse(GPM::isConditionalDependency(['name' => 'a', 'if_installed' => false]));
+        self::assertFalse(GPM::isConditionalDependency(['name' => 'a', 'if_installed' => 'no']));
         self::assertFalse(GPM::isConditionalDependency(['name' => 'a']));
         self::assertFalse(GPM::isConditionalDependency('a'));
     }

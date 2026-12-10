@@ -7,23 +7,17 @@ use Grav\Common\Grav;
 
 ini_set('error_log', __DIR__ . '/error.log');
 
+require_once __DIR__ . '/_support/TestCache.php';
+
 $grav = function () {
     Grav::resetInstance();
     $grav = Grav::instance();
     $grav['config']->init();
 
-    // An in-memory cache, new for each Grav instance. With the default `auto` driver the tests stored page media in
-    // cache/grav/ of the checkout, where it outlived the run: a media collection saved while a test had
-    // `system.images.cls.auto_sizes` on came back in later runs whenever its page key matched again, and images in
-    // ParsedownTest got a width and height. Values are stored serialized, as a real driver does. Tests that need a
-    // real driver set `system.cache.driver` and initialise the cache again.
-    (\Closure::bind(function () {
-        $this->adapter = new \Symfony\Component\Cache\Adapter\ArrayAdapter(0, true);
-        $this->driver = $this->getCacheDriver($this->adapter);
-        $this->simpleCache = null;
-        $this->shared_driver = $this->getCacheDriver(new \Symfony\Component\Cache\Adapter\ArrayAdapter(0, true));
-        $this->driver_name = 'array';
-    }, $grav['cache'], \Grav\Common\Cache::class))();
+    // Each Grav instance gets its own in-memory cache (see TestCache), built with the cache turned off: Cache reads
+    // `system.cache.enabled` once, when it is first used.
+    $grav['config']->set('system.cache.enabled', false);
+    $grav['cache'] = static fn (Grav $c) => new \TestCache($c);
 
     // This must be set first before the other init
     $grav['config']->set('system.languages.supported', ['en', 'fr', 'vi']);
@@ -39,7 +33,6 @@ $grav = function () {
     $grav['debugger']->init();
     $grav['assets']->init();
 
-    $grav['config']->set('system.cache.enabled', false);
     $grav['locator']->addPath('tests', '', 'tests', false);
 
     return $grav;
