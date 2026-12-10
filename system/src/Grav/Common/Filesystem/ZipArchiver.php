@@ -303,6 +303,12 @@ class ZipArchiver extends Archiver
             }
 
             $files = $this->getArchiveFiles($rootPath);
+            if ($attempt === 1 && $this->unlistedRootEntries !== null) {
+                $status && $status([
+                    'type' => 'message',
+                    'message' => 'Warning: ' . $rootPath . ' cannot be listed, so only these entries in it are archived: ' . (implode(', ', $this->unlistedRootEntries) ?: 'none')
+                ]);
+            }
 
             $status && $status([
                 'type' => 'count',

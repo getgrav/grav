@@ -13,6 +13,7 @@ use DateTime;
 use Exception;
 use FilesystemIterator;
 use GlobIterator;
+use Grav\Common\Config\Env;
 use Grav\Common\Filesystem\Archiver;
 use Grav\Common\Filesystem\Folder;
 use Grav\Common\Inflector;
@@ -38,6 +39,24 @@ class Backups
     protected const BACKUP_FILENAME_REGEXZ = "#(.*)--(\d*).zip#";
 
     protected const BACKUP_DATE_FORMAT = 'YmdHis';
+
+    /**
+     * For a full-site backup when the site folder can't be opened by its own path (#4455). The
+     * archiver first lists the site folder through one of these folders ("<root>/system/.."), which
+     * finds everything. Only if that fails too does it archive just these names: the top level of a
+     * Grav install, the server and host files that sit beside it, and common files sites add there.
+     */
+    protected const ROOT_ENTRIES = [
+        // Grav
+        'assets', 'backup', 'bin', 'cache', 'images', 'logs', 'system', 'tmp', 'user', 'vendor', 'webserver-configs',
+        'index.php', '.htaccess', 'robots.txt', 'composer.json', 'composer.lock', 'now.json', '.dependencies',
+        'CHANGELOG.md', 'CODE_OF_CONDUCT.md', 'CONTRIBUTING.md', 'LICENSE.txt', 'README.md', 'SECURITY.md',
+        '.editorconfig', '.gitignore', '.env', '.env.dist', '.env.local', '.env.example',
+        // Web server and PHP
+        'web.config', '.user.ini', 'php.ini', 'nginx.conf', 'Caddyfile', 'lighttpd.conf', '.htpasswd',
+        // Common site files
+        '.well-known', 'favicon.ico', 'ads.txt', 'app-ads.txt', 'humans.txt', 'sitemap.xml',
+    ];
 
     /** @var string */
     protected static $backup_dir;
@@ -217,6 +236,25 @@ class Backups
     }
 
     /**
+     * Names in the site folder that a full-site backup archives when that folder can't be listed.
+     *
+     * @return string[]
+     */
+    public static function getRootEntries(): array
+    {
+        $entries = static::ROOT_ENTRIES;
+
+        // The .env layers for the current environment (see Env::load()).
+        $environment = Env::get(Env::ENV_KEY);
+        if ($environment !== null && $environment !== '') {
+            $entries[] = '.env.' . $environment;
+            $entries[] = '.env.' . $environment . '.local';
+        }
+
+        return array_values(array_unique($entries));
+    }
+
+    /**
      * Backup
      *
      * @param int $id
@@ -287,6 +325,11 @@ class Backups
             'exclude_files' => static::convertExclude($backup->exclude_files ?? ''),
             'exclude_paths' => static::convertExclude($backup->exclude_paths ?? ''),
         ];
+
+        // A backup of the whole site still runs where the site folder can't be listed (#4455).
+        if (Folder::isWithin($realGravRoot, $realBackupRoot)) {
+            $options['root_entries'] = static::getRootEntries();
+        }
 
         $archiver = Archiver::create('zip');
         $archiver->setArchive($destination)->setOptions($options)->compress($backup_root, $status)->addEmptyFolders($options['exclude_paths'], $status);

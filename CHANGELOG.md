@@ -21,6 +21,7 @@
     * GPM checks the installed version of a theme another package depends on, instead of installing it again, and leaves a symlinked theme alone
     * Twig in page content reads the body and header of the pages it renders and of pages anyone can open, but no longer of an unpublished page or one with access rules reached through `page.find()`, collections, `theme_var()` or `header_var()`. Thanks [@RahilSahu](https://github.com/RahilSahu)
     * The XSS check no longer reads a longer URL scheme that ends in a protocol name as that protocol, so `user-data://` stream paths in settings no longer fail validation as `data:` URIs
+    * A full-site backup also works on Windows hosts that can open every folder in the site but not the site folder itself: the site folder is read through one of its own folders (`system/..`) instead. If that fails too, the backup takes the known Grav files and folders and logs which ones it found [#4455](https://github.com/getgrav/grav/issues/4455)
     * `bin/gpm selfupgrade -n` explains why it stopped: `-n` answers every prompt with its default, which is No for the upgrade, and the message points to `-y` [#4459](https://github.com/getgrav/grav/issues/4459)
 
 # v2.2.42
