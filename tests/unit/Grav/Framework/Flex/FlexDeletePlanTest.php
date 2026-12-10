@@ -39,8 +39,12 @@ class FlexDeletePlanLoggingStorage extends FolderStorage
         return parent::getExistingKeys();
     }
 
+    /** replaceRows() calls. */
+    public static int $replaceCalls = 0;
+
     public function replaceRows(array $rows): array
     {
+        static::$replaceCalls++;
         foreach ($rows as $key => $row) {
             $this->write('update', (string)($row['__META']['storage_key'] ?? $key));
         }
@@ -230,6 +234,64 @@ class FlexDeletePlanTest extends \PHPUnit\Framework\TestCase
         self::assertSame('tolkien', $this->stored('books', 'lotr')['author']);
     }
 
+    public function testNullifiedObjectsAreSavedInOneWritePerDirectoryWithTheirSaveEvents(): void
+    {
+        $this->rows('lists', ['l1' => ['title' => 'L1', 'genres' => ['fantasy']], 'l2' => ['title' => 'L2', 'genres' => ['fantasy', 'scifi']]]);
+        $this->add('lists', "    title: { type: text }\n    genres: { type: relation, to: genres, multiple: true, on_delete: nullify }\n");
+        $events = [];
+        $listener = static function ($event, string $name) use (&$events): void {
+            $events[] = $name . ' ' . $event['object']->getFlexType() . '/' . $event['object']->getKey();
+        };
+        $dispatcher = $this->grav['events'];
+        $dispatcher->addListener('onFlexObjectBeforeSave', $listener);
+        $dispatcher->addListener('onFlexObjectAfterSave', $listener);
+        FlexDeletePlanLoggingStorage::$replaceCalls = 0;
+        FlexDeletePlanLoggingStorage::$scans = 0;
+
+        try {
+            $this->get('genres', 'fantasy')->delete();
+        } finally {
+            $dispatcher->removeListener('onFlexObjectBeforeSave', $listener);
+            $dispatcher->removeListener('onFlexObjectAfterSave', $listener);
+        }
+
+        // Books and lists: one write each, every object still fires both save events.
+        self::assertSame(2, FlexDeletePlanLoggingStorage::$replaceCalls);
+        sort($events);
+        self::assertSame([
+            'onFlexObjectAfterSave books/hobbit', 'onFlexObjectAfterSave books/lotr', 'onFlexObjectAfterSave lists/l1', 'onFlexObjectAfterSave lists/l2',
+            'onFlexObjectBeforeSave books/hobbit', 'onFlexObjectBeforeSave books/lotr', 'onFlexObjectBeforeSave lists/l1', 'onFlexObjectBeforeSave lists/l2',
+        ], $events);
+        self::assertSame(['children'], $this->stored('books', 'hobbit')['genres']);
+        self::assertSame(['scifi'], $this->stored('lists', 'l2')['genres']);
+        self::assertArrayNotHasKey('genres', $this->stored('lists', 'l1'));
+
+        // The objects and the index know what was written.
+        $hobbit = $this->get('books', 'hobbit');
+        self::assertSame(['children'], $hobbit->getProperty('genres'));
+        self::assertSame(['l2'], $this->flex->getDirectory('lists')->getIndex()->filterBy(['genres' => 'scifi'])->getKeys());
+    }
+
+    public function testSaveObjectsSavesNewObjectsAndOtherDirectoriesOneByOne(): void
+    {
+        $books = $this->flex->getDirectory('books');
+        $hobbit = $this->get('books', 'hobbit');
+        $hobbit->setNestedProperty('title', 'There and Back Again');
+        $new = $books->createObject(['title' => 'Emma'], 'emma');
+        $review = $this->get('reviews', 'h1');
+        $review->setNestedProperty('title', 'Changed');
+        FlexDeletePlanLoggingStorage::$replaceCalls = 0;
+
+        $books->saveObjects([$hobbit, $new, $review]);
+
+        // The stored book in one write, the new book and the review with their own save().
+        self::assertSame(3, FlexDeletePlanLoggingStorage::$replaceCalls);
+        self::assertSame('There and Back Again', $this->stored('books', 'hobbit')['title']);
+        self::assertSame('Changed', $this->stored('reviews', 'h1')['title']);
+        self::assertNotSame('', $new->getStorageKey());
+        self::assertSame('Emma', $this->stored('books', $new->getStorageKey())['title']);
+    }
+
     public function testCascadeDeletesDeepestFirst(): void
     {
         $plan = FlexDeletePlan::create($this->get('books', 'hobbit'));
@@ -332,13 +394,13 @@ class FlexDeletePlanTest extends \PHPUnit\Framework\TestCase
         } catch (FlexRestrictException $e) {
             self::fail('A failing step is not a restriction.');
         } catch (RuntimeException $e) {
-            self::assertStringContainsString('stopped at "update books/lotr"', $e->getMessage());
-            self::assertStringContainsString('Done before it: update books/hobbit', $e->getMessage());
+            // The books are saved in one write, which is the step that failed.
+            self::assertStringContainsString('stopped at "update books/hobbit, books/lotr"', $e->getMessage());
+            self::assertStringContainsString('Done before it: nothing', $e->getMessage());
             self::assertStringContainsString('Disk full writing books/lotr', $e->getMessage());
         }
 
-        // The completed step stays, the target is still there, and deleting it again finishes the job.
-        self::assertSame(['children'], $this->stored('books', 'hobbit')['genres']);
+        // The target is still there, and deleting it again finishes the job.
         self::assertSame(['fantasy'], $this->stored('books', 'lotr')['genres']);
         self::assertNotNull($this->stored('genres', 'fantasy'));
 
@@ -346,7 +408,8 @@ class FlexDeletePlanTest extends \PHPUnit\Framework\TestCase
         FlexDeletePlanLoggingStorage::$log = [];
         $this->flex->getDirectory('books')->clearCache();
         $this->get('genres', 'fantasy')->delete();
-        self::assertSame(['update books/lotr', 'delete genres/fantasy'], FlexDeletePlanLoggingStorage::$log);
+        self::assertSame(['update books/hobbit', 'update books/lotr', 'delete genres/fantasy'], FlexDeletePlanLoggingStorage::$log);
+        self::assertSame(['children'], $this->stored('books', 'hobbit')['genres']);
         self::assertNull($this->stored('genres', 'fantasy'));
     }
 

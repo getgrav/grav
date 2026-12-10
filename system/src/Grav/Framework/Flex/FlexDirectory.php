@@ -1252,7 +1252,7 @@ class FlexDirectory implements FlexDirectoryInterface
      *
      * @param bool $defer
      * @return void
-     * @internal Used by {@see FlexDeletePlan::execute()}.
+     * @since 2.2.43
      */
     public function deferIndexReload(bool $defer): void
     {
@@ -1260,6 +1260,49 @@ class FlexDirectory implements FlexDirectoryInterface
         if (!$defer && $this->indexReloadPending) {
             $this->indexReloadPending = false;
             $this->reloadIndex();
+        }
+    }
+
+    /**
+     * Save many objects of this directory at once: the ones already stored go to the storage in one write (one
+     * `replaceRows()` call, so a single-file storage writes its file once), and the index is rebuilt once at the end.
+     * Every object still fires `onFlexObjectBeforeSave` and `onFlexObjectAfterSave`, as its own `save()` would.
+     *
+     * New objects, objects of another directory and objects whose class saves in its own way (accounts, groups,
+     * pages) are saved one by one with their own `save()`, still with a single index rebuild.
+     *
+     * @param iterable<FlexObjectInterface> $objects
+     * @return void
+     * @since 2.2.43
+     */
+    public function saveObjects(iterable $objects): void
+    {
+        $batch = [];
+        $single = [];
+        foreach ($objects as $object) {
+            if ($object instanceof FlexObject
+                && $object->getFlexDirectory() === $this
+                && $object->getStorageKey() !== ''
+                && isset($object->getMetaData()['storage_key'])
+                && (new \ReflectionMethod($object, 'save'))->getDeclaringClass()->getName() === FlexObject::class
+            ) {
+                $batch[$object->getStorageKey()] = $object;
+            } else {
+                $single[] = $object;
+            }
+        }
+
+        $deferred = $this->indexReloadDeferred;
+        $this->deferIndexReload(true);
+        try {
+            FlexObject::saveStoredObjects($this, array_values($batch));
+            foreach ($single as $object) {
+                $object->save();
+            }
+        } finally {
+            if (!$deferred) {
+                $this->deferIndexReload(false);
+            }
         }
     }
 

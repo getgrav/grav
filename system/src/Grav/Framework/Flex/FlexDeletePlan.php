@@ -209,8 +209,9 @@ final class FlexDeletePlan
     }
 
     /**
-     * Apply the writes the delete needs: save the nullified objects, then delete the cascaded ones, deepest first.
-     * The object itself is not deleted here; its own `delete()` does that afterwards.
+     * Apply the writes the delete needs: save the nullified objects (one write per directory, with
+     * {@see FlexDirectory::saveObjects()}), then delete the cascaded ones, deepest first. The object itself is not
+     * deleted here; its own `delete()` does that afterwards.
      *
      * When a step fails, nothing else is written and a RuntimeException names the steps done and the one that
      * failed; the object itself stays, and deleting it again finishes the job.
@@ -254,15 +255,16 @@ final class FlexDeletePlan
             // All objects the plan writes, one batch per directory, before anything is written.
             $objects = $this->loadObjects();
 
+            // The nullified objects of each directory are saved together, with one storage write per directory.
+            $changed = [];
             foreach ($this->nullifies as $id => $entry) {
-                $step = "update {$id}";
                 $directory = $directories[$entry['type']] ?? null;
                 $object = $objects[$id] ?? null;
                 if (null === $directory || null === $object) {
                     continue;
                 }
 
-                $changed = false;
+                $touched = false;
                 foreach ($entry['changes'] as $name => $removed) {
                     $relation = $directory->getRelation($name);
                     if (null === $relation) {
@@ -282,11 +284,16 @@ final class FlexDeletePlan
                     } else {
                         $object->unsetNestedProperty($relation->field);
                     }
-                    $changed = true;
+                    $touched = true;
                 }
-                if ($changed) {
-                    $object->save();
+                if ($touched) {
+                    $changed[$entry['type']][$id] = $object;
                 }
+            }
+            foreach ($changed as $type => $list) {
+                $names = array_keys($list);
+                $step = 'update ' . implode(', ', array_slice($names, 0, 10)) . (count($names) > 10 ? sprintf(' and %d more', count($names) - 10) : '');
+                $directories[$type]->saveObjects($list);
                 $done[] = $step;
             }
 

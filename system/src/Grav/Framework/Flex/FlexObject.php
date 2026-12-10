@@ -791,28 +791,7 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
 
         $result = $storage->replaceRows([$storageKey => $row]);
 
-        if (method_exists($this, 'clearMediaCache')) {
-            $this->clearMediaCache();
-        }
-
-        $value = reset($result);
-        $meta = $value['__META'] ?? null;
-        if ($meta) {
-            /** @phpstan-var class-string $indexClass */
-            $indexClass = $this->getFlexDirectory()->getIndexClass();
-            $indexClass::updateObjectMeta($meta, $value, $storage);
-            $this->_meta = $meta;
-        }
-
-        if ($value) {
-            $storageKey = $meta['storage_key'] ?? (string)key($result);
-            if ($storageKey !== '') {
-                $this->setStorageKey($storageKey);
-            }
-
-            $newKey = $meta['key'] ?? ($this->hasKey() ? $this->getKey() : null);
-            $this->setKey($newKey ?? $storageKey);
-        }
+        $this->storageWritten($result);
 
         // FIXME: For some reason locator caching isn't cleared for the file, investigate!
         $locator = Grav::instance()['locator'];
@@ -838,6 +817,94 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
         $this->triggerEvent('onAfterSave');
 
         return $this;
+    }
+
+    /**
+     * Save stored objects of one directory with a single storage write, as {@see save()} saves one: each object's
+     * `onBeforeSave` and `onAfterSave` fire, and its metadata, key and media are brought up to date. The index is
+     * reloaded once (or marked for reload while the directory defers it).
+     *
+     * @param FlexDirectory $directory
+     * @param FlexObject[] $objects Objects of the directory that are already stored (their metadata has a storage
+     *                              key) and that {@see save()} saves: no class with its own save().
+     * @return void
+     * @internal Use {@see FlexDirectory::saveObjects()}.
+     */
+    public static function saveStoredObjects(FlexDirectory $directory, array $objects): void
+    {
+        if (!$objects) {
+            return;
+        }
+
+        $rows = [];
+        foreach ($objects as $object) {
+            $object->triggerEvent('onBeforeSave');
+            $rows[$object->getStorageKey()] = $object->prepareStorage();
+        }
+
+        $result = $directory->getStorage()->replaceRows($rows);
+
+        foreach ($objects as $object) {
+            $storageKey = $object->getStorageKey();
+            $object->storageWritten(array_key_exists($storageKey, $result) ? [$storageKey => $result[$storageKey]] : []);
+        }
+
+        Grav::instance()['locator']->clearCache();
+
+        foreach ($objects as $object) {
+            if (method_exists($object, 'saveUpdatedMedia')) {
+                $object->saveUpdatedMedia();
+            }
+        }
+
+        try {
+            $directory->reloadIndex();
+            foreach ($objects as $object) {
+                if (method_exists($object, 'clearMediaCache')) {
+                    $object->clearMediaCache();
+                }
+            }
+        } catch (Exception $e) {
+            /** @var Debugger $debugger */
+            $debugger = Grav::instance()['debugger'];
+            $debugger->addException($e);
+        }
+
+        foreach ($objects as $object) {
+            $object->triggerEvent('onAfterSave');
+        }
+    }
+
+    /**
+     * Take what the storage answered for this object's row: its metadata, storage key and key.
+     *
+     * @param array $result `[storage key => row]` as the storage returned it.
+     * @return void
+     */
+    private function storageWritten(array $result): void
+    {
+        if (method_exists($this, 'clearMediaCache')) {
+            $this->clearMediaCache();
+        }
+
+        $value = reset($result);
+        $meta = $value['__META'] ?? null;
+        if ($meta) {
+            /** @phpstan-var class-string $indexClass */
+            $indexClass = $this->getFlexDirectory()->getIndexClass();
+            $indexClass::updateObjectMeta($meta, $value, $this->getFlexDirectory()->getStorage());
+            $this->_meta = $meta;
+        }
+
+        if ($value) {
+            $storageKey = $meta['storage_key'] ?? (string)key($result);
+            if ($storageKey !== '') {
+                $this->setStorageKey($storageKey);
+            }
+
+            $newKey = $meta['key'] ?? ($this->hasKey() ? $this->getKey() : null);
+            $this->setKey($newKey ?? $storageKey);
+        }
     }
 
     /**
