@@ -9,6 +9,7 @@
 
 namespace Grav\Common\Twig\Sandbox;
 
+use Grav\Common\Grav;
 use Grav\Common\Page\Interfaces\PageInterface;
 use Grav\Common\Twig\Node\PageWriteCaptureNode;
 use Grav\Common\Twig\Node\PageWriteCheckNode;
@@ -85,6 +86,15 @@ final class PageWriteGuard extends AbstractExtension implements NodeVisitorInter
         'ordering', 'published', 'route', 'slug', 'visible',
     ];
 
+    /**
+     * Page members that answer with what a page says rather than where it is:
+     * its body, its header and the fields read from them. Content reads them
+     * on the pages being rendered and on pages anyone may open, never on a
+     * page that is unpublished or has access rules (see mayRead()). Lowercase,
+     * as Twig resolves method names; `header` and `taxonomy` are properties too.
+     */
+    public const PRIVATE_MEMBERS = ['content', 'header', 'metadata', 'summary', 'taxonomy', 'value'];
+
     /** @var list<PageInterface> */
     private static array $rendering = [];
 
@@ -106,6 +116,37 @@ final class PageWriteGuard extends AbstractExtension implements NodeVisitorInter
         } finally {
             array_pop(self::$rendering);
         }
+    }
+
+    /**
+     * Whether content may read what $page says (PRIVATE_MEMBERS): it is one of
+     * the pages being rendered, or a published page with no access rules, so
+     * one anyone could open at its own URL.
+     *
+     * The answer never depends on who is viewing. Rendered content is cached
+     * once for every visitor, so a page restricted to some of them is refused
+     * to all of them. Access rules are read the way the Login plugin reads
+     * them: the page's own `access`, and its parents' when
+     * `plugins.login.parent_acl` is on.
+     */
+    public static function mayRead(PageInterface $page): bool
+    {
+        if (\in_array($page, self::$rendering, true)) {
+            return true;
+        }
+        if (!$page->published()) {
+            return false;
+        }
+
+        $parents = (bool) Grav::instance()['config']->get('plugins.login.parent_acl', false);
+        for ($current = $page; $current instanceof PageInterface; $current = $parents ? $current->parent() : null) {
+            $header = $current->header();
+            if (!empty($header->access)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
