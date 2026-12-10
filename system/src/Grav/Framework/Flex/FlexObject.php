@@ -784,6 +784,9 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
             if ($newKey !== '' && $storage->hasKey($newKey)) {
                 throw new RuntimeException('Cannot create new object (Already exists)');
             }
+            // Tells a storage that can create atomically (a database) to insert rather than overwrite, so a create
+            // that races another one with the same key fails instead of replacing it. File storages ignore it.
+            $row['__META']['create'] = true;
         }
 
         $result = $storage->replaceRows([$storageKey => $row]);
