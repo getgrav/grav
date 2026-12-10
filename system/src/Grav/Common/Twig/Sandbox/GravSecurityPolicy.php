@@ -9,6 +9,7 @@
 
 namespace Grav\Common\Twig\Sandbox;
 
+use Grav\Common\Page\Interfaces\PageInterface;
 use Twig\Sandbox\SecurityNotAllowedFilterError;
 use Twig\Sandbox\SecurityNotAllowedFunctionError;
 use Twig\Sandbox\SecurityNotAllowedMethodError;
@@ -153,6 +154,14 @@ final class GravSecurityPolicy implements SecurityPolicyInterface
             }
         }
 
+        if ($obj instanceof PageInterface && in_array($method, PageWriteGuard::PRIVATE_MEMBERS, true) && !PageWriteGuard::mayRead($obj)) {
+            throw new SecurityNotAllowedMethodError(
+                sprintf('Calling "%s" method on a page that is unpublished or has access rules is not allowed.', $method),
+                $obj::class,
+                $method
+            );
+        }
+
         foreach ($this->allowedMethods as $class => $methods) {
             if ($obj instanceof $class && (in_array('*', $methods, true) || in_array($method, $methods, true))) {
                 return;
@@ -210,6 +219,14 @@ final class GravSecurityPolicy implements SecurityPolicyInterface
                     $property
                 );
             }
+        }
+
+        if ($obj instanceof PageInterface && in_array(strtolower((string) $property), PageWriteGuard::PRIVATE_MEMBERS, true) && !PageWriteGuard::mayRead($obj)) {
+            throw new SecurityNotAllowedPropertyError(
+                sprintf('Calling "%s" property on a page that is unpublished or has access rules is not allowed.', $property),
+                $obj::class,
+                (string) $property
+            );
         }
 
         foreach ($this->allowedProperties as $class => $properties) {

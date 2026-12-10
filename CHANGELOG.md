@@ -19,6 +19,7 @@
     * Old `admin.flex-object.*` grants and explicit `flex.<type>` denies work the same for every kind of account
     * The default list columns and search fields of a short-form blueprint leave out password, 2FA and `security@` fields
     * GPM checks the installed version of a theme another package depends on, instead of installing it again, and leaves a symlinked theme alone
+    * Twig in page content reads the body and header of the pages it renders and of pages anyone can open, but no longer of an unpublished page or one with access rules reached through `page.find()`, collections, `theme_var()` or `header_var()`. Thanks [@RahilSahu](https://github.com/RahilSahu)
     * The XSS check no longer reads a longer URL scheme that ends in a protocol name as that protocol, so `user-data://` stream paths in settings no longer fail validation as `data:` URIs
 
 # v2.2.42
