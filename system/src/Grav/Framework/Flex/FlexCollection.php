@@ -21,6 +21,7 @@ use Grav\Framework\Cache\CacheInterface;
 use Grav\Framework\ContentBlock\HtmlBlock;
 use Grav\Framework\Flex\Interfaces\FlexIndexInterface;
 use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
+use Grav\Framework\Object\Collection\ObjectExpressionVisitor;
 use Grav\Framework\Object\ObjectCollection;
 use Grav\Framework\Flex\Interfaces\FlexCollectionInterface;
 use Psr\SimpleCache\InvalidArgumentException;
@@ -185,15 +186,48 @@ class FlexCollection extends ObjectCollection implements FlexCollectionInterface
      */
     public function filterBy(array $filters)
     {
-        $expr = Criteria::expr();
-        $criteria = Criteria::create();
+        $relations = $this->getFlexDirectory()->getRelationFields();
+        $filtered = array_filter($this->getElements(), static function ($object) use ($filters, $relations): bool {
+            foreach ($filters as $field => $value) {
+                $stored = ObjectExpressionVisitor::getObjectFieldValue($object, (string)$field);
+                if (!static::matchesFilterValue($stored, $value, isset($relations[$field]))) {
+                    return false;
+                }
+            }
 
-        foreach ($filters as $key => $value) {
-            $criteria->andWhere($expr->eq($key, $value));
-        }
+            return true;
+        });
 
         /** @phpstan-var static<T> */
-        return $this->matching($criteria);
+        return $this->createFrom($filtered);
+    }
+
+    /**
+     * The match rule of filterBy(), shared by the collection and the index: a stored list matches when it contains
+     * the value, anything else has to be identical (`===`). Relation fields compare their keys as strings.
+     *
+     * @param mixed $stored
+     * @param mixed $value
+     * @param bool $asString
+     * @return bool
+     */
+    public static function matchesFilterValue(mixed $stored, mixed $value, bool $asString = false): bool
+    {
+        if (is_array($stored) && !is_array($value) && array_is_list($stored)) {
+            foreach ($stored as $item) {
+                if (static::matchesFilterValue($item, $value, $asString)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if ($asString && is_scalar($stored) && is_scalar($value) && !is_bool($stored) && !is_bool($value)) {
+            return (string)$stored === (string)$value;
+        }
+
+        return $stored === $value;
     }
 
     /**

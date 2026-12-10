@@ -94,6 +94,8 @@ class FlexDirectory implements FlexDirectoryInterface
 
     /** @var bool True when the permission group was generated because the blueprint has no `config.admin`. */
     private $derivedPermissions = false;
+    /** @var array<string,bool>|null */
+    private $relationFields;
 
     /**
      * FlexDirectory constructor.
@@ -200,6 +202,42 @@ class FlexDirectory implements FlexDirectoryInterface
         }
 
         return null === $name ? $this->config : $this->config->get($name, $default);
+    }
+
+    /**
+     * Fields whose values every index entry carries: the relation fields and the fields with `index: true`, as dotted
+     * names. Filters, sorting, backlinks and delete checks on them read the index instead of the objects. Empty for
+     * storages that can't keep them (other than the file, folder and simple storages).
+     *
+     * @return string[]
+     */
+    public function getIndexFields(): array
+    {
+        $storage = $this->getStorage();
+
+        return method_exists($storage, 'getIndexFields') ? $storage->getIndexFields() : [];
+    }
+
+    /**
+     * Relation fields of the directory: `[dotted field name => multiple]`, from the `config.relationships` entries
+     * that have a `field`.
+     *
+     * @return array<string,bool>
+     */
+    public function getRelationFields(): array
+    {
+        if (null === $this->relationFields) {
+            $list = [];
+            foreach ((array)$this->getConfig('relationships', []) as $relationship) {
+                $field = is_array($relationship) ? ($relationship['field'] ?? null) : null;
+                if (is_string($field) && $field !== '' && !empty($relationship['type'])) {
+                    $list[$field] = ($relationship['cardinality'] ?? 'to-one') === 'to-many';
+                }
+            }
+            $this->relationFields = $list;
+        }
+
+        return $this->relationFields;
     }
 
     /**

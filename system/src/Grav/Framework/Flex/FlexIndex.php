@@ -17,12 +17,14 @@ use Grav\Common\File\CompiledYamlFile;
 use Grav\Common\Grav;
 use Grav\Common\Inflector;
 use Grav\Common\Session;
+use Grav\Common\Utils;
 use Grav\Framework\Cache\CacheInterface;
 use Grav\Framework\Collection\CollectionInterface;
 use Grav\Framework\Flex\Interfaces\FlexCollectionInterface;
 use Grav\Framework\Flex\Interfaces\FlexIndexInterface;
 use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
 use Grav\Framework\Flex\Interfaces\FlexStorageInterface;
+use Grav\Framework\Flex\Storage\SimpleStorage;
 use Grav\Framework\Object\Interfaces\ObjectInterface;
 use Grav\Framework\Object\ObjectIndex;
 use Monolog\Logger;
@@ -31,6 +33,8 @@ use RuntimeException;
 use function count;
 use function get_class;
 use function in_array;
+use function is_array;
+use function is_scalar;
 
 /**
  * Class FlexIndex
@@ -71,13 +75,107 @@ class FlexIndex extends ObjectIndex implements FlexIndexInterface
         return $instance;
     }
 
+    /** @var array<class-string,bool> */
+    private static $ownEntryLoaders = [];
+
     /**
+     * Index entries of every stored object.
+     *
+     * A directory with index fields (relation fields, fields with `index: true`) gets their values in every entry:
+     * from its index file on file and folder storage, which re-reads only the objects that changed, or from the rows
+     * already in memory on `SimpleStorage`. Without index fields this is the list of existing keys, as it always was.
+     *
+     * An index class that overrides this method (accounts, pages) keeps its own index file: calling the parent
+     * returns the existing keys, and its own `updateIndexFile()` call adds the index fields.
+     *
      * @param FlexStorageInterface $storage
      * @return array
      */
     public static function loadEntriesFromStorage(FlexStorageInterface $storage): array
     {
+        $fields = static::getStorageIndexFields($storage);
+        if (!$fields || static::loadsOwnEntries()) {
+            return $storage->getExistingKeys();
+        }
+
+        if (static::getIndexFile($storage)) {
+            $index = static::loadIndex($storage);
+            $force = static::VERSION !== ($index['version'] ?? null);
+
+            return static::updateIndexFile($storage, $index['index'] ?? [], $storage->getExistingKeys(), ['force_update' => $force]);
+        }
+
+        if ($storage instanceof SimpleStorage) {
+            // Every row is in memory already: copy the values from there.
+            $entries = $storage->getExistingKeys();
+            $rows = $entries ? $storage->readRows(array_fill_keys(array_keys($entries), null)) : [];
+            foreach ($entries as $key => &$entry) {
+                static::addIndexFields($entry, $rows[$key] ?? [], $fields);
+            }
+            unset($entry);
+
+            return $entries;
+        }
+
+        // Folder storage with `indexed: false`: no index file to keep the values in.
         return $storage->getExistingKeys();
+    }
+
+    /**
+     * Index fields of a storage, see {@see \Grav\Framework\Flex\Storage\AbstractFilesystemStorage::getIndexFields()}.
+     *
+     * @param FlexStorageInterface $storage
+     * @return string[]
+     */
+    public static function getStorageIndexFields(FlexStorageInterface $storage): array
+    {
+        return method_exists($storage, 'getIndexFields') ? $storage->getIndexFields() : [];
+    }
+
+    /**
+     * Whether the index class loads its own entries (overrides {@see loadEntriesFromStorage()}).
+     *
+     * @return bool
+     */
+    protected static function loadsOwnEntries(): bool
+    {
+        return self::$ownEntryLoaders[static::class] ??= (new \ReflectionMethod(static::class, 'loadEntriesFromStorage'))->getDeclaringClass()->getName() !== self::class;
+    }
+
+    /**
+     * Copy the index field values of a row into its index entry. A key the index class sets itself (`key`,
+     * `storage_key`, `storage_timestamp`, `flex_key`, the accounts `email`...) is never overwritten.
+     *
+     * Values: scalars as stored, a list of scalars as a list; anything else (maps, nested lists) is stored as null.
+     * Every entry carries every field, null when the object has no value.
+     *
+     * @param array $entry
+     * @param array $row
+     * @param string[] $fields
+     * @return void
+     */
+    protected static function addIndexFields(array &$entry, array $row, array $fields): void
+    {
+        foreach ($fields as $field) {
+            if (in_array($field, ['key', 'storage_key', 'storage_timestamp', 'flex_key'], true) || array_key_exists($field, $entry)) {
+                continue;
+            }
+
+            $value = Utils::getDotNotation($row, $field);
+            if (is_array($value)) {
+                $isList = array_is_list($value);
+                foreach ($value as $item) {
+                    if (!$isList || !is_scalar($item)) {
+                        $value = null;
+                        break;
+                    }
+                }
+            } elseif (null !== $value && !is_scalar($value)) {
+                $value = null;
+            }
+
+            $entry[$field] = $value;
+        }
     }
 
     /**
@@ -179,7 +277,51 @@ class FlexIndex extends ObjectIndex implements FlexIndexInterface
      */
     public function filterBy(array $filters)
     {
+        // Filters on index fields only: match the index entries, no objects are loaded.
+        if ($filters && $this->isIndexOnly(array_keys($filters))) {
+            $relations = $this->getFlexDirectory()->getRelationFields();
+            $list = [];
+            foreach ($this->getEntries() as $key => $entry) {
+                foreach ($filters as $field => $value) {
+                    if (!FlexCollection::matchesFilterValue($entry[$field] ?? null, $value, isset($relations[$field]))) {
+                        continue 2;
+                    }
+                }
+                $list[$key] = $entry;
+            }
+
+            return $this->createFrom($list);
+        }
+
         return $this->__call('filterBy', [$filters]);
+    }
+
+    /**
+     * Whether every field is an index field of the directory that the entries carry.
+     *
+     * @param array $fields
+     * @return bool
+     */
+    protected function isIndexOnly(array $fields): bool
+    {
+        $indexFields = $this->getFlexDirectory()->getIndexFields();
+        if (!$indexFields || array_diff(array_map('strval', $fields), $indexFields)) {
+            return false;
+        }
+
+        $entries = $this->getEntries();
+        $first = reset($entries);
+        if (!$first) {
+            return true;
+        }
+
+        foreach ($fields as $field) {
+            if (!array_key_exists((string)$field, $first)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -394,6 +536,18 @@ class FlexIndex extends ObjectIndex implements FlexIndexInterface
         // Check if ordering needs to load the objects.
         if (array_diff_key($orderings, $this->getIndexKeys())) {
             return $this->__call('orderBy', [$orderings]);
+        }
+
+        // An index field holding a list (multiple relation) is sorted by the objects, as before it was indexed.
+        $indexFields = $this->getFlexDirectory()->getIndexFields();
+        foreach (array_keys($orderings) as $field) {
+            if (in_array((string)$field, $indexFields, true)) {
+                foreach ($this->getEntries() as $entry) {
+                    if (is_array($entry[$field] ?? null)) {
+                        return $this->__call('orderBy', [$orderings]);
+                    }
+                }
+            }
         }
 
         // Ordering can be done by using index only.
@@ -735,6 +889,8 @@ class FlexIndex extends ObjectIndex implements FlexIndexInterface
             return [];
         }
 
+        $fields = static::getStorageIndexFields($storage);
+
         // Index should be updated, lock the index file for saving.
         $indexFile->lock();
 
@@ -755,6 +911,9 @@ class FlexIndex extends ObjectIndex implements FlexIndexInterface
                         $entry['key'] = $row[$keyField];
                     }
                     static::updateObjectMeta($entry, $row ?? [], $storage);
+                    if ($fields) {
+                        static::addIndexFields($entry, $row ?? [], $fields);
+                    }
                     if (isset($row['__ERROR'])) {
                         $entry['__ERROR'] = true;
                         static::onException(new RuntimeException(sprintf('Object failed to load: %s (%s)', $key,
@@ -785,7 +944,12 @@ class FlexIndex extends ObjectIndex implements FlexIndexInterface
         static::onChanges($index, $added, $updated, $removed);
 
         try {
-            $indexFile->save(['version' => static::VERSION, 'timestamp' => time(), 'count' => count($index), 'index' => $index]);
+            $header = ['version' => static::VERSION, 'timestamp' => time(), 'count' => count($index)];
+            if ($fields) {
+                // The field list: when the blueprint declares other fields, the stored index is rebuilt once.
+                $header['fields'] = $fields;
+            }
+            $indexFile->save($header + ['index' => $index]);
         } catch (RuntimeException $e) {
             // The index file is only a cache of the storage: if it cannot be saved (for example a JSON index
             // with a key which is not UTF-8), report it and keep using the index which was just built.
@@ -824,6 +988,9 @@ class FlexIndex extends ObjectIndex implements FlexIndexInterface
                 $version = $data['version'] ?? null;
                 if ($version !== static::VERSION) {
                     $data = [];
+                } elseif (($data['fields'] ?? []) !== static::getStorageIndexFields($storage)) {
+                    // Index fields were added or removed: every entry has to be read again.
+                    $data = [];
                 }
             } catch (Exception $e) {
                 $e = new RuntimeException(sprintf('Index failed to load: %s', $e->getMessage()), $e->getCode(), $e);
@@ -860,14 +1027,23 @@ class FlexIndex extends ObjectIndex implements FlexIndexInterface
             return null;
         }
 
+        $grav = Grav::instance();
+        $locator = $grav['locator'];
+
+        // A directory with index fields has its own index file (`user-data://flex/indexes/{type}.json`).
+        $indexPath = method_exists($storage, 'getIndexFilePath') ? $storage->getIndexFilePath() : null;
+        if ($indexPath) {
+            $filename = $locator->isStream($indexPath) ? $locator->findResource($indexPath, true, true) : GRAV_ROOT . '/' . ltrim($indexPath, '/');
+
+            return str_ends_with(strtolower($indexPath), '.json') ? CompiledJsonFile::instance($filename) : CompiledYamlFile::instance($filename);
+        }
+
         $path = $storage->getStoragePath();
         if (!$path) {
             return null;
         }
 
         // Load saved index file.
-        $grav = Grav::instance();
-        $locator = $grav['locator'];
         $filename = $locator->findResource("{$path}/index.yaml", true, true);
 
         return CompiledYamlFile::instance($filename);

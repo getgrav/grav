@@ -38,6 +38,10 @@ abstract class AbstractFilesystemStorage implements FlexStorageInterface
     protected $keyLen = 32;
     /** @var bool */
     protected $caseSensitive = true;
+    /** @var string[] Fields copied into every index entry (option `index_fields`). */
+    protected $indexFields = [];
+    /** @var string|null Index file of a directory with index fields (option `index_file`). */
+    protected $indexFile;
 
     /**
      * @return bool
@@ -45,6 +49,40 @@ abstract class AbstractFilesystemStorage implements FlexStorageInterface
     public function isIndexed(): bool
     {
         return false;
+    }
+
+    /**
+     * Fields whose values are copied into every index entry: the directory's relation fields and fields with
+     * `index: true`, as dotted names.
+     *
+     * @return string[]
+     */
+    public function getIndexFields(): array
+    {
+        return $this->indexFields;
+    }
+
+    /**
+     * Index file for a directory with index fields (a stream path such as `user-data://flex/indexes/books.json`),
+     * or null to use the default.
+     *
+     * @return string|null
+     */
+    public function getIndexFilePath(): ?string
+    {
+        return $this->indexFile;
+    }
+
+    /**
+     * @param array $options
+     * @return void
+     */
+    protected function initIndexOptions(array $options): void
+    {
+        $fields = $options['index_fields'] ?? [];
+        $this->indexFields = is_array($fields) ? array_values(array_unique(array_filter(array_map('strval', array_filter($fields, 'is_scalar')), static fn(string $name): bool => $name !== ''))) : [];
+        $file = $options['index_file'] ?? null;
+        $this->indexFile = is_string($file) && $file !== '' ? $file : null;
     }
 
     /**
