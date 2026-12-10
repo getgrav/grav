@@ -192,8 +192,7 @@ class Plugin implements EventSubscriberInterface, ArrayAccess
      */
     private function getPriority($params, $eventName)
     {
-        $config = $this->config ?? $this->grav['config'];
-        $priorities = $config->get('priorities');
+        $priorities = $this->grav['config']->get('priorities');
         if (is_array($priorities) && isset($priorities[$this->name][$eventName][$params[0]])) {
             return $priorities[$this->name][$eventName][$params[0]];
         }

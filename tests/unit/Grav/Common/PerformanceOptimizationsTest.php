@@ -533,4 +533,26 @@ class PerformanceOptimizationsTest extends \PHPUnit\Framework\TestCase
         $policy->checkSecurity(['if'], ['escape'], []);
         self::assertSame(2, $attempts);
     }
+
+    public function testPluginGetPriorityWorksWhenSubclassOverwritesConfigWithArray(): void
+    {
+        $grav = \Grav\Common\Grav::instance();
+        $plugin = new class('test-array-config', $grav) extends \Grav\Common\Plugin {
+            public function enableWithArrayConfig(): void
+            {
+                // Some plugins (e.g. relatedpages) overwrite $this->config with a plain array.
+                $this->config = ['enabled' => true];
+                $this->enable(['onTestArrayConfigPriority' => ['onTestHandler', 10]]);
+            }
+
+            public function onTestHandler(): void
+            {
+            }
+        };
+
+        $plugin->enableWithArrayConfig();
+        $listeners = $grav['events']->getListeners('onTestArrayConfigPriority');
+        self::assertNotEmpty($listeners);
+        $grav['events']->removeListener('onTestArrayConfigPriority', [$plugin, 'onTestHandler']);
+    }
 }
