@@ -330,9 +330,9 @@ YAML;
 
         self::assertSame("state: enabled\nemail: Alice@Example.com\nfullname: Alice\ngroups:\n  - writers\n", file_get_contents($this->root . '/accounts/alice.yaml'));
         self::assertStringNotContainsString('groups', (string)file_get_contents($this->root . '/accounts/frank.yaml'));
-        // The comma-separated string holds the group as related('groups') reads it: the rest is saved as a list,
-        // as saving the account through a form does.
-        self::assertSame("state: enabled\nemail: erin@example.com\ngroups:\n  - writers\n", file_get_contents($this->root . '/accounts/erin.yaml'));
+        // The comma-separated string holds the group as related('groups') reads it, and the rest stays a string:
+        // group checks only read lists, so the delete must not turn a value they ignore into one they grant.
+        self::assertSame("state: enabled\nemail: erin@example.com\ngroups: writers\n", file_get_contents($this->root . '/accounts/erin.yaml'));
         self::assertStringNotContainsString('editors:', (string)file_get_contents($this->root . '/data/groups.yaml'));
     }
 

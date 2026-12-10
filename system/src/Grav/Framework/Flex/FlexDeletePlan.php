@@ -233,14 +233,17 @@ final class FlexDeletePlan
                     if (null === $relation) {
                         continue;
                     }
-                    $current = FlexRelation::keysFromValue($object->getNestedProperty($relation->field), $relation->multiple);
+                    $stored = $object->getNestedProperty($relation->field);
+                    $current = FlexRelation::keysFromValue($stored, $relation->multiple);
                     // Only keys the delete removes are cleared: a value changed since the plan was made stays.
                     if (!array_intersect($current, $removed)) {
                         continue;
                     }
                     $keys = $relation->multiple ? array_values(array_diff($current, $removed)) : [];
                     if ($keys) {
-                        $object->setNestedProperty($relation->field, $keys);
+                        // A value stored as a comma string stays a string, so code that reads only lists (such as
+                        // account group checks) sees the same kind of value as before the delete.
+                        $object->setNestedProperty($relation->field, is_string($stored) ? implode(', ', $keys) : $keys);
                     } else {
                         $object->unsetNestedProperty($relation->field);
                     }
