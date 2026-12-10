@@ -3445,7 +3445,16 @@ class Pages
         /** @var UniformResourceLocator $locator */
         $locator = $this->grav['locator'];
         $dir = $locator->findResource('cache://compiled/pages', true, true);
-        $stamp = is_string($dir) ? @file_get_contents($dir . '/' . static::CHANGE_STAMP_FILE) : false;
+        if (!is_string($dir)) {
+            return '';
+        }
+
+        $file = $dir . '/' . static::CHANGE_STAMP_FILE;
+        if (!is_file($file)) {
+            return '';
+        }
+
+        $stamp = @file_get_contents($file);
 
         return is_string($stamp) ? trim($stamp) : '';
     }
@@ -3492,6 +3501,10 @@ class Pages
      */
     protected function readScanFile(string $file): ?array
     {
+        if (!is_file($file)) {
+            return null;
+        }
+
         $raw = @file_get_contents($file);
         $data = $raw ? @unserialize($raw, ['allowed_classes' => false]) : null;
 
