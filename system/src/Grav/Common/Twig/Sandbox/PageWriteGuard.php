@@ -11,6 +11,8 @@ namespace Grav\Common\Twig\Sandbox;
 
 use Grav\Common\Grav;
 use Grav\Common\Page\Interfaces\PageInterface;
+use Grav\Common\Twig\Node\LocalVariableNode;
+use Grav\Common\Twig\Node\PageReadNode;
 use Grav\Common\Twig\Node\PageWriteCaptureNode;
 use Grav\Common\Twig\Node\PageWriteCheckNode;
 use Twig\Environment;
@@ -90,8 +92,11 @@ final class PageWriteGuard extends AbstractExtension implements NodeVisitorInter
      * Page members that answer with what a page says rather than where it is:
      * its body, its header and the fields read from them. Content reads them
      * on the pages being rendered and on pages anyone may open, never on a
-     * page that is unpublished or has access rules (see mayRead()). Lowercase,
-     * as Twig resolves method names; `header` and `taxonomy` are properties too.
+     * page that is unpublished or has access rules (see mayRead()). A read by a
+     * name known when the content compiles gives an empty value on such a page
+     * (PageReadNode), so a listing skips it; a name only known at runtime
+     * (`attribute(p, name)`) is refused by GravSecurityPolicy. Lowercase, as
+     * Twig resolves method names; `header` and `taxonomy` are properties too.
      */
     public const PRIVATE_MEMBERS = ['content', 'header', 'metadata', 'summary', 'taxonomy', 'value'];
 
@@ -147,6 +152,41 @@ final class PageWriteGuard extends AbstractExtension implements NodeVisitorInter
         }
 
         return true;
+    }
+
+    /**
+     * Compiled in front of a read of a PRIVATE_MEMBERS name in Twig that may
+     * be sandboxed (see PageReadNode): false for a page sandboxed content may
+     * not read, true for anything else and in a trusted template.
+     *
+     * @internal
+     */
+    public static function mayReadMember(Environment $env, Source $source, mixed $object): bool
+    {
+        if (!$object instanceof PageInterface
+            || !$env->hasExtension(SandboxExtension::class)
+            || !$env->getExtension(SandboxExtension::class)->isSandboxed($source)
+        ) {
+            return true;
+        }
+
+        return self::mayRead($object);
+    }
+
+    /**
+     * What a read of $member gives on a page content may not read: empty, of
+     * the member's kind, so a listing that prints it skips that page.
+     *
+     * @internal
+     */
+    public static function emptyMember(string $member): mixed
+    {
+        return match ($member) {
+            'header' => new \stdClass(),
+            'content', 'summary' => '',
+            'metadata', 'taxonomy' => [],
+            default => null,
+        };
     }
 
     /**
@@ -231,9 +271,32 @@ final class PageWriteGuard extends AbstractExtension implements NodeVisitorInter
         if (!$node instanceof GetAttrExpression
             || $node->hasAttribute('sandbox_trusted')
             || Template::ARRAY_CALL === $node->getAttribute('type')
-            || !$node->hasNode('arguments')
-            || 0 === \count($arguments = $node->getNode('arguments'))
         ) {
+            return $node;
+        }
+
+        // A read of what a page says, by a name known here: the page is checked
+        // first and the read skipped, empty, when content may not read it. A
+        // name only known at runtime is left to GravSecurityPolicy, which
+        // refuses it instead.
+        $read = null;
+        $attribute = $node->getNode('attribute');
+        if ($attribute instanceof ConstantExpression && \is_string($member = $attribute->getAttribute('value'))
+            && \in_array($member = strtolower($member), self::PRIVATE_MEMBERS, true)
+        ) {
+            $read = '__grav_page_read_' . ++$this->count;
+            $object = $node->getNode('node');
+            $node->setNode('node', new LocalVariableNode($read, $node->getTemplateLine()));
+        }
+
+        $node = $this->checkWrites($node);
+
+        return null === $read ? $node : new PageReadNode($node, $object, $read, $member, $node->getTemplateLine());
+    }
+
+    private function checkWrites(GetAttrExpression $node): GetAttrExpression
+    {
+        if (!$node->hasNode('arguments') || 0 === \count($arguments = $node->getNode('arguments'))) {
             return $node;
         }
 

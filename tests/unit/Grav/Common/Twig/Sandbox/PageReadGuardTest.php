@@ -108,6 +108,35 @@ class PageReadGuardTest extends TestCase
         $this->assertNotRead($this->process($this->page('/about'), $content));
     }
 
+    public function testListingSkipsOnlyTheRestrictedPage(): void
+    {
+        $blog = $this->blog();
+        $blog->header()->access = ['site.login' => true];
+        $blog->header()->note = 'Hidden';
+        $this->page('/about')->header()->note = 'Shown';
+
+        $output = $this->process(
+            $this->page('/about'),
+            "{% for p in page.parent.children %}[{{ p.title }}:{{ p.header.note }}]{% endfor %}"
+        );
+
+        self::assertStringContainsString('[Blog:]', $output);
+        self::assertStringContainsString(':Shown]', $output);
+        self::assertStringNotContainsString('Hidden', $output);
+    }
+
+    public function testDefinedAndDefaultTestsStillCompile(): void
+    {
+        $blog = $this->blog();
+        $blog->header()->note = 'Marker';
+        $content = "{{ page.find('/blog').header.note ?? 'none' }}|{{ page.find('/blog').header.note is defined ? 'yes' : 'no' }}|{{ page.find('/blog').header.note|default('none') }}";
+
+        self::assertSame('Marker|yes|Marker', $this->process($this->page('/about'), $content));
+
+        $blog->published(false);
+        self::assertSame('none|no|none', $this->process($this->page('/about'), $content));
+    }
+
     public function testWhereAPageIsStaysReadable(): void
     {
         $blog = $this->blog();
@@ -151,6 +180,9 @@ class PageReadGuardTest extends TestCase
     {
         self::assertStringNotContainsString('Marker', $output);
         self::assertStringNotContainsString('Lorem ipsum', $output);
+        // The read is skipped, not refused: the content still renders.
+        self::assertStringNotContainsString('{{', $output);
+        self::assertStringNotContainsString('{%', $output);
     }
 
     private function blog(): PageInterface
