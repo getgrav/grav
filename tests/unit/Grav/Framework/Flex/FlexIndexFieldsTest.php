@@ -87,6 +87,8 @@ class FlexIndexFieldsTest extends \PHPUnit\Framework\TestCase
             foreach (self::BOOKS as $key => $row) {
                 mkdir($this->root . "/data/books/{$key}", 0775, true);
                 file_put_contents($this->root . "/data/books/{$key}/item.json", json_encode($row));
+                // Older than the index: an object saved in the second the index was written is read again.
+                touch($this->root . "/data/books/{$key}/item.json", time() - 10);
             }
         }
 

@@ -847,6 +847,12 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
             return $this;
         }
 
+        // Relations first: throws before anything is written when a `restrict` relation blocks the delete, clears
+        // `nullify` references and deletes `cascade` children. A cascade of a running plan was planned already.
+        if (!FlexDeletePlan::isRunning($this)) {
+            FlexDeletePlan::create($this)->execute();
+        }
+
         $this->triggerEvent('onBeforeDelete');
 
         $this->getFlexDirectory()->getStorage()->deleteRows([$this->getStorageKey() => $this->prepareStorage()]);

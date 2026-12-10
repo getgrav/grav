@@ -102,7 +102,7 @@ class FlexIndex extends ObjectIndex implements FlexIndexInterface
             $index = static::loadIndex($storage);
             $force = static::VERSION !== ($index['version'] ?? null);
 
-            return static::updateIndexFile($storage, $index['index'] ?? [], $storage->getExistingKeys(), ['force_update' => $force]);
+            return static::updateIndexFile($storage, $index['index'] ?? [], $storage->getExistingKeys(), ['force_update' => $force, 'timestamp' => $index['timestamp'] ?? 0]);
         }
 
         if ($storage instanceof SimpleStorage) {
@@ -894,7 +894,9 @@ class FlexIndex extends ObjectIndex implements FlexIndexInterface
      * @param FlexStorageInterface $storage
      * @param array $index      Saved index
      * @param array $entries    Updated index
-     * @param array $options
+     * @param array $options    `force_update`, `include_missing`, and `timestamp`: when the time the saved index was
+     *                          written is given and the storage has index fields, objects modified in that second or
+     *                          later are read again
      * @return array            Compiled list of entries
      */
     protected static function updateIndexFile(FlexStorageInterface $storage, array $index, array $entries, array $options = []): array
@@ -912,11 +914,18 @@ class FlexIndex extends ObjectIndex implements FlexIndexInterface
             $index = array_diff_key($index, $removed);
         }
 
+        $fields = static::getStorageIndexFields($storage);
+
+        // Index fields hold the object's values, so an object saved again in the second the index was written (file
+        // times have one second resolution) has to be read again: a stale relation key would hide a referrer.
+        $since = $fields && isset($options['timestamp']) ? (int)$options['timestamp'] : null;
+
         if ($entries && empty($options['force_update'])) {
             // Calculate difference between saved index and current data.
             foreach ($index as $key => $entry) {
                 $storage_key = $entry['storage_key'] ?? null;
-                if (isset($entries[$storage_key]) && $entries[$storage_key]['storage_timestamp'] === $entry['storage_timestamp']) {
+                if (isset($entries[$storage_key]) && $entries[$storage_key]['storage_timestamp'] === $entry['storage_timestamp']
+                    && (null === $since || (int)$entry['storage_timestamp'] < $since)) {
                     // Entry is up to date, no update needed.
                     unset($entries[$storage_key]);
                 }
@@ -930,8 +939,6 @@ class FlexIndex extends ObjectIndex implements FlexIndexInterface
             // There are no objects and nothing was removed.
             return [];
         }
-
-        $fields = static::getStorageIndexFields($storage);
 
         // Index should be updated, lock the index file for saving.
         $indexFile->lock();
