@@ -487,8 +487,10 @@ final class FlexDirectoryConfig
     }
 
     /**
-     * Whether the blueprint gets the generated `flex.<type>` permission group. Only a blueprint without any
-     * `config.admin` block does: one that declares its admin config keeps exactly the permissions it declares.
+     * Whether the blueprint gets the generated `flex.<type>` permission group. Only a short-form blueprint does: one
+     * without a `config.admin` block and without `config.data.storage`. One that declares its admin config keeps
+     * exactly the permissions it declares, and a full blueprint that spells out its storage keeps the generic
+     * `admin.flex-object.*` rules it has always used, so Flex Objects 1.4 still finds no permission group on it.
      *
      * @param array $blueprint
      * @return bool
@@ -496,8 +498,12 @@ final class FlexDirectoryConfig
     public static function derivesPermissions(array $blueprint): bool
     {
         $config = $blueprint['config'] ?? null;
+        if (!is_array($config)) {
+            return true;
+        }
 
-        return !is_array($config) || !array_key_exists('admin', $config) || $config['admin'] === null;
+        return (!array_key_exists('admin', $config) || $config['admin'] === null)
+            && (!is_array($config['data'] ?? null) || ($config['data']['storage'] ?? null) === null);
     }
 
     /**

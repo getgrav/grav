@@ -8,12 +8,13 @@ use Grav\Framework\Flex\FlexDirectory;
 use Symfony\Component\Yaml\Yaml;
 
 /**
- * The account blueprint's `groups` field is a relation to `user-groups` (multiple, `on_delete: nullify`, inverse
- * `members`) instead of a select. Existing code must not notice: the stored files, the values readers get and the
- * accounts index (apart from the new `groups` index field) stay what they were with the select, and a site override
- * that redefines `groups` as a select still wins.
+ * In the Flex `user-accounts` blueprint the account's `groups` field is a relation to `user-groups` (multiple,
+ * `on_delete: nullify`, inverse `members`) instead of a select. Existing code must not notice: the stored files, the
+ * values readers get and the accounts index (apart from the new `groups` index field) stay what they were with the
+ * select, and a site override that redefines `groups` as a select still wins. The account form itself
+ * (`user/account.yaml`, which the API and Admin2 render) keeps the select of Grav 2.2.42.
  *
- * "Before" is the same blueprint with a site override that turns `groups` back into the select of Grav 2.2.42.
+ * "Before" is the same blueprint with a site override of the Flex blueprint that turns `groups` back into that select.
  */
 class FlexUserGroupsRelationTest extends \PHPUnit\Framework\TestCase
 {
@@ -85,6 +86,7 @@ YAML;
         mkdir($this->root . '/data', 0775, true);
         mkdir($this->root . '/accounts', 0775, true);
         mkdir($this->root . '/blueprints/user', 0775, true);
+        mkdir($this->root . '/blueprints/flex', 0775, true);
 
         $locator = $this->grav['locator'];
         $property = new ReflectionProperty($locator, 'schemes');
@@ -138,16 +140,15 @@ YAML;
     }
 
     /**
-     * Registers fresh `user-accounts` and `user-groups` directories, with or without a site override of the account
-     * blueprint, and returns the accounts directory.
+     * Registers fresh `user-accounts` and `user-groups` directories, with or without a site override of the Flex
+     * accounts blueprint (or of `$at`), and returns the accounts directory.
      */
-    private function directories(?string $override): FlexDirectory
+    private function directories(?string $override, string $at = 'flex/user-accounts.yaml'): FlexDirectory
     {
-        $file = $this->root . '/blueprints/user/account.yaml';
-        if (null === $override) {
-            @unlink($file);
-        } else {
-            file_put_contents($file, $override);
+        @unlink($this->root . '/blueprints/flex/user-accounts.yaml');
+        @unlink($this->root . '/blueprints/user/account.yaml');
+        if (null !== $override) {
+            file_put_contents($this->root . '/blueprints/' . $at, $override);
         }
         $this->grav['locator']->clearCache();
 
@@ -337,7 +338,7 @@ YAML;
 
     public function testASiteOverrideThatOnlyAddsFieldsKeepsTheRelation(): void
     {
-        $accounts = $this->directories("extends@: '@parent'\nform:\n  fields:\n    nickname:\n      type: text\n");
+        $accounts = $this->directories("extends@: '@parent'\nform:\n  fields:\n    nickname:\n      type: text\n", 'user/account.yaml');
 
         self::assertSame('text', $accounts->getBlueprint()->schema()->get('nickname')['type'] ?? null);
         self::assertSame('relation', $accounts->getBlueprint()->schema()->get('groups')['type'] ?? null);
@@ -359,5 +360,21 @@ YAML;
         $this->grav['flex']->getDirectory('user-groups')->getObject('editors')->delete();
         self::assertSame(self::ACCOUNTS['alice'], file_get_contents($this->root . '/accounts/alice.yaml'));
         self::assertSame(self::ACCOUNTS['frank'], file_get_contents($this->root . '/accounts/frank.yaml'));
+    }
+
+    public function testTheAccountFormKeepsTheSelect(): void
+    {
+        // The account form that the API serves to Admin2 (and that Grav 2.2.42's editors render) is the select it
+        // always was; only the Flex directory reads `groups` as a relation.
+        $this->directories(null);
+        $form = new \Grav\Common\Data\Blueprint('blueprints://user/account.yaml');
+        $form->load()->init();
+        self::assertSame('select', $form->schema()->get('groups')['type'] ?? null);
+        self::assertArrayNotHasKey('to', $form->schema()->get('groups') ?? []);
+
+        $accounts = $this->directories(null);
+        self::assertSame('relation', $accounts->getBlueprint()->schema()->get('groups')['type'] ?? null);
+        self::assertSame('user-groups', $accounts->getBlueprint()->schema()->get('groups')['to'] ?? null);
+        self::assertSame(['groups'], array_keys($accounts->getRelations()));
     }
 }

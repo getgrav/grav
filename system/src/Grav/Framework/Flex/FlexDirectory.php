@@ -186,8 +186,9 @@ class FlexDirectory implements FlexDirectoryInterface
             $generatePermissions = FlexDirectoryConfig::derivesPermissions(['config' => $config]);
             $config = array_replace_recursive($config, $this->defaults, $this->getDirectoryConfig($configForm));
 
-            // The generated `flex.<type>` group is for a blueprint that declares no admin config of its own; permissions
-            // supplied by a plugin or the site config are explicit too and replace it.
+            // The generated `flex.<type>` group is for a short-form blueprint, which declares no admin config or storage
+            // of its own; permissions supplied by a plugin or the site config are explicit too and replace it. A
+            // storage set there does not count: `migrate-storage --switch` writes one for a short-form blueprint.
             $generatePermissions = $generatePermissions && empty($config['admin']['permissions']);
 
             $source = [
@@ -1361,7 +1362,8 @@ class FlexDirectory implements FlexDirectoryInterface
     }
 
     /**
-     * Whether the permission group of this directory was generated because its blueprint has no `config.admin`.
+     * Whether the permission group of this directory was generated because its blueprint is in short form (no
+     * `config.admin` and no storage spelled out).
      *
      * @return bool
      */

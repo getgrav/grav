@@ -335,6 +335,9 @@ class FlexDirectoryConfigTest extends \PHPUnit\Framework\TestCase
         self::assertTrue(FlexDirectoryConfig::derivesPermissions(['title' => 'X']));
         self::assertTrue(FlexDirectoryConfig::derivesPermissions(['config' => ['data' => []]]));
         self::assertFalse(FlexDirectoryConfig::derivesPermissions(['config' => ['admin' => []]]));
+        // A full blueprint that spells out its storage keeps the generic rules, as Flex Objects 1.4 expects.
+        self::assertFalse(FlexDirectoryConfig::derivesPermissions(['config' => ['data' => ['storage' => 'user-data://flex-objects/x.json']]]));
+        self::assertArrayNotHasKey('permissions', FlexDirectoryConfig::normalize('x', ['config' => ['data' => ['storage' => 'user-data://flex-objects/x.json']]])['admin']);
         self::assertFalse(FlexDirectoryConfig::derivesPermissions(['config' => ['admin' => ['list' => []]]]));
 
         $config = FlexDirectoryConfig::normalize('x', ['config' => ['admin' => ['template' => 'custom']]]);
@@ -387,6 +390,21 @@ class FlexDirectoryConfigTest extends \PHPUnit\Framework\TestCase
         self::assertSame('site.flex-object.read', $books->getLegacyAuthorizeRule('site', 'read'));
         self::assertTrue($books->hasDerivedPermissions());
         self::assertSame(['title' => ['link' => 'edit']], $books->getConfig('admin.list.fields'));
+
+        // A full blueprint without `config.admin` that spells out its storage (any 1.4 blueprint without an admin
+        // block): no generated group, the generic rule as before.
+        $legacyFile = GRAV_ROOT . "/{$this->root}/notes.yaml";
+        file_put_contents($legacyFile, "title: Notes\ntype: flex-objects\nconfig:\n  data:\n    storage: 'user-data://flex-objects/notes.json'\nform:\n  fields:\n    title: { type: text }\n");
+        $notes = new FlexDirectory('notes', $legacyFile, ['enabled' => true]);
+        self::assertFalse($notes->hasDerivedPermissions());
+        self::assertNull($notes->getConfig('admin.permissions'));
+        self::assertSame('admin.flex-object.list', $notes->getAuthorizeRule('admin', 'list'));
+        self::assertNull($notes->getLegacyAuthorizeRule('admin', 'list'));
+        self::assertTrue($notes->isAuthorized('list', 'admin', $this->userWith(['admin.flex-object.list'])));
+
+        // A storage from the plugin or site config (`migrate-storage --switch` writes one) keeps the generated group.
+        $switched = new FlexDirectory('books', $short, ['enabled' => true, 'data' => ['storage' => 'user-data://flex-objects/books.json']]);
+        self::assertTrue($switched->hasDerivedPermissions());
 
         $contacts = new FlexDirectory('contacts', $full, ['enabled' => true]);
         self::assertSame('admin.contacts.list', $contacts->getAuthorizeRule('admin', 'list'));

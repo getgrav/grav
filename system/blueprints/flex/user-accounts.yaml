@@ -153,3 +153,13 @@ form:
       readonly: false
       validate:
         required: true
+
+    # The account's groups are a relation to user-groups here, in the Flex directory: deleting a group through Flex
+    # takes it off its members. The account form (user/account.yaml) keeps the select that admin editors render.
+    security:
+      fields:
+        groups:
+          type: relation
+          to: user-groups
+          on_delete: nullify
+          inverse: members
