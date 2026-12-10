@@ -449,6 +449,7 @@ class Language
         $this->fallback_languages = [];
         $this->fallback_extensions = [];
         $this->page_extensions = [];
+        $this->translated_languages_cache = [];
     }
 
     /**
@@ -552,13 +553,9 @@ class Language
             }
 
             $languages = $languages ?: ['en'];
-            $languagesObj = $this->grav['languages'];
 
             foreach ((array)$languages as $lang) {
-                $translation = $languagesObj->get($lang . '.' . $lookup, null);
-                if (!$array_support && is_array($translation)) {
-                    $translation = (string)array_shift($translation);
-                }
+                $translation = $this->getTranslation($lang, $lookup, $array_support);
 
                 if ($translation) {
                     if (is_string($translation) && count($args) >= 1) {

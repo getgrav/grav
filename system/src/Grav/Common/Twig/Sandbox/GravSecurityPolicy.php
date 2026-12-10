@@ -73,10 +73,10 @@ final class GravSecurityPolicy implements SecurityPolicyInterface
             return $this->resolved;
         }
         if ($this->factory !== null) {
-            $factory = $this->factory;
+            $resolved = ($this->factory)();
             $this->factory = null;
 
-            return $this->resolved = $factory();
+            return $this->resolved = $resolved;
         }
 
         return $this;

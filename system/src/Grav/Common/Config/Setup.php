@@ -578,7 +578,7 @@ class Setup extends Data
                 $this->cacheKey = '@' . substr(md5(json_encode($this->get('streams.schemes'))), 0, 8);
             }
 
-            if (!$hasEnvPrefixes) {
+            if (!$hasEnvPrefixes && empty($this->get('streams.schemes.environment.prefixes.config'))) {
                 $prefixes = $this->get('streams.schemes.environment.prefixes');
                 $prefixes['config'] = [];
 

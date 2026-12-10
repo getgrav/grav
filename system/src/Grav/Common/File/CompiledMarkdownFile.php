@@ -103,17 +103,32 @@ class CompiledMarkdownFile extends MarkdownFile
      */
     public static function getCachedScanHeader(string $filename): ?array
     {
-        if (self::$scan === null) {
-            return null;
-        }
-
-        $known = self::$scan['files'][$filename] ?? null;
-        if (!is_array($known) || count($known) !== 4) {
+        if (self::$scan === null || !isset(self::$scan['files'][$filename])) {
             return null;
         }
 
         $stat = @stat($filename);
-        if ($stat === false || $known[0] !== $stat['mtime'] || $known[1] !== $stat['size'] || $known[0] >= $known[3]) {
+        if ($stat === false) {
+            return null;
+        }
+
+        return self::reuseScanHeader($filename, $stat);
+    }
+
+    /**
+     * Reuse a previously scanned header when the file's mtime and size still match and
+     * the file was not modified in the same second the previous scan recorded it.
+     *
+     * @param string $filename
+     * @param array $stat
+     * @return array|null
+     */
+    private static function reuseScanHeader(string $filename, array $stat): ?array
+    {
+        $known = self::$scan['files'][$filename] ?? null;
+        if (!is_array($known) || count($known) !== 4
+            || $known[0] !== $stat['mtime'] || $known[1] !== $stat['size'] || $known[0] >= $known[3]
+        ) {
             return null;
         }
 
@@ -307,18 +322,11 @@ class CompiledMarkdownFile extends MarkdownFile
         $filename = (string)$this->filename;
         $stat = @stat($filename);
         if ($stat !== false && !$this->wantsAll) {
-            $known = self::$scan['files'][$filename] ?? null;
-            if (is_array($known) && count($known) === 4
-                && $known[0] === $stat['mtime'] && $known[1] === $stat['size'] && $known[0] < $known[3]
-            ) {
-                $header = self::$scan['current'][$known[2]] ?? self::$scan['previous'][$known[2]] ?? null;
-                if (is_array($header)) {
-                    self::$scan['current'][$known[2]] = $header;
-                    self::$scan['filesCurrent'][$filename] = $known;
-                    $this->headerOnly = true;
+            $header = self::reuseScanHeader($filename, $stat);
+            if ($header !== null) {
+                $this->headerOnly = true;
 
-                    return ['header' => $header, 'frontmatter' => null, 'markdown' => null];
-                }
+                return ['header' => $header, 'frontmatter' => null, 'markdown' => null];
             }
         }
 

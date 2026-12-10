@@ -277,6 +277,10 @@ class Plugins extends Iterator
                         if ($autoloader instanceof \Composer\Autoload\ClassLoader) {
                             // A plugin's vendor dump carries a fixed APCu prefix too.
                             Grav::scopeApcuPrefix($autoloader);
+                            // Move the plugin loader behind Grav's immediately so it cannot shadow core
+                            // classes while subsequent plugins are still loading and constructing.
+                            $autoloader->unregister();
+                            $autoloader->register(false);
                             $loaders[spl_object_id($autoloader)] = $autoloader;
                         }
                         $instance->setAutoloader($autoloader);
@@ -302,10 +306,6 @@ class Plugins extends Iterator
         if (count($loaders) > 1) {
             $this->autoloader = new PluginAutoloader($loaders);
             $this->autoloader->register();
-        } elseif (count($loaders) === 1) {
-            $loader = reset($loaders);
-            $loader->unregister();
-            $loader->register(false);
         }
 
         // Plugins Loaded Event

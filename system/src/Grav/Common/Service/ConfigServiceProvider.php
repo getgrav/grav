@@ -39,17 +39,11 @@ class ConfigServiceProvider implements ServiceProviderInterface
     /** @var array<string,array{file:string,cache:array}> File lists loaded before config was available. */
     protected static $loadedFileLists = [];
 
-    /** @var array<string,int> CompiledBase version per filelist type for precomputed checksums. */
-    protected const COMPILED_VERSIONS = [
-        'config' => 1,
-        'languages' => 2,
-    ];
+    /** @var \WeakMap<Container,list<callable>>|null Deferred language loaders registered before $container['languages'] is resolved. */
+    protected static $deferredLanguageLoaders;
 
-    /** @var array<int,array<int,callable>> Deferred language loaders registered before $container['languages'] is resolved. */
-    protected static $deferredLanguageLoaders = [];
-
-    /** @var array<int,string[]> Theme stream paths scanned when compiling config per container. */
-    protected static $compiledThemePaths = [];
+    /** @var \WeakMap<Container,string[]>|null Theme stream paths scanned when compiling config per container. */
+    protected static $compiledThemePaths;
 
     /**
      * @param Container $container
@@ -170,7 +164,8 @@ class ConfigServiceProvider implements ServiceProviderInterface
             $paths = $locator->findResources('plugins://');
             $files += (new ConfigFileFinder)->setBase('plugins')->locateInFolders($paths);
             $paths = $locator->findResources('themes://');
-            static::$compiledThemePaths[spl_object_id($container)] = $paths;
+            static::$compiledThemePaths ??= new \WeakMap();
+            static::$compiledThemePaths[$container] = $paths;
             $files += (new ConfigFileFinder)->setBase('themes')->locateInFolders($paths);
 
             // Also invalidate the compiled config cache to force rebuild
@@ -180,7 +175,8 @@ class ConfigServiceProvider implements ServiceProviderInterface
             }
             $needsSave = true;
         } else {
-            static::$compiledThemePaths[spl_object_id($container)] = $locator->findResources('themes://');
+            static::$compiledThemePaths ??= new \WeakMap();
+            static::$compiledThemePaths[$container] = $locator->findResources('themes://');
         }
 
         $compiled = new CompiledConfig($cache, $files, GRAV_ROOT);
@@ -222,6 +218,7 @@ class ConfigServiceProvider implements ServiceProviderInterface
 
         // Process languages only if enabled in configuration.
         $checksum = null;
+        $needsSave = false;
         if ($config->get('system.languages.translations', true)) {
             // Try to load cached file list to avoid filesystem scanning on every request
             $files = static::loadCachedFileList($locator, $cache, 'languages', $setup->cacheKey(), $checksum);
@@ -236,28 +233,29 @@ class ConfigServiceProvider implements ServiceProviderInterface
                 $paths = static::pluginFolderPaths($paths, 'languages');
                 $files += (new ConfigFileFinder)->locateFiles($paths);
 
-                // Save file list cache for next request
-                static::saveCachedFileList($locator, $cache, 'languages', $setup->cacheKey(), $files);
-
-                // Also invalidate the compiled languages cache to force rebuild
-                $masterLanguages = "{$cache}/master-{$setup->cacheKey()}.php";
-                if (file_exists($masterLanguages)) {
-                    @unlink($masterLanguages);
-                }
+                $needsSave = true;
             }
         }
 
         $languages = new CompiledLanguages($cache, $files, GRAV_ROOT);
-        if ($checksum !== null) {
+        if ($needsSave) {
+            // Save file list with the checksum computed directly by CompiledLanguages (no hardcoded version).
+            static::saveCachedFileList($locator, $cache, 'languages', $setup->cacheKey(), $files, (string)$languages->checksum());
+
+            // Also invalidate the compiled languages cache to force rebuild
+            $masterLanguages = "{$cache}/master-{$setup->cacheKey()}.php";
+            if (file_exists($masterLanguages)) {
+                @unlink($masterLanguages);
+            }
+        } elseif ($checksum !== null) {
             $languages->setChecksum($checksum);
         }
 
         $object = $languages->name("master-{$setup->cacheKey()}")->load();
 
-        $containerId = spl_object_id($container);
-        if (!empty(static::$deferredLanguageLoaders[$containerId])) {
-            $loaders = static::$deferredLanguageLoaders[$containerId];
-            unset(static::$deferredLanguageLoaders[$containerId]);
+        if (static::$deferredLanguageLoaders !== null && isset(static::$deferredLanguageLoaders[$container])) {
+            $loaders = static::$deferredLanguageLoaders[$container];
+            unset(static::$deferredLanguageLoaders[$container]);
             foreach ($loaders as $loader) {
                 $loader($object);
             }
@@ -277,7 +275,10 @@ class ConfigServiceProvider implements ServiceProviderInterface
      */
     public static function addDeferredLanguageLoader(Container $container, callable $loader): void
     {
-        static::$deferredLanguageLoaders[spl_object_id($container)][] = $loader;
+        static::$deferredLanguageLoaders ??= new \WeakMap();
+        $loaders = static::$deferredLanguageLoaders[$container] ?? [];
+        $loaders[] = $loader;
+        static::$deferredLanguageLoaders[$container] = $loaders;
     }
 
     /**
@@ -289,9 +290,9 @@ class ConfigServiceProvider implements ServiceProviderInterface
      */
     public static function hasCompiledThemePaths(Container $container, array $currentPaths): bool
     {
-        $id = spl_object_id($container);
-
-        return isset(static::$compiledThemePaths[$id]) && static::$compiledThemePaths[$id] === $currentPaths;
+        return static::$compiledThemePaths !== null
+            && isset(static::$compiledThemePaths[$container])
+            && static::$compiledThemePaths[$container] === $currentPaths;
     }
 
     /**
@@ -483,10 +484,6 @@ class ConfigServiceProvider implements ServiceProviderInterface
                     }
                 }
             }
-        }
-
-        if ($checksum === null && isset(self::COMPILED_VERSIONS[$type])) {
-            $checksum = md5(json_encode($files) . self::COMPILED_VERSIONS[$type]);
         }
 
         $cache = [

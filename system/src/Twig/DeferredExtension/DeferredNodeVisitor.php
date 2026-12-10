@@ -28,11 +28,6 @@ final class DeferredNodeVisitor implements NodeVisitorInterface
             return true;
         }
 
-        // Embedded templates have their own ModuleNodes; fall back to full traversal when present.
-        if ($node->hasNode('embedded_templates') && \count($node->getNode('embedded_templates')) > 0) {
-            return true;
-        }
-
         if ($node->hasNode('blocks')) {
             foreach ($node->getNode('blocks') as $blockBody) {
                 foreach ($blockBody as $blockNode) {

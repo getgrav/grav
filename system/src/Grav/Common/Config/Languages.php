@@ -47,11 +47,8 @@ class Languages extends Data
     /** @var array<string,true> Languages that have been loaded (or found to be missing). */
     protected $loaded = [];
 
-    /** @var array<string,array> Merges waiting for their language to be loaded. */
+    /** @var array<string,list<array{0:'d'|'l',1:mixed}>> Ordered merges and lazy loaders waiting for their language to be loaded. */
     protected $pending = [];
-
-    /** @var array<string,list<callable(): array>> Lazy file loaders waiting for their language to be loaded. */
-    protected $pendingLoaders = [];
 
     /**
      * Load languages on demand.
@@ -94,7 +91,8 @@ class Languages extends Data
 
         if (isset($this->pending[$code])) {
             $base = $this->items[$code] ?? [];
-            foreach ($this->pending[$code] as $value) {
+            foreach ($this->pending[$code] as [$kind, $entry]) {
+                $value = $kind === 'l' ? $entry() : $entry;
                 if (is_array($base) && is_array($value)) {
                     $base = Utils::arrayMergeRecursiveUnique($base, $value);
                 } else {
@@ -103,20 +101,6 @@ class Languages extends Data
             }
             $this->items[$code] = $base;
             unset($this->pending[$code]);
-        }
-
-        if (isset($this->pendingLoaders[$code])) {
-            $base = $this->items[$code] ?? [];
-            foreach ($this->pendingLoaders[$code] as $loader) {
-                $value = $loader();
-                if (is_array($base) && is_array($value)) {
-                    $base = Utils::arrayMergeRecursiveUnique($base, $value);
-                } else {
-                    $base = $value;
-                }
-            }
-            $this->items[$code] = $base;
-            unset($this->pendingLoaders[$code]);
         }
     }
 
@@ -134,10 +118,7 @@ class Languages extends Data
         foreach ($this->codes as $code => $order) {
             $this->loadLanguage((string)$code);
         }
-        foreach ($this->pending as $code => $values) {
-            $this->loadLanguage((string)$code);
-        }
-        foreach ($this->pendingLoaders as $code => $loaders) {
+        foreach ($this->pending as $code => $entries) {
             $this->loadLanguage((string)$code);
         }
 
@@ -153,7 +134,6 @@ class Languages extends Data
 
         $this->loader = null;
         $this->pending = [];
-        $this->pendingLoaders = [];
     }
 
     /**
@@ -399,7 +379,7 @@ class Languages extends Data
     public function mergeLanguageLazy(string $code, callable $loader): void
     {
         if ($this->loader !== null && !isset($this->loaded[$code])) {
-            $this->pendingLoaders[$code][] = $loader;
+            $this->pending[$code][] = ['l', $loader];
 
             return;
         }
@@ -424,7 +404,7 @@ class Languages extends Data
             foreach ($data as $code => $value) {
                 $code = (string)$code;
                 if (!isset($this->loaded[$code])) {
-                    $this->pending[$code][] = $value;
+                    $this->pending[$code][] = ['d', $value];
                     unset($data[$code]);
                 }
             }

@@ -178,4 +178,32 @@ TWIG,
             rmdir($dir);
         }
     }
+
+    /**
+     * Divergence 5 (performance patches). Pin the lazy sandbox signature parity across
+     * Grav's Twig extensions and the skippable/direct-traversing visitor contracts.
+     */
+    public function testForkPerformanceContractsAndLazySandboxSignatureParity(): void
+    {
+        self::assertTrue(interface_exists(\Twig\Extension\SandboxSignatureExtensionInterface::class));
+        self::assertTrue(interface_exists(\Twig\NodeVisitor\SkippableNodeVisitorInterface::class));
+        self::assertTrue(interface_exists(\Twig\NodeVisitor\DirectTraversingNodeVisitorInterface::class));
+
+        $env = new TwigEnvironment(new ArrayLoader(['t.twig' => '{{ item.title }}']), ['cache' => false]);
+        $env->addExtension(new SandboxExtension(new SecurityPolicy(), false, new GravSourcePolicy()));
+        $env->addExtension(new \Grav\Common\Twig\Extension\GravExtension());
+        $env->addExtension(new \Grav\Common\Twig\Extension\FilesystemExtension());
+        $env->addExtension(new \Twig\DeferredExtension\DeferredExtension());
+        $env->addExtension(new \Grav\Common\Twig\Sandbox\ContentIncludeExtension());
+        $env->addExtension(new \Grav\Common\Twig\Sandbox\PageWriteGuard());
+
+        $ref = new \ReflectionProperty(Environment::class, 'extensionSet');
+        $extSet = $ref->getValue($env);
+
+        $lazy = $extSet->getSandboxSignature();
+        $env->getFilters(); // force initExtensions()
+        $eager = $extSet->getSandboxSignature();
+
+        self::assertSame($eager, $lazy, 'Lazy getSandboxSignature() must stay identical to eager signature on Grav extensions.');
+    }
 }

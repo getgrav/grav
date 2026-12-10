@@ -222,6 +222,7 @@ class Page implements PageInterface, PageUuidInterface
      * Pimple container + dot-path config lookups on every page in the site.
      *
      * @var array{
+     *     active_lang: string,
      *     hide_home_route: bool,
      *     home_alias: string,
      *     home_route: string,
@@ -233,9 +234,6 @@ class Page implements PageInterface, PageUuidInterface
      * }|null
      */
     private static ?array $scanConfig = null;
-
-    /** @var bool|null Transient hint from Pages::recurse() for whether frontmatter.yaml exists in the page's folder. */
-    private static ?bool $scanHasFrontmatterYaml = null;
 
     /**
      * @internal
@@ -275,15 +273,14 @@ class Page implements PageInterface, PageUuidInterface
 
         $this->filePath($pathname);
         $this->modified = $modified;
-        $this->id = $modified . md5($pathname);
+        if ($cfg !== null) {
+            $this->id = $cfg['active_lang'] . $modified . md5($pathname);
+        } else {
+            $this->id($modified . md5($pathname));
+        }
         $this->routable = true;
 
-        self::$scanHasFrontmatterYaml = $hasFrontmatterYaml;
-        try {
-            $this->header();
-        } finally {
-            self::$scanHasFrontmatterYaml = null;
-        }
+        $this->headerInternal(null, $hasFrontmatterYaml);
 
         $this->date();
         $this->visible();
@@ -710,6 +707,19 @@ class Page implements PageInterface, PageUuidInterface
      */
     public function header($var = null)
     {
+        return $this->headerInternal($var, null);
+    }
+
+    /**
+     * Shared implementation for header() and initFromScan() so frontmatter.yaml presence can
+     * be passed without static state and both cached-scan and file paths share one error handler.
+     *
+     * @param object|array|null $var
+     * @param bool|null $hasFrontmatterYaml
+     * @return object
+     */
+    private function headerInternal($var, ?bool $hasFrontmatterYaml)
+    {
         if ($var) {
             $var = Header::plainData($var);
             $this->header = (object)$var;
@@ -725,79 +735,54 @@ class Page implements PageInterface, PageUuidInterface
         }
         if (!$this->header) {
             $scanHeader = $this->name ? CompiledMarkdownFile::getCachedScanHeader($this->filePath()) : null;
-            if ($scanHeader !== null) {
-                $this->header = (object)$scanHeader;
-                $this->frontmatter = null;
-                $cfg = self::$scanConfig;
-                $isAdmin = $cfg !== null ? $cfg['is_admin'] : Utils::isAdminPlugin();
-                if (!$isAdmin) {
-                    $checkFrontmatter = self::$scanHasFrontmatterYaml;
-                    $frontmatter_filename = $this->path . '/' . $this->folder . '/frontmatter.yaml';
-                    if ($checkFrontmatter === true || ($checkFrontmatter === null && file_exists($frontmatter_filename))) {
-                        $frontmatter_file = CompiledYamlFile::instance($frontmatter_filename);
-                        $frontmatter_data = $frontmatter_file->content();
-                        $this->header = (object)array_replace_recursive(
-                            $frontmatter_data,
-                            (array)$this->header
-                        );
-                        $frontmatter_file->free();
-                    }
-
-                    $processTwig = $cfg !== null
-                        ? $cfg['process_frontmatter_twig']
-                        : (Grav::instance()['config']->get('system.pages.frontmatter.process_twig') === true);
-                    if ($processTwig) {
-                        if (Grav::instance()['config']->get('security.twig_content.process_enabled', false) === true) {
-                            $this->processFrontmatter();
-                        } else {
-                            Security::logTwigContentGateBlocked((string) ($this->route() ?? $this->filePath() ?? 'unknown'), 'frontmatter');
-                        }
-                    }
-                }
-                $var = true;
-            } else {
-                $file = $this->file();
-                if ($file) {
-                    try {
+            $file = $scanHeader === null ? $this->file() : null;
+            if ($scanHeader !== null || $file) {
+                try {
+                    if ($scanHeader !== null) {
+                        $this->header = (object)$scanHeader;
+                        $this->frontmatter = null;
+                    } else {
                         $this->header = (object)$file->header();
                         // A pages rebuild can reuse the header of an unchanged file without reading it;
                         // frontmatter() then reads the text from the file if anything asks for it.
                         $this->frontmatter = $file instanceof CompiledMarkdownFile && $file->isHeaderOnly() ? null : $file->frontmatter();
+                    }
 
-                        $cfg = self::$scanConfig;
-                        $isAdmin = $cfg !== null ? $cfg['is_admin'] : Utils::isAdminPlugin();
-                        if (!$isAdmin) {
-                            // If there's a `frontmatter.yaml` file merge that in with the page header
-                            // note page's own frontmatter has precedence and will overwrite any defaults
-                            $checkFrontmatter = self::$scanHasFrontmatterYaml;
-                            $frontmatter_filename = $this->path . '/' . $this->folder . '/frontmatter.yaml';
-                            if ($checkFrontmatter === true || ($checkFrontmatter === null && file_exists($frontmatter_filename))) {
-                                $frontmatter_file = CompiledYamlFile::instance($frontmatter_filename);
-                                $frontmatter_data = $frontmatter_file->content();
-                                $this->header = (object)array_replace_recursive(
-                                    $frontmatter_data,
-                                    (array)$this->header
-                                );
-                                $frontmatter_file->free();
-                            }
+                    $cfg = self::$scanConfig;
+                    $isAdmin = $cfg !== null ? $cfg['is_admin'] : Utils::isAdminPlugin();
+                    if (!$isAdmin) {
+                        // If there's a `frontmatter.yaml` file merge that in with the page header
+                        // note page's own frontmatter has precedence and will overwrite any defaults
+                        $frontmatter_filename = $this->path . '/' . $this->folder . '/frontmatter.yaml';
+                        if ($hasFrontmatterYaml === true || ($hasFrontmatterYaml === null && file_exists($frontmatter_filename))) {
+                            $frontmatter_file = CompiledYamlFile::instance($frontmatter_filename);
+                            $frontmatter_data = $frontmatter_file->content();
+                            $this->header = (object)array_replace_recursive(
+                                $frontmatter_data,
+                                (array)$this->header
+                            );
+                            $frontmatter_file->free();
+                        }
 
-                            // Process frontmatter with Twig if enabled. The
-                            // security.twig_content.process_enabled master gate must
-                            // also be on — frontmatter values run through
-                            // Twig::processString() which is the same SSTI surface
-                            // as page-content Twig.
-                            $processTwig = $cfg !== null
-                                ? $cfg['process_frontmatter_twig']
-                                : (Grav::instance()['config']->get('system.pages.frontmatter.process_twig') === true);
-                            if ($processTwig) {
-                                if (Grav::instance()['config']->get('security.twig_content.process_enabled', false) === true) {
-                                    $this->processFrontmatter();
-                                } else {
-                                    Security::logTwigContentGateBlocked((string) ($this->route() ?? $this->filePath() ?? 'unknown'), 'frontmatter');
-                                }
+                        // Process frontmatter with Twig if enabled. The
+                        // security.twig_content.process_enabled master gate must
+                        // also be on — frontmatter values run through
+                        // Twig::processString() which is the same SSTI surface
+                        // as page-content Twig.
+                        $processTwig = $cfg !== null
+                            ? $cfg['process_frontmatter_twig']
+                            : (Grav::instance()['config']->get('system.pages.frontmatter.process_twig') === true);
+                        if ($processTwig) {
+                            if (Grav::instance()['config']->get('security.twig_content.process_enabled', false) === true) {
+                                $this->processFrontmatter();
+                            } else {
+                                Security::logTwigContentGateBlocked((string) ($this->route() ?? $this->filePath() ?? 'unknown'), 'frontmatter');
                             }
                         }
-                    } catch (Exception $e) {
+                    }
+                } catch (Exception $e) {
+                    $file ??= $this->file();
+                    if ($file) {
                         // The parser's message quotes the failing line of the file: show it as text.
                         $message = strtr(htmlspecialchars($e->getMessage(), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'), [
                             '{' => '&#123;', '}' => '&#125;', '[' => '&#91;', ']' => '&#93;',
@@ -814,9 +799,10 @@ class Page implements PageInterface, PageUuidInterface
                         $this->frontmatter = $file->frontmatter();
                         $this->header = (object)$file->header();
                     }
-                    $file->free();
-                    $var = true;
+                } finally {
+                    $file?->free();
                 }
+                $var = true;
             }
         }
 

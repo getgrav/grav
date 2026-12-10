@@ -2841,6 +2841,7 @@ class Pages
                 $rawProcess = [];
             }
             $pageScanConfig = [
+                'active_lang' => (string)($language->getLanguage() ?: ''),
                 'hide_home_route' => (bool)$config->get('system.home.hide_in_urls', false),
                 'home_alias' => $homeAlias,
                 'home_route' => $forceLowercase ? mb_strtolower($homeAlias) : $homeAlias,

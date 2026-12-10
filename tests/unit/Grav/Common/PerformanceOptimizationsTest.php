@@ -407,4 +407,130 @@ class PerformanceOptimizationsTest extends \PHPUnit\Framework\TestCase
             @unlink(CACHE_DIR . 'compiled/files/' . md5($path) . '.md.php');
         }
     }
+
+    public function testInitFromScanPreservesMultiLanguageIdPrefix(): void
+    {
+        $root = sys_get_temp_dir() . '/grav-page-lang-id-' . bin2hex(random_bytes(4));
+        $dir = $root . '/01.home';
+        mkdir($dir, 0777, true);
+        $md = $dir . '/default.md';
+        file_put_contents($md, "---\ntitle: Home\n---\nHello");
+        $mtime = (int)filemtime($md);
+
+        try {
+            \Grav\Common\Page\Page::setScanConfig([
+                'active_lang' => 'fr',
+                'hide_home_route' => false,
+                'home_alias' => '/home',
+                'home_route' => '/home',
+                'force_lowercase_urls' => false,
+                'is_admin' => false,
+                'process_frontmatter_twig' => false,
+                'publish_dates' => false,
+                'append_url_extension' => '',
+                'process' => ['markdown' => true, 'twig' => false],
+            ]);
+            $pFr = new \Grav\Common\Page\Page();
+            $pFr->initFromScan($md, '.md', $mtime, false);
+
+            \Grav\Common\Page\Page::setScanConfig([
+                'active_lang' => 'de',
+                'hide_home_route' => false,
+                'home_alias' => '/home',
+                'home_route' => '/home',
+                'force_lowercase_urls' => false,
+                'is_admin' => false,
+                'process_frontmatter_twig' => false,
+                'publish_dates' => false,
+                'append_url_extension' => '',
+                'process' => ['markdown' => true, 'twig' => false],
+            ]);
+            $pDe = new \Grav\Common\Page\Page();
+            $pDe->initFromScan($md, '.md', $mtime, false);
+
+            self::assertSame('fr' . $mtime . md5($md), $pFr->id());
+            self::assertSame('de' . $mtime . md5($md), $pDe->id());
+            self::assertNotSame($pFr->id(), $pDe->id());
+        } finally {
+            \Grav\Common\Page\Page::setScanConfig(null);
+            @unlink($md);
+            @rmdir($dir);
+            @rmdir($root);
+        }
+    }
+
+    public function testLanguagesPendingQueuePreservesOrderBetweenLazyLoaderAndMerge(): void
+    {
+        $languages = new \Grav\Common\Config\Languages();
+        $languages->setLoader(static fn(string $code): array => [
+            $code => ['KEY' => 'from_base', 'BASE_ONLY' => 'yes'],
+        ], ['fr']);
+
+        // Theme registers a lazy loader first, then a plugin overrides the same key later.
+        $languages->mergeLanguageLazy('fr', static fn(): array => ['KEY' => 'from_theme', 'THEME_ONLY' => 'yes']);
+        $languages->mergeRecursive(['fr' => ['KEY' => 'from_plugin_override']]);
+
+        self::assertSame('from_plugin_override', $languages->get('fr.KEY'));
+        self::assertSame('yes', $languages->get('fr.THEME_ONLY'));
+        self::assertSame('yes', $languages->get('fr.BASE_ONLY'));
+    }
+
+    public function testCachedScanHeaderCatchesMalformedFrontmatterYaml(): void
+    {
+        $root = sys_get_temp_dir() . '/grav-bad-fm-' . bin2hex(random_bytes(4));
+        $dir = $root . '/01.broken';
+        mkdir($dir, 0777, true);
+        $md = $dir . '/default.md';
+        $fm = $dir . '/frontmatter.yaml';
+        file_put_contents($md, "---\ntitle: Valid\n---\nBody");
+        // Backdate mtime so scan reuse (mtime < recorded_time) triggers.
+        $past = time() - 10;
+        touch($md, $past);
+        file_put_contents($fm, "bad: [unclosed\n  invalid: :");
+
+        $size = filesize($md);
+        $key = 'k1';
+        \Grav\Common\File\CompiledMarkdownFile::beginScan(
+            [$key => ['title' => 'Valid']],
+            [$md => [$past, $size, $key, $past + 5]]
+        );
+        try {
+            $page = new \Grav\Common\Page\Page();
+            $page->initFromScan($md, '.md', $past, true);
+
+            // Must not throw: converts into per-page FRONTMATTER_ERROR_PAGE header/content.
+            self::assertIsObject($page->header());
+            self::assertNotEmpty($page->rawMarkdown());
+        } finally {
+            \Grav\Common\File\CompiledMarkdownFile::endScan();
+            @unlink($fm);
+            @unlink($md);
+            @rmdir($dir);
+            @rmdir($root);
+        }
+    }
+
+    public function testLazySandboxPolicyRetriesAfterFactoryException(): void
+    {
+        $attempts = 0;
+        $policy = \Grav\Common\Twig\Sandbox\GravSecurityPolicy::lazy(function () use (&$attempts) {
+            $attempts++;
+            if ($attempts === 1) {
+                throw new \RuntimeException('transient');
+            }
+
+            return new \Grav\Common\Twig\Sandbox\GravSecurityPolicy(['if'], ['escape'], [], [], []);
+        });
+
+        try {
+            $policy->checkSecurity(['if'], [], []);
+            self::fail('Expected first call to throw');
+        } catch (\RuntimeException $e) {
+            self::assertSame('transient', $e->getMessage());
+        }
+
+        // Second call must retry factory rather than failing closed on an empty policy.
+        $policy->checkSecurity(['if'], ['escape'], []);
+        self::assertSame(2, $attempts);
+    }
 }
