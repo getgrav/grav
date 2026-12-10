@@ -21,6 +21,7 @@
     * Flex errors about a directory (missing blueprint, YAML errors, bad object, collection, index or storage class, bad config) now name the flex type and the blueprint file
     * `filterBy()` on a Flex collection or index now matches a stored list when it holds the value (`filterBy({genres: 'fantasy'})`), and relation fields compare their keys as strings, reading a comma-separated value as a list of keys the way `related()` does. Other values still have to be identical
 1. [](#bugfix)
+    * `SimpleStorage::createRows()` stores each new row on its own; every created row used to hold the whole list of rows
     * The old `admin.flex-object.*` grants now keep working for a directory with a generated `flex.<type>` group when the account is a Flex user, and an explicit `flex.<type>.<action>: false` also wins for accounts that are not Flex users
     * The list columns a short-form blueprint gets by default no longer pick password, 2FA secret or `security@` fields, including fields inside a section, tab or fieldset that has `security@` and fields that use the `@security` spelling
     * The search fields a short-form blueprint gets by default leave out password, 2FA secret and `security@` fields the same way
