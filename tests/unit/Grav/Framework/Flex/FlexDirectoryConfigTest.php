@@ -229,6 +229,42 @@ class FlexDirectoryConfigTest extends \PHPUnit\Framework\TestCase
         self::assertArrayNotHasKey('edit', $config['admin']);
     }
 
+    public function testDerivedSearchFieldsSkipSecretAndGuardedFields(): void
+    {
+        $config = FlexDirectoryConfig::normalize('vault', ['form' => ['fields' => [
+            'title' => ['type' => 'text', 'search' => true],
+            'pin' => ['type' => 'password', 'search' => true],
+            'otp' => ['type' => '2fa_secret', 'search' => true],
+            'tax_id' => ['type' => 'text', 'search' => true, 'security@' => 'admin.super'],
+            'note' => ['type' => 'text', 'search' => true, '@security' => 'admin.super'],
+            'billing' => ['type' => 'section', 'security@' => 'admin.super', 'fields' => [
+                'iban' => ['type' => 'text', 'search' => true],
+                '.card' => ['type' => 'text', 'search' => true],
+            ]],
+        ]]]);
+        self::assertSame(['title'], $config['data']['search']['fields']);
+
+        // The list column fallbacks skip them too, a column the author links included.
+        $config = FlexDirectoryConfig::normalize('vault', [
+            'config' => ['admin' => ['list' => ['fields' => ['tax_id' => ['link' => 'edit'], 'name' => ['link' => 'edit'], 'pin' => ['link' => 'edit']]]]],
+            'form' => ['fields' => [
+                'name' => ['type' => 'text'],
+                'tax_id' => ['type' => 'text', 'security@' => 'admin.super'],
+                'pin' => ['type' => 'password'],
+            ]],
+        ]);
+        self::assertSame(['name'], $config['data']['search']['fields']);
+
+        $config = FlexDirectoryConfig::normalize('vault', [
+            'config' => ['admin' => ['list' => ['fields' => ['secret' => null, 'email' => null]]]],
+            'form' => ['fields' => [
+                'private' => ['type' => 'tab', 'security@' => 'admin.super', 'fields' => ['secret' => ['type' => 'text']]],
+                'email' => ['type' => 'email'],
+            ]],
+        ]);
+        self::assertSame(['email'], $config['data']['search']['fields']);
+    }
+
     public function testViewsSpellingIsCopiedAndKept(): void
     {
         $views = ['fields' => ['name' => ['link' => 'edit']]];

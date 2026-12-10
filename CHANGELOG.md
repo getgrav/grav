@@ -10,6 +10,7 @@
 1. [](#bugfix)
     * The old `admin.flex-object.*` grants now keep working for a directory with a generated `flex.<type>` group when the account is a Flex user, and an explicit `flex.<type>.<action>: false` also wins for accounts that are not Flex users
     * The list columns a short-form blueprint gets by default no longer pick password, 2FA secret or `security@` fields, including fields inside a section, tab or fieldset that has `security@` and fields that use the `@security` spelling
+    * The search fields a short-form blueprint gets by default leave out password, 2FA secret and `security@` fields the same way
     * A disabled group no longer stops the old `admin.flex-object.*` grant of an account that is not a Flex user
 
 # v2.2.42

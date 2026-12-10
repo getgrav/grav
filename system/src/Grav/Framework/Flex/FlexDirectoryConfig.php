@@ -338,15 +338,27 @@ final class FlexDirectoryConfig
     }
 
     /**
+     * Search fields: the ones hinted with `search: true`, else the list columns that link to the editor, else the
+     * text-like list columns. A password, a 2FA secret or a field guarded with `security@` (its own or one from the
+     * section, tab or fieldset around it) is never searched, since a search would tell who may not read it what it
+     * holds.
+     *
      * @param array<string,array> $fields
      * @param array $listFields
      * @return string[]
      */
     protected static function deriveSearchFields(array $fields, array $listFields): array
     {
+        $searchable = static function (string $name, ?string $type = null) use ($fields): bool {
+            $field = $fields[$name] ?? [];
+            $type ??= $field['type'] ?? null;
+
+            return !in_array($type, ['password', '2fa_secret'], true) && !static::isGuarded($field);
+        };
+
         $search = [];
         foreach ($fields as $name => $field) {
-            if (($field['search'] ?? false) === true) {
+            if (($field['search'] ?? false) === true && $searchable((string)$name)) {
                 $search[] = (string)$name;
             }
         }
@@ -356,7 +368,7 @@ final class FlexDirectoryConfig
 
         // The fallback FlexDirectory::getSearchProperties() has always used: list columns that link to the editor.
         foreach ($listFields as $name => $column) {
-            if (is_array($column) && !empty($column['link'])) {
+            if (is_array($column) && !empty($column['link']) && $searchable((string)$name, $column['field']['type'] ?? null)) {
                 $search[] = (string)$name;
             }
         }
@@ -366,7 +378,7 @@ final class FlexDirectoryConfig
 
         foreach ($listFields as $name => $column) {
             $type = $column['field']['type'] ?? $fields[$name]['type'] ?? null;
-            if (in_array($type, static::SEARCH_TYPES, true)) {
+            if (in_array($type, static::SEARCH_TYPES, true) && $searchable((string)$name, $type)) {
                 $search[] = (string)$name;
             }
         }
