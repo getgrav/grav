@@ -1212,7 +1212,7 @@ class FlexDirectory implements FlexDirectoryInterface
     protected function withContext(\RuntimeException|\InvalidArgumentException $e, string $what): \RuntimeException|\InvalidArgumentException
     {
         $class = get_class($e);
-        if (!in_array($class, [\RuntimeException::class, \InvalidArgumentException::class], true) || str_contains($e->getMessage(), $this->blueprint_file)) {
+        if (!in_array($class, [\RuntimeException::class, \InvalidArgumentException::class], true) || str_contains($e->getMessage(), $this->describe())) {
             return $e;
         }
 
