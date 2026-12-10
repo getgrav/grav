@@ -113,6 +113,8 @@ class Pages
     protected $simple_pages_hash;
     /** @var string */
     protected $pages_cache_id;
+    /** @var array|null Cached recursion context during a resetPages()/recurse() walk. */
+    protected $recurseContext;
     /** @var bool */
     protected $initialized = false;
     /** @var string */
@@ -2817,25 +2819,41 @@ class Pages
             $this->scan_paths[$directory] = $folder_time;
         }
 
-        /** @var Config $config */
-        $config = $this->grav['config'];
+        $ownContext = ($parent === null || null === $this->recurseContext);
+        $prevContext = $this->recurseContext;
+        if ($ownContext) {
+            /** @var Config $config */
+            $config = $this->grav['config'];
 
-        /** @var Language $language */
-        $language = $this->grav['language'];
+            /** @var Language $language */
+            $language = $this->grav['language'];
 
-        // Stuff to do at root page
-        // Fire event for memory and time consuming plugins...
-        if ($parent === null && $this->fire_events) {
-            $this->grav->fireEvent('onBuildPagesInitialized');
+            // Stuff to do at root page
+            // Fire event for memory and time consuming plugins...
+            if ($parent === null && $this->fire_events) {
+                $this->grav->fireEvent('onBuildPagesInitialized');
+            }
+
+            $this->recurseContext = [
+                'order_dir' => $config->get('system.pages.order.dir'),
+                'order_by' => $config->get('system.pages.order.by'),
+                'param_sep' => (string)$config->get('system.param_sep', ':'),
+                'hide_empty_folders' => (bool)$config->get('system.pages.hide_empty_folders'),
+                'page_extensions' => array_flip($language->getFallbackPageExtensions()),
+                'ignore_files' => array_flip($this->ignore_files),
+                'ignore_folders' => array_flip($this->ignore_folders),
+            ];
         }
+        $ctx = $this->recurseContext;
 
+        try {
         $page->path($directory);
         if ($parent) {
             $page->parent($parent);
         }
 
-        $page->orderDir($config->get('system.pages.order.dir'));
-        $page->orderBy($config->get('system.pages.order.by'));
+        $page->orderDir($ctx['order_dir']);
+        $page->orderBy($ctx['order_by']);
 
         // Add into instances
         if (!isset($this->index[$page->path()])) {
@@ -2848,7 +2866,7 @@ class Pages
             throw new RuntimeException('Fatal error when creating page instances.');
         }
 
-        $page_extensions = array_flip($language->getFallbackPageExtensions());
+        $page_extensions = $ctx['page_extensions'];
         
         // $regex = $this->page_extension_regex;
 
@@ -2857,8 +2875,8 @@ class Pages
         $page_extension = '.md';
         $last_modified = 0;
 
-        $ignore_files = array_flip($this->ignore_files);
-        $ignore_folders = array_flip($this->ignore_folders);
+        $ignore_files = $ctx['ignore_files'];
+        $ignore_folders = $ctx['ignore_folders'];
 
         $reused = false;
         foreach ($this->listFolder($directory, $folder_time, $reused) as $filename => $type) {
@@ -2947,9 +2965,10 @@ class Pages
         }
 
         // Now handle all the folders under the page.
+        $param_sep = $ctx['param_sep'];
         foreach ($folders as $filename) {
             // if folder contains separator, continue
-            if (Utils::contains($filename, $config->get('system.param_sep', ':'))) {
+            if ($param_sep !== '' && str_contains($filename, $param_sep)) {
                 continue;
             }
 
@@ -2983,7 +3002,7 @@ class Pages
             $page->routable(false);
 
             // Hide empty folders if option set
-            if ($config->get('system.pages.hide_empty_folders')) {
+            if ($ctx['hide_empty_folders']) {
                 $page->visible(false);
             }
         }
@@ -3013,6 +3032,11 @@ class Pages
         $this->children[$page->path()] = $this->sort($page);
 
         return $page;
+        } finally {
+            if ($ownContext) {
+                $this->recurseContext = $prevContext;
+            }
+        }
     }
 
     /**

@@ -185,15 +185,21 @@ class Debugger
                     $this->debugbar = $debugbar = new DebugBar();
             }
 
-            // DebugBar prints its collectors into the page of whoever asked for it, and a
-            // Clockwork profile is kept on disk, so neither gets the configuration paths
-            // Grav keeps from page Twig (the debugger token, the Redis password, proxy
-            // URLs, plugin settings), whatever `censored` is set to.
-            $denied = Security::effectiveConfigDeniedPaths($this->config);
-            $system_config = $this->censorDeniedPaths((array)$this->config->get('system'), 'system', $denied);
-            $plugins_config = (array)$this->config->get('plugins');
-            ksort($plugins_config);
-            $plugins_config = $this->censorDeniedPaths($plugins_config, 'plugins', $denied);
+            if ($this->censored) {
+                $censored = ['CENSORED' => true];
+                $system_config = $censored;
+                $plugins_config = $censored;
+            } else {
+                // DebugBar prints its collectors into the page of whoever asked for it, and a
+                // Clockwork profile is kept on disk, so neither gets the configuration paths
+                // Grav keeps from page Twig (the debugger token, the Redis password, proxy
+                // URLs, plugin settings), whatever `censored` is set to.
+                $denied = Security::effectiveConfigDeniedPaths($this->config);
+                $system_config = $this->censorDeniedPaths((array)$this->config->get('system'), 'system', $denied);
+                $plugins_config = (array)$this->config->get('plugins');
+                ksort($plugins_config);
+                $plugins_config = $this->censorDeniedPaths($plugins_config, 'plugins', $denied);
+            }
 
             if ($clockwork) {
                 $log = $this->grav['log'];
@@ -217,10 +223,6 @@ class Debugger
                 }
                 $event = $timeline->event('Site Setup');
                 $event->finalize($this->currentTime, microtime(true));
-            }
-
-            if ($this->censored) {
-                $censored = ['CENSORED' => true];
             }
 
             if ($debugbar) {
