@@ -190,7 +190,11 @@ class FlexDirectory implements FlexDirectoryInterface
                 'form' => ['fields' => $blueprint->fields()],
             ];
             $this->derivedPermissions = $generatePermissions;
-            $config = FlexDirectoryConfig::normalize($this->type, $source, $generatePermissions);
+            try {
+                $config = FlexDirectoryConfig::normalize($this->type, $source, $generatePermissions);
+            } catch (\InvalidArgumentException $e) {
+                throw $this->withContext($e, 'Bad configuration');
+            }
 
             $this->config = new Config($config);
         }

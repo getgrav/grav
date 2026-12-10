@@ -59,7 +59,8 @@ class FlexDirectoryConfigTest extends \PHPUnit\Framework\TestCase
     {
         $config = FlexDirectoryConfig::normalize('books', $this->shortForm());
 
-        self::assertSame('user-data://flex-objects/books.json', $config['data']['storage']);
+        // `year` has `index: true`, so the string shorthand is expanded to carry the index fields.
+        self::assertSame(['options' => ['folder' => 'user-data://flex-objects/books.json', 'index_fields' => ['year']]], $config['data']['storage']);
         self::assertSame(['title', 'author'], $config['data']['search']['fields']);
         self::assertSame([
             'published' => null,
@@ -581,5 +582,151 @@ class FlexDirectoryConfigTest extends \PHPUnit\Framework\TestCase
             self::assertStringContainsString('"broken"', $e->getMessage());
             self::assertStringContainsString($bad, $e->getMessage());
         }
+    }
+
+    public function testRelationFieldsDeriveRelationshipsAndIndexFields(): void
+    {
+        $config = FlexDirectoryConfig::normalize('books', ['form' => ['fields' => [
+            'title' => ['type' => 'text'],
+            'author' => ['type' => 'relation', 'to' => 'authors'],
+            'genres' => ['type' => 'relation', 'to' => 'genres', 'multiple' => true, 'on_delete' => 'nullify', 'inverse' => 'titles'],
+            'year' => ['type' => 'number', 'index' => true],
+            'notes' => ['type' => 'textarea', 'index' => false],
+        ]]]);
+
+        self::assertSame([
+            'author' => ['type' => 'authors', 'cardinality' => 'to-one', 'field' => 'author', 'on_delete' => 'restrict', 'inverse' => 'books'],
+            'genres' => ['type' => 'genres', 'cardinality' => 'to-many', 'field' => 'genres', 'on_delete' => 'nullify', 'inverse' => 'titles'],
+        ], $config['relationships']);
+        // SimpleStorage (the string shorthand) keeps the values with the cached index: no index file.
+        self::assertSame(['options' => ['folder' => 'user-data://flex-objects/books.json', 'index_fields' => ['author', 'genres', 'year']]], $config['data']['storage']);
+    }
+
+    public function testRelationFieldsAtNestedPathsUseTheirDataNames(): void
+    {
+        $config = FlexDirectoryConfig::normalize('posts', ['form' => ['fields' => [
+            'tabs' => ['type' => 'tabs', 'fields' => ['main' => ['type' => 'tab', 'fields' => [
+                'header' => ['type' => 'section', 'fields' => [
+                    '.author' => ['type' => 'relation', 'to' => 'authors', 'on_delete' => 'cascade'],
+                ]],
+            ]]]],
+            // A relation inside a list is not supported: the list stores it in its own value and it is skipped.
+            'items' => ['type' => 'list', 'fields' => ['.product' => ['type' => 'relation', 'to' => 'products']]],
+        ]]]);
+
+        self::assertSame(['header.author'], array_keys($config['relationships']));
+        self::assertSame('header.author', $config['relationships']['header.author']['field']);
+        self::assertSame('cascade', $config['relationships']['header.author']['on_delete']);
+        self::assertSame(['header.author'], $config['data']['storage']['options']['index_fields']);
+    }
+
+    public function testFolderStorageGetsAnIndexFileAndExplicitKeysWin(): void
+    {
+        $folder = ['class' => \Grav\Framework\Flex\Storage\FolderStorage::class, 'options' => ['folder' => 'user-data://books']];
+        $config = FlexDirectoryConfig::normalize('books', [
+            'config' => ['data' => ['storage' => $folder]],
+            'form' => ['fields' => ['author' => ['type' => 'relation', 'to' => 'authors'], 'year' => ['type' => 'number', 'index' => true]]],
+        ]);
+        self::assertSame([
+            'folder' => 'user-data://books',
+            'index_fields' => ['author', 'year'],
+            'indexed' => true,
+            'index_file' => 'user-data://flex/indexes/books.json',
+        ], $config['data']['storage']['options']);
+
+        // FileStorage extends FolderStorage. Explicit `indexed`, `index_file` and `index_fields` are kept;
+        // relation fields are always added to an explicit list.
+        $config = FlexDirectoryConfig::normalize('books', [
+            'config' => [
+                'data' => ['storage' => ['class' => \Grav\Framework\Flex\Storage\FileStorage::class, 'options' => [
+                    'folder' => 'user-data://books', 'indexed' => false, 'index_file' => 'user-data://idx/books.yaml', 'index_fields' => ['isbn'],
+                ]]],
+                'relationships' => ['author' => ['type' => 'people', 'cardinality' => 'to-one']],
+            ],
+            'form' => ['fields' => ['isbn' => ['type' => 'text'], 'author' => ['type' => 'relation', 'to' => 'authors']]],
+        ]);
+        self::assertSame([
+            'folder' => 'user-data://books', 'indexed' => false, 'index_file' => 'user-data://idx/books.yaml', 'index_fields' => ['isbn', 'author'],
+        ], $config['data']['storage']['options']);
+        // An explicit relationship entry with the same name wins as written.
+        self::assertSame(['type' => 'people', 'cardinality' => 'to-one'], $config['relationships']['author']);
+
+        // Existing entries without a field (accounts: media, avatar) are untouched.
+        $config = FlexDirectoryConfig::normalize('people', [
+            'config' => ['relationships' => ['media' => ['type' => 'media', 'cardinality' => 'to-many']]],
+            'form' => ['fields' => ['boss' => ['type' => 'relation', 'to' => 'people']]],
+        ]);
+        self::assertSame(['media', 'boss'], array_keys($config['relationships']));
+        self::assertSame(['type' => 'media', 'cardinality' => 'to-many'], $config['relationships']['media']);
+        // A self relation is allowed.
+        self::assertSame('people', $config['relationships']['boss']['type']);
+    }
+
+    public function testInverseNamesDefaultToTheSourceTypeAndClashesGetTheFieldName(): void
+    {
+        $config = FlexDirectoryConfig::normalize('books', ['form' => ['fields' => [
+            'author' => ['type' => 'relation', 'to' => 'authors'],
+            'editor' => ['type' => 'relation', 'to' => 'authors'],
+            'translator' => ['type' => 'relation', 'to' => 'authors', 'inverse' => 'translations'],
+            'series' => ['type' => 'relation', 'to' => 'series', 'inverse' => false],
+            'publisher' => ['type' => 'relation', 'to' => 'publishers'],
+        ]]]);
+
+        $relationships = $config['relationships'];
+        self::assertSame('books.author', $relationships['author']['inverse']);
+        self::assertTrue($relationships['author']['inverse_clash']);
+        self::assertSame('books.editor', $relationships['editor']['inverse']);
+        self::assertTrue($relationships['editor']['inverse_clash']);
+        self::assertSame('translations', $relationships['translator']['inverse']);
+        self::assertArrayNotHasKey('inverse_clash', $relationships['translator']);
+        self::assertFalse($relationships['series']['inverse']);
+        self::assertSame('books', $relationships['publisher']['inverse']);
+        self::assertArrayNotHasKey('inverse_clash', $relationships['publisher']);
+    }
+
+    public function testInvalidRelationFieldsThrow(): void
+    {
+        foreach ([
+            ['field' => ['type' => 'relation'], 'message' => 'needs `to`'],
+            ['field' => ['type' => 'relation', 'to' => ''], 'message' => 'needs `to`'],
+            ['field' => ['type' => 'relation', 'to' => 'authors', 'on_delete' => 'set-null'], 'message' => "on_delete: 'set-null'"],
+        ] as $case) {
+            try {
+                FlexDirectoryConfig::normalize('books', ['form' => ['fields' => ['author' => $case['field']]]]);
+                self::fail('Expected an exception for ' . json_encode($case['field']));
+            } catch (\InvalidArgumentException $e) {
+                self::assertStringContainsString('"author"', $e->getMessage());
+                self::assertStringContainsString('"books"', $e->getMessage());
+                self::assertStringContainsString($case['message'], $e->getMessage());
+            }
+        }
+    }
+
+    public function testDirectoryErrorForABadRelationNamesTheBlueprint(): void
+    {
+        $grav = Fixtures::get('grav');
+        $grav();
+
+        $this->root = 'tests/_output/flex-bad-relation-' . bin2hex(random_bytes(4));
+        mkdir(GRAV_ROOT . "/{$this->root}", 0777, true);
+        $file = GRAV_ROOT . "/{$this->root}/books.yaml";
+        file_put_contents($file, "title: Books\ntype: flex-objects\nform:\n  fields:\n    author: { type: relation }\n");
+
+        try {
+            (new FlexDirectory('books', $file, ['enabled' => true]))->getConfig();
+            self::fail('Expected an exception for a relation without `to`.');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString('"books"', $e->getMessage());
+            self::assertStringContainsString($file, $e->getMessage());
+            self::assertStringContainsString('"author"', $e->getMessage());
+        }
+    }
+
+    public function testBlueprintsWithoutRelationOrIndexFieldsAreUnchanged(): void
+    {
+        // No relation and no `index: true`: no relationships, and the storage string stays a string.
+        $config = FlexDirectoryConfig::normalize('notes', ['form' => ['fields' => ['subject' => ['type' => 'text', 'index' => false]]]]);
+        self::assertArrayNotHasKey('relationships', $config);
+        self::assertSame('user-data://flex-objects/notes.json', $config['data']['storage']);
     }
 }

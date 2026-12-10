@@ -10,6 +10,9 @@
 namespace Grav\Framework\Flex;
 
 use Grav\Framework\File\Formatter\YamlFormatter;
+use Grav\Framework\Flex\Storage\FolderStorage;
+use Grav\Framework\Flex\Storage\SimpleStorage;
+use InvalidArgumentException;
 use function array_key_exists;
 use function in_array;
 use function is_array;
@@ -22,7 +25,9 @@ use function is_string;
  * kept as written, so full-form blueprints come out unchanged apart from the
  * defaults they never declared. The short form adds a few optional top-level
  * keys (`icon`, `label`, `export`) and field hints (`list`, `search`, `filter`,
- * `index`) on the fields in `form.fields`.
+ * `index`) on the fields in `form.fields`. Fields of `type: relation` add their
+ * `config.relationships` entries and, with `index: true` fields, the index fields
+ * of the storage.
  *
  * Pure functions only: no Grav instance, no file access.
  */
@@ -42,6 +47,9 @@ final class FlexDirectoryConfig
 
     /** Field types left out of the default list columns: hidden, secret, long or structured values. */
     public const NON_LIST_TYPES = ['hidden', 'password', '2fa_secret', 'textarea', 'markdown', 'editor', 'list', 'array', 'elements', 'frontmatter', 'key-value', 'ignore'];
+
+    /** What a relation does to the objects pointing at a target that gets deleted. */
+    public const ON_DELETE = ['restrict', 'nullify', 'cascade'];
 
     /**
      * Expand a blueprint into its full `config` array.
@@ -64,6 +72,17 @@ final class FlexDirectoryConfig
         // Storage: the string shorthand picks SimpleStorage with the formatter from the file extension.
         if (!isset($config['data']['storage'])) {
             $config['data']['storage'] = "user-data://flex-objects/{$type}.json";
+        }
+
+        // Relations and declared index fields.
+        foreach (static::deriveRelationships($type, $fields) as $name => $relationship) {
+            if (!isset($config['relationships'][$name])) {
+                $config['relationships'][$name] = $relationship;
+            }
+        }
+        $indexFields = static::deriveIndexFields($fields);
+        if ($indexFields) {
+            $config['data']['storage'] = static::withIndexFields($type, $config['data']['storage'], $indexFields);
         }
 
         $admin = isset($config['admin']) && is_array($config['admin']) ? $config['admin'] : [];
@@ -168,6 +187,126 @@ final class FlexDirectoryConfig
         $config['admin'] = $admin;
 
         return $config;
+    }
+
+    /**
+     * The `config.relationships` entries of the relation fields: `{ type, cardinality, field, on_delete, inverse }`,
+     * keyed by the dotted field name.
+     *
+     * The reverse name (`inverse`) is the field's own `inverse` when set (`false` hides it), else the source type.
+     * When two or more relation fields of the type point at the same target without an `inverse` of their own,
+     * the source type would name all of them: each is named `{type}.{field}` instead and carries
+     * `inverse_clash: true`, so the doctor can ask for an `inverse:`.
+     *
+     * @param string $type
+     * @param array<string,array> $fields Flattened data fields, see {@see flattenFields()}.
+     * @return array<string,array>
+     * @throws InvalidArgumentException When a relation field has no `to` or an unknown `on_delete`.
+     */
+    public static function deriveRelationships(string $type, array $fields): array
+    {
+        $relations = [];
+        $defaults = [];
+        foreach ($fields as $name => $field) {
+            if (($field['type'] ?? null) !== 'relation') {
+                continue;
+            }
+
+            $name = (string)$name;
+            $to = $field['to'] ?? null;
+            if (!is_string($to) || $to === '') {
+                throw new InvalidArgumentException(sprintf('Relation field "%s" of flex type "%s" needs `to`: the type it points at', $name, $type));
+            }
+            $onDelete = $field['on_delete'] ?? 'restrict';
+            if (!in_array($onDelete, static::ON_DELETE, true)) {
+                throw new InvalidArgumentException(sprintf('Relation field "%s" of flex type "%s" has `on_delete: %s`, use one of %s', $name, $type, is_scalar($onDelete) ? var_export($onDelete, true) : gettype($onDelete), implode(', ', static::ON_DELETE)));
+            }
+
+            $inverse = $field['inverse'] ?? null;
+            if ($inverse === false) {
+                $inverse = false;
+            } elseif (is_string($inverse) && $inverse !== '') {
+                // Explicit name.
+            } else {
+                $inverse = $type;
+                $defaults[$to][] = $name;
+            }
+
+            $relations[$name] = [
+                'type' => $to,
+                'cardinality' => !empty($field['multiple']) ? 'to-many' : 'to-one',
+                'field' => $name,
+                'on_delete' => $onDelete,
+                'inverse' => $inverse,
+            ];
+        }
+
+        foreach ($defaults as $names) {
+            if (count($names) > 1) {
+                foreach ($names as $name) {
+                    $relations[$name]['inverse'] = "{$type}.{$name}";
+                    $relations[$name]['inverse_clash'] = true;
+                }
+            }
+        }
+
+        return $relations;
+    }
+
+    /**
+     * The fields copied into every index entry: relation fields and fields with `index: true`, in form order.
+     *
+     * @param array<string,array> $fields Flattened data fields, see {@see flattenFields()}.
+     * @return string[]
+     */
+    public static function deriveIndexFields(array $fields): array
+    {
+        $list = [];
+        foreach ($fields as $name => $field) {
+            if (($field['type'] ?? null) === 'relation' || ($field['index'] ?? false) === true) {
+                $list[] = (string)$name;
+            }
+        }
+
+        return $list;
+    }
+
+    /**
+     * Add the index fields to the storage config. The string shorthand becomes `{ options: { folder: <string> } }`,
+     * which picks the same storage. File and folder storages also get `indexed: true` and their own index file,
+     * unless the blueprint sets them; `SimpleStorage` keeps the values with the cached index entries instead.
+     *
+     * @param string $type
+     * @param mixed $storage
+     * @param string[] $indexFields
+     * @return mixed
+     */
+    protected static function withIndexFields(string $type, $storage, array $indexFields)
+    {
+        if (is_string($storage)) {
+            $storage = ['options' => ['folder' => $storage]];
+        }
+        if (!is_array($storage)) {
+            return $storage;
+        }
+
+        $options = is_array($storage['options'] ?? null) ? $storage['options'] : [];
+        $explicit = is_array($options['index_fields'] ?? null) ? array_values($options['index_fields']) : [];
+        $options['index_fields'] = array_values(array_unique(array_merge($explicit, $indexFields)));
+
+        $class = $storage['class'] ?? SimpleStorage::class;
+        if (is_string($class) && is_a($class, FolderStorage::class, true)) {
+            if (!array_key_exists('indexed', $options)) {
+                $options['indexed'] = true;
+            }
+            if (!isset($options['index_file'])) {
+                $options['index_file'] = "user-data://flex/indexes/{$type}.json";
+            }
+        }
+
+        $storage['options'] = $options;
+
+        return $storage;
     }
 
     /**
