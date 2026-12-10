@@ -171,7 +171,16 @@ class FlexDirectory implements FlexDirectoryInterface
                 throw new RuntimeException(sprintf('Flex: Bad configuration in %s: `config` must be a list of settings', $this->describe()));
             }
 
-            // Expand the short form (derived defaults, field hints) before the site and directory overrides apply.
+            // Plugin defaults and the site's `user/config/flex/<type>.yaml` count as explicit settings: merge them into
+            // the blueprint's config first, then expand the short form around what is spelled out.
+            $configForm = $config['admin']['views']['configure']['form'] ?? $config['admin']['configure']['form'] ?? null;
+            $generatePermissions = FlexDirectoryConfig::derivesPermissions(['config' => $config]);
+            $config = array_replace_recursive($config, $this->defaults, $this->getDirectoryConfig($configForm));
+
+            // The generated `flex.<type>` group is for a blueprint that declares no admin config of its own; permissions
+            // supplied by a plugin or the site config are explicit too and replace it.
+            $generatePermissions = $generatePermissions && empty($config['admin']['permissions']);
+
             $source = [
                 'title' => $blueprint->get('title'),
                 'icon' => $blueprint->get('icon'),
@@ -180,10 +189,8 @@ class FlexDirectory implements FlexDirectoryInterface
                 'config' => $config,
                 'form' => ['fields' => $blueprint->fields()],
             ];
-            $this->derivedPermissions = FlexDirectoryConfig::derivesPermissions($source);
-            $config = FlexDirectoryConfig::normalize($this->type, $source);
-
-            $config = array_replace_recursive($config, $this->defaults, $this->getDirectoryConfig($config['admin']['views']['configure']['form'] ?? $config['admin']['configure']['form'] ?? null));
+            $this->derivedPermissions = $generatePermissions;
+            $config = FlexDirectoryConfig::normalize($this->type, $source, $generatePermissions);
 
             $this->config = new Config($config);
         }

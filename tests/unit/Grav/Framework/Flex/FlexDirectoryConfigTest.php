@@ -187,6 +187,53 @@ class FlexDirectoryConfigTest extends \PHPUnit\Framework\TestCase
         self::assertSame('{{ object.name }}', $config['admin']['edit']['title']['template']);
     }
 
+    public function testPartialViewKeepsTheLegacyViewsUnderneath(): void
+    {
+        $config = FlexDirectoryConfig::normalize('old', [
+            'config' => ['admin' => [
+                'views' => ['list' => ['fields' => ['name' => ['link' => 'edit']], 'options' => ['per_page' => 50, 'order' => ['by' => 'name']]]],
+                'list' => ['options' => ['order' => ['by' => 'email', 'dir' => 'desc']], 'detail' => ['type' => 'notes']],
+            ]],
+            'form' => ['fields' => ['name' => ['type' => 'text'], 'email' => ['type' => 'email'], 'other' => ['type' => 'text']]],
+        ]);
+
+        // The legacy columns are kept instead of four derived ones, explicit keys win.
+        self::assertSame(['name' => ['link' => 'edit']], $config['admin']['list']['fields']);
+        self::assertSame(50, $config['admin']['list']['options']['per_page']);
+        self::assertSame(['by' => 'email', 'dir' => 'desc'], $config['admin']['list']['options']['order']);
+        self::assertSame(['type' => 'notes'], $config['admin']['list']['detail']);
+
+        // `fields` declared in both spellings: the explicit one replaces the legacy one as a whole.
+        $config = FlexDirectoryConfig::normalize('old', [
+            'config' => ['admin' => [
+                'views' => ['list' => ['fields' => ['name' => null, 'email' => null]]],
+                'list' => ['fields' => ['other' => null]],
+            ]],
+        ]);
+        self::assertSame(['other' => null], $config['admin']['list']['fields']);
+    }
+
+    public function testPartialMenuListIsFilledIn(): void
+    {
+        $config = FlexDirectoryConfig::normalize('books', [
+            'title' => 'Books',
+            'icon' => 'book',
+            'config' => ['admin' => ['menu' => ['list' => ['priority' => 2]]]],
+        ]);
+
+        self::assertSame([
+            'priority' => 2,
+            'route' => '/books',
+            'title' => 'Books',
+            'icon' => 'fa-book',
+            'authorize' => ['admin.flex-object.list', 'admin.super'],
+        ], $config['admin']['menu']['list']);
+
+        // An empty or missing menu list stays as written.
+        $config = FlexDirectoryConfig::normalize('books', ['config' => ['admin' => ['menu' => []]]]);
+        self::assertSame([], $config['admin']['menu']);
+    }
+
     public function testPermissionsAreOnlyGeneratedWithoutAnAdminBlock(): void
     {
         self::assertTrue(FlexDirectoryConfig::derivesPermissions(['title' => 'X']));
@@ -259,6 +306,62 @@ class FlexDirectoryConfigTest extends \PHPUnit\Framework\TestCase
         $newUser = $this->userWith(['flex.books.list']);
         self::assertTrue($books->isAuthorized('list', 'admin', $newUser));
         self::assertFalse($contacts->isAuthorized('list', 'admin', $newUser));
+    }
+
+    public function testExplicitDenyBeatsTheLegacyFallback(): void
+    {
+        $grav = Fixtures::get('grav');
+        $grav();
+
+        $this->root = 'tests/_output/flex-deny-' . bin2hex(random_bytes(4));
+        mkdir(GRAV_ROOT . "/{$this->root}", 0777, true);
+        $short = GRAV_ROOT . "/{$this->root}/books.yaml";
+        file_put_contents($short, "title: Books\ntype: flex-objects\nform:\n  fields:\n    title: { type: text, list: link }\n");
+        $books = new FlexDirectory('books', $short, ['enabled' => true]);
+
+        // Flex accounts know unset (null) from denied (false).
+        $make = function (array $rules) {
+            $user = $this->createMock(\Grav\Common\Flex\Types\Users\UserObject::class);
+            $user->method('authorize')->willReturnCallback(static fn (string $action, ?string $scope = null): ?bool => $rules[$action] ?? null);
+
+            return $user;
+        };
+
+        self::assertTrue($books->isAuthorized('delete', 'admin', $make(['admin.flex-object.delete' => true])));
+        self::assertFalse($books->isAuthorized('delete', 'admin', $make(['admin.flex-object.delete' => true, 'flex.books.delete' => false])));
+        self::assertTrue($books->isAuthorized('delete', 'admin', $make(['admin.flex-object.delete' => true, 'flex.books.delete' => true])));
+    }
+
+    public function testPluginDefaultsAndSiteOverridesCountAsExplicit(): void
+    {
+        $grav = Fixtures::get('grav');
+        $grav();
+
+        $this->root = 'tests/_output/flex-defaults-' . bin2hex(random_bytes(4));
+        mkdir(GRAV_ROOT . "/{$this->root}", 0777, true);
+        $short = GRAV_ROOT . "/{$this->root}/items.yaml";
+        file_put_contents($short, "title: Items\ntype: flex-objects\nform:\n  fields:\n    a: { type: text }\n    b: { type: text }\n    c: { type: text }\n    d: { type: text }\n");
+
+        // A plugin supplies the permissions: the generated group stays out.
+        $defaults = ['admin' => ['permissions' => ['admin.items' => ['type' => 'crudl']]]];
+        $items = new FlexDirectory('items', $short, ['enabled' => true] + $defaults);
+        self::assertSame(['admin.items' => ['type' => 'crudl']], $items->getConfig('admin.permissions'));
+        self::assertSame('admin.items.list', $items->getAuthorizeRule('admin', 'list'));
+        self::assertFalse($items->hasDerivedPermissions());
+        self::assertNull($items->getLegacyAuthorizeRule('admin', 'list'));
+
+        // A site override of the list columns replaces the derived ones instead of merging into them, and the
+        // blueprint still gets its generated permission group.
+        $config = Grav::instance()['config'];
+        $config->set('flex.items', ['admin' => ['list' => ['fields' => ['d' => null]]]]);
+        try {
+            $plain = new FlexDirectory('items', $short, ['enabled' => true]);
+            self::assertSame(['d' => null], $plain->getConfig('admin.list.fields'));
+            self::assertSame('flex.items.list', $plain->getAuthorizeRule('admin', 'list'));
+            self::assertTrue($plain->hasDerivedPermissions());
+        } finally {
+            $config->set('flex.items', null);
+        }
     }
 
     /**

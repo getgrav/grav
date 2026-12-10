@@ -95,8 +95,11 @@ trait FlexAuthorizeTrait
         $authorized = $user->authorize($this->getAuthorizeRule($scope, $action), !$isMe ? 'test' : null);
 
         // A directory whose `flex.<type>` group was generated from its blueprint had no permissions of its own
-        // before, so the generic `<scope>.flex-object.<action>` grant keeps working for it.
-        if (true !== $authorized && method_exists($directory, 'getLegacyAuthorizeRule')) {
+        // before, so the generic `<scope>.flex-object.<action>` grant keeps working for it. Only while the
+        // `flex.<type>` rule is unset: an explicit deny stays a deny. Accounts that are not Flex objects cannot tell
+        // a deny from an unset rule, they answer false for both.
+        $unset = null === $authorized || (false === $authorized && !$user instanceof FlexObjectInterface);
+        if ($unset && method_exists($directory, 'getLegacyAuthorizeRule')) {
             $legacy = $directory->getLegacyAuthorizeRule($scope, $action);
             if (null !== $legacy && true === $user->authorize($legacy, !$isMe ? 'test' : null)) {
                 return true;

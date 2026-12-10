@@ -49,12 +49,14 @@ final class FlexDirectoryConfig
      * @param string $type Flex type (directory name).
      * @param array $blueprint The whole blueprint: `title`, `description`, `icon`, `label`, `export`, `config`
      *                         and `form.fields` are read, everything else is ignored.
+     * @param bool|null $derivePermissions Whether to add the generated `flex.<type>` group; null decides from the
+     *                                     blueprint with {@see derivesPermissions()}.
      * @return array The `config` array with every missing default filled in.
      */
-    public static function normalize(string $type, array $blueprint): array
+    public static function normalize(string $type, array $blueprint, ?bool $derivePermissions = null): array
     {
         $config = is_array($blueprint['config'] ?? null) ? $blueprint['config'] : [];
-        $derivePermissions = static::derivesPermissions($blueprint);
+        $derivePermissions ??= static::derivesPermissions($blueprint);
 
         $title = is_string($blueprint['title'] ?? null) && $blueprint['title'] !== '' ? $blueprint['title'] : ucfirst($type);
         $fields = static::flattenFields(is_array($blueprint['form']['fields'] ?? null) ? $blueprint['form']['fields'] : []);
@@ -66,12 +68,24 @@ final class FlexDirectoryConfig
 
         $admin = isset($config['admin']) && is_array($config['admin']) ? $config['admin'] : [];
 
-        // One spelling: `admin.views.<view>` is copied to `admin.<view>` when only the old spelling exists.
+        // One spelling: `admin.views.<view>` is copied to `admin.<view>` when only the old spelling exists, and sits
+        // underneath a partial `admin.<view>` (what that block spells out wins, `fields` as a whole).
         // The `views` keys stay so code that reads them keeps working.
         foreach (['list', 'edit', 'configure'] as $view) {
-            if (!isset($admin[$view]) && isset($admin['views'][$view]) && is_array($admin['views'][$view])) {
-                $admin[$view] = $admin['views'][$view];
+            $legacy = $admin['views'][$view] ?? null;
+            if (!is_array($legacy)) {
+                continue;
             }
+            if (!isset($admin[$view]) || !is_array($admin[$view])) {
+                $admin[$view] = $legacy;
+                continue;
+            }
+
+            $merged = array_replace_recursive($legacy, $admin[$view]);
+            if (isset($admin[$view]['fields'])) {
+                $merged['fields'] = $admin[$view]['fields'];
+            }
+            $admin[$view] = $merged;
         }
 
         if ($derivePermissions) {
@@ -117,10 +131,11 @@ final class FlexDirectoryConfig
         }
 
         // Menu: only when the blueprint has no `admin.menu` at all, so an explicit (or empty) menu is respected.
-        if (!array_key_exists('menu', $admin)) {
+        // A partial `admin.menu.list` block keeps what it spells out and gets the missing keys filled in.
+        if (!array_key_exists('menu', $admin) || (is_array($admin['menu']) && is_array($admin['menu']['list'] ?? null))) {
             $permissions = is_array($admin['permissions'] ?? null) ? $admin['permissions'] : [];
             $prefix = $permissions ? (string)array_key_first($permissions) : 'admin.flex-object';
-            $admin['menu']['list'] = [
+            $admin['menu']['list'] = ($admin['menu']['list'] ?? []) + [
                 'route' => "/{$type}",
                 'title' => $title,
                 'icon' => static::normalizeIcon($blueprint['icon'] ?? null) ?? 'fa-list',
