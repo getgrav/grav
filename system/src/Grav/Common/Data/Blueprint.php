@@ -17,7 +17,9 @@ use Grav\Common\Security;
 use Grav\Common\Twig\Sandbox\SandboxConfig;
 use Grav\Common\User\Interfaces\UserInterface;
 use Grav\Common\Utils;
+use Grav\Framework\File\Formatter\YamlFormatter;
 use RocketTheme\Toolbox\Blueprints\BlueprintForm;
+use RocketTheme\Toolbox\File\YamlFile;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
 use RuntimeException;
 use function call_user_func_array;
@@ -60,6 +62,9 @@ class Blueprint extends BlueprintForm
 
     /** @var array */
     protected $handlers = [];
+
+    /** @var bool Whether loadFile() reads/writes per-file compiled YAML caches (cache/compiled/files). */
+    protected $useCompiledCache = true;
 
     /**
      * Whether this blueprint's own field definitions came from a source the site
@@ -754,6 +759,19 @@ class Blueprint extends BlueprintForm
     }
 
     /**
+     * Control whether loadFile() uses the per-file compiled YAML cache.
+     *
+     * @param bool $use
+     * @return $this
+     */
+    public function setUseCompiledCache(bool $use = true)
+    {
+        $this->useCompiledCache = $use;
+
+        return $this;
+    }
+
+    /**
      * @param string $filename
      * @return array
      */
@@ -768,7 +786,19 @@ class Blueprint extends BlueprintForm
             $this->trusted = false;
         }
 
-        $file = CompiledYamlFile::instance($filename);
+        if ($this->useCompiledCache) {
+            $file = CompiledYamlFile::instance($filename);
+            $content = (array)$file->content();
+            $file->free();
+
+            return $content;
+        }
+
+        $file = YamlFile::instance($filename);
+        if (function_exists('yaml_parse') && $file->setting('native', true)
+            && YamlFormatter::hasBooleanLikeKey((string)$file->raw())) {
+            $file->settings(['native' => false]);
+        }
         $content = (array)$file->content();
         $file->free();
 

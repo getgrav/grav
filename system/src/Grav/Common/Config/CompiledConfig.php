@@ -15,6 +15,9 @@ use Grav\Common\Grav;
 use Grav\Framework\File\Formatter\YamlFormatter;
 use RocketTheme\Toolbox\File\YamlFile;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
+use function array_keys;
+use function array_slice;
+use function count;
 use function function_exists;
 use function is_array;
 use function is_callable;
@@ -148,14 +151,16 @@ class CompiledConfig extends CompiledBase
         if ($this->scopedBlueprints && !$this->withDefaults) {
             $old = $this->object->get($name, null, '/');
             if (is_array($old)) {
-                $hasOverlap = false;
+                $needsBlueprint = false;
                 foreach ($content as $k => $v) {
-                    if (is_array($v) && isset($old[$k]) && is_array($old[$k])) {
-                        $hasOverlap = true;
+                    if (is_array($v) && isset($old[$k]) && is_array($old[$k])
+                        && !self::mergeEqualsReplacement($old[$k], $v)
+                    ) {
+                        $needsBlueprint = true;
                         break;
                     }
                 }
-                if (!$hasOverlap) {
+                if (!$needsBlueprint) {
                     $this->object->set($name, array_replace($old, $content), '/');
 
                     return;
@@ -209,10 +214,48 @@ class CompiledConfig extends CompiledBase
         $schema = (new BlueprintSchema())->setTypes($types);
 
         if ($bpFiles) {
-            $blueprint = new Blueprint($bpFiles);
+            $blueprint = (new Blueprint($bpFiles))->setUseCompiledCache(false);
             $schema->embed($name, $blueprint->load()->toArray(), '/', true);
         }
 
         return $this->sectionBlueprints[$name] = $schema;
+    }
+
+    /**
+     * Check whether BlueprintSchema::mergeArrays($old, $new, $rules) is guaranteed to
+     * return a result identical (===) to $new regardless of what blueprint rules exist.
+     *
+     * mergeArrays() starts from $old and overwrites keys from $new in $new's order,
+     * recursing only when both sides are arrays and the blueprint marks a container.
+     * If $old's keys are an exact prefix of $new's keys and every overlapping sub-array
+     * also satisfies this property, both recursion and replacement produce $new verbatim.
+     *
+     * @param array $old
+     * @param array $new
+     * @return bool
+     */
+    private static function mergeEqualsReplacement(array $old, array $new): bool
+    {
+        if ($old === $new || $old === []) {
+            return true;
+        }
+
+        $oldCount = count($old);
+        if (count($new) < $oldCount) {
+            return false;
+        }
+
+        if (array_slice(array_keys($new), 0, $oldCount) !== array_keys($old)) {
+            return false;
+        }
+
+        foreach ($old as $k => $oldVal) {
+            $newVal = $new[$k];
+            if (is_array($oldVal) && is_array($newVal) && !self::mergeEqualsReplacement($oldVal, $newVal)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
