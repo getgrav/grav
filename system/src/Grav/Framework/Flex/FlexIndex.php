@@ -297,6 +297,48 @@ class FlexIndex extends ObjectIndex implements FlexIndexInterface
     }
 
     /**
+     * Load the objects that relation fields of every member point at, one batch per target directory, so `related()`
+     * on the members reads from memory afterwards. The keys are read from the index entries, the members are not
+     * loaded (unless the directory keeps no index fields). Unknown names are ignored.
+     *
+     * @param string ...$names Relation names (dotted field names).
+     * @return static
+     */
+    public function preloadRelated(string ...$names)
+    {
+        $directory = $this->getFlexDirectory();
+        $relations = [];
+        foreach ($names as $name) {
+            $relation = $directory->getRelation($name);
+            if (null !== $relation) {
+                $relations[] = $relation;
+            }
+        }
+        if (!$relations) {
+            return $this;
+        }
+
+        $fields = array_map(static fn(FlexRelation $relation): string => $relation->field, $relations);
+        if (!$this->isIndexOnly($fields)) {
+            $this->loadCollection()->preloadRelated(...$names);
+
+            return $this;
+        }
+
+        $keys = [];
+        foreach ($relations as $relation) {
+            foreach ($this->getIndexMap($relation->field) as $value) {
+                foreach (FlexRelation::keysFromValue($value, $relation->multiple) as $key) {
+                    $keys[$relation->targetType][$key] = true;
+                }
+            }
+        }
+        FlexCollection::loadRelatedKeys($keys);
+
+        return $this;
+    }
+
+    /**
      * Whether every field is an index field of the directory that the entries carry.
      *
      * @param array $fields

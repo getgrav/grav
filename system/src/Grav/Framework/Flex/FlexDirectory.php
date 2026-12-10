@@ -94,8 +94,10 @@ class FlexDirectory implements FlexDirectoryInterface
 
     /** @var bool True when the permission group was generated because the blueprint has no `config.admin`. */
     private $derivedPermissions = false;
-    /** @var array<string,bool>|null */
-    private $relationFields;
+    /** @var array<string,FlexRelation>|null */
+    private $relations;
+    /** @var string|false|null Label template, false when the directory has none. */
+    private $labelTemplate;
 
     /**
      * FlexDirectory constructor.
@@ -226,18 +228,129 @@ class FlexDirectory implements FlexDirectoryInterface
      */
     public function getRelationFields(): array
     {
-        if (null === $this->relationFields) {
-            $list = [];
-            foreach ((array)$this->getConfig('relationships', []) as $relationship) {
-                $field = is_array($relationship) ? ($relationship['field'] ?? null) : null;
-                if (is_string($field) && $field !== '' && !empty($relationship['type'])) {
-                    $list[$field] = ($relationship['cardinality'] ?? 'to-one') === 'to-many';
-                }
-            }
-            $this->relationFields = $list;
+        $list = [];
+        foreach ($this->getRelations() as $relation) {
+            $list[$relation->field] = $relation->multiple;
         }
 
-        return $this->relationFields;
+        return $list;
+    }
+
+    /**
+     * Forward relations of the directory (its relation fields), keyed by name.
+     *
+     * @return array<string,FlexRelation>
+     */
+    public function getRelations(): array
+    {
+        if (null === $this->relations) {
+            $list = [];
+            foreach ((array)$this->getConfig('relationships', []) as $name => $config) {
+                $relation = FlexRelation::fromConfig($this->type, (string)$name, $config);
+                if ($relation) {
+                    $list[$relation->name] = $relation;
+                }
+            }
+            $this->relations = $list;
+        }
+
+        return $this->relations;
+    }
+
+    /**
+     * @param string $name
+     * @return FlexRelation|null
+     */
+    public function getRelation(string $name): ?FlexRelation
+    {
+        return $this->getRelations()[$name] ?? null;
+    }
+
+    /**
+     * Display name of an object, as relations show it. Plain string substitution, never Twig, so it is cheap enough
+     * for every row:
+     *
+     * 1. the blueprint's top-level `label`, else `admin.edit.title.template` when it only uses
+     *    `{{ object.field ?? 'fallback' }}` placeholders (with filters, which are ignored; dotted fields work);
+     * 2. else the value of the `admin.list.title` field;
+     * 3. else the object's key.
+     *
+     * @param FlexObjectInterface $object
+     * @return string
+     */
+    public function getObjectLabel(FlexObjectInterface $object): string
+    {
+        if (null === $this->labelTemplate) {
+            $template = $this->getBlueprintInternal()->get('label');
+            if (!is_string($template) || trim($template) === '') {
+                $template = $this->getConfig('admin.edit.title.template');
+            }
+            $this->labelTemplate = is_string($template) && static::isLabelTemplate($template) ? $template : false;
+        }
+
+        $label = $this->labelTemplate !== false ? static::renderLabel($this->labelTemplate, $object) : '';
+        if ($label === '') {
+            $field = $this->getConfig('admin.list.title');
+            if (is_string($field) && $field !== '') {
+                $value = $object->getNestedProperty($field);
+                $label = is_scalar($value) && !is_bool($value) ? trim((string)$value) : '';
+            }
+        }
+
+        return $label !== '' ? $label : (string)$object->getKey();
+    }
+
+    /** Placeholder of an object label: `{{ object.field ?? 'fallback' | filter }}`. */
+    private const LABEL_PLACEHOLDER = '/\{\{\s*object\.([\w.]+)\s*(?:\?\?\s*\'([^\']*)\')?\s*(?:\|\s*\w+\s*)*\}\}/';
+
+    /**
+     * Whether a template only uses label placeholders (see {@see getObjectLabel()}).
+     *
+     * @param string $template
+     * @return bool
+     */
+    public static function isLabelTemplate(string $template): bool
+    {
+        $rest = preg_replace(self::LABEL_PLACEHOLDER, '', $template, -1, $count);
+
+        return $count > 0 && is_string($rest) && !str_contains($rest, '{{') && !str_contains($rest, '{%') && !str_contains($rest, '{#');
+    }
+
+    /**
+     * Render a label template against an object. Empty when no placeholder has a value or a fallback, so literal
+     * separators alone (`, `) never become a label.
+     *
+     * @param string $template
+     * @param FlexObjectInterface $object
+     * @return string
+     */
+    public static function renderLabel(string $template, FlexObjectInterface $object): string
+    {
+        $resolved = false;
+        $label = preg_replace_callback(self::LABEL_PLACEHOLDER, static function (array $match) use ($object, &$resolved): string {
+            $value = $object->getNestedProperty($match[1]);
+            if (is_scalar($value) && !is_bool($value) && (string)$value !== '') {
+                $resolved = true;
+
+                return (string)$value;
+            }
+
+            $fallback = $match[2] ?? '';
+            if ($fallback === '') {
+                return '';
+            }
+            $resolved = true;
+            if (preg_match('/^[A-Z][A-Z0-9_]*(\.[A-Z0-9_]+)+$/', $fallback)) {
+                $translated = Grav::instance()['language']->translate($fallback);
+                if (is_string($translated) && $translated !== '') {
+                    return $translated;
+                }
+            }
+
+            return $fallback;
+        }, $template);
+
+        return $resolved && is_string($label) ? trim($label) : '';
     }
 
     /**

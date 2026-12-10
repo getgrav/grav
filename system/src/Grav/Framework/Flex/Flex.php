@@ -31,6 +31,8 @@ class Flex implements FlexInterface
     protected $config;
     /** @var FlexDirectory[] */
     protected $types;
+    /** @var FlexRelation[]|null Forward relations of the enabled directories, built on first use. */
+    protected $relations;
 
     /**
      * Flex constructor.
@@ -65,6 +67,7 @@ class Flex implements FlexInterface
         $config = array_replace_recursive(['enabled' => true], $this->config, $config);
 
         $this->types[$type] = new FlexDirectory($type, $blueprint, $config);
+        $this->relations = null;
 
         return $this;
     }
@@ -76,6 +79,7 @@ class Flex implements FlexInterface
     public function addDirectory(FlexDirectory $directory)
     {
         $this->types[$directory->getFlexType()] = $directory;
+        $this->relations = null;
 
         return $this;
     }
@@ -116,6 +120,69 @@ class Flex implements FlexInterface
     public function getDirectory(string $type): ?FlexDirectory
     {
         return $this->types[$type] ?? null;
+    }
+
+    /**
+     * Forward relations (relation fields) of the enabled directories, or of one type.
+     *
+     * @param string|null $type
+     * @return FlexRelation[]
+     */
+    public function getRelations(?string $type = null): array
+    {
+        if (null === $this->relations) {
+            $list = [];
+            foreach ($this->types as $directory) {
+                if (!$directory->isEnabled()) {
+                    continue;
+                }
+                try {
+                    foreach ($directory->getRelations() as $relation) {
+                        $list[] = $relation;
+                    }
+                } catch (\Exception $e) {
+                    // A directory with a broken blueprint has no relations to offer; it reports its own error on use.
+                    Grav::instance()['debugger']->addException($e);
+                }
+            }
+            $this->relations = $list;
+        }
+
+        if (null === $type) {
+            return $this->relations;
+        }
+
+        return array_values(array_filter($this->relations, static fn(FlexRelation $relation): bool => $relation->sourceType === $type));
+    }
+
+    /**
+     * Every relation pointing at a type, hidden ones (`inverse: false`) included.
+     *
+     * @param string $targetType
+     * @return FlexRelation[]
+     */
+    public function getRelationsTo(string $targetType): array
+    {
+        return array_values(array_filter($this->getRelations(), static fn(FlexRelation $relation): bool => $relation->targetType === $targetType));
+    }
+
+    /**
+     * Reverse relations of a type, keyed by their inverse name. Hidden relations (`inverse: false`) are left out;
+     * when two relations claim the same name (a doctor error), the first one keeps it.
+     *
+     * @param string $targetType
+     * @return array<string,FlexRelation>
+     */
+    public function getInverseRelations(string $targetType): array
+    {
+        $list = [];
+        foreach ($this->getRelationsTo($targetType) as $relation) {
+            if (null !== $relation->inverse && !isset($list[$relation->inverse])) {
+                $list[$relation->inverse] = $relation;
+            }
+        }
+
+        return $list;
     }
 
     /**

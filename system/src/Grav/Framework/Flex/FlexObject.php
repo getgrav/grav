@@ -24,7 +24,10 @@ use Grav\Framework\ContentBlock\HtmlBlock;
 use Grav\Framework\Flex\Interfaces\FlexAuthorizeInterface;
 use Grav\Framework\Flex\Interfaces\FlexFormInterface;
 use Grav\Framework\Flex\Traits\FlexAuthorizeTrait;
+use Grav\Framework\Flex\Interfaces\FlexCollectionInterface;
+use Grav\Framework\Flex\Interfaces\FlexIndexInterface;
 use Grav\Framework\Flex\Traits\FlexRelatedDirectoryTrait;
+use Grav\Framework\Flex\Traits\FlexRelationshipsTrait;
 use Grav\Framework\Object\Access\NestedArrayAccessTrait;
 use Grav\Framework\Object\Access\NestedPropertyTrait;
 use Grav\Framework\Object\Access\OverloadedPropertyTrait;
@@ -62,6 +65,7 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
     use NestedArrayAccessTrait;
     use FlexAuthorizeTrait;
     use FlexRelatedDirectoryTrait;
+    use FlexRelationshipsTrait;
     /** @var FlexFormInterface[] */
     private $_forms = [];
     /** @var Blueprint[] */
@@ -863,6 +867,122 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
         $this->triggerEvent('onAfterDelete');
 
         return $this;
+    }
+
+    /**
+     * Identifiers for a relation, used by {@see getRelationships()}: one `FlexIdentifier` (or null) for a single
+     * relation, a list in stored order for a multiple one.
+     *
+     * @param string $name
+     * @return FlexIdentifier|FlexIdentifier[]|null
+     * @internal
+     */
+    public function initRelationship(string $name)
+    {
+        $relation = $this->getFlexDirectory()->getRelation($name);
+        if (null === $relation) {
+            throw new \InvalidArgumentException(sprintf('%s: Relationship %s does not exist', $this->getFlexType(), $name));
+        }
+
+        $list = [];
+        foreach ($this->getRelationKeys($name) as $key) {
+            $list[] = new FlexIdentifier($key, $relation->targetType, 'key');
+        }
+
+        return $relation->multiple ? $list : ($list[0] ?? null);
+    }
+
+    /**
+     * Keys a relation field of this object holds, in stored order.
+     *
+     * @param string $name Relation name (the dotted field name).
+     * @return string[]
+     */
+    public function getRelationKeys(string $name): array
+    {
+        $relation = $this->getRelationOrFail($name);
+
+        return FlexRelation::keysFromValue($this->getNestedProperty($relation->field), $relation->multiple);
+    }
+
+    /**
+     * The object a relation field points at (single relation), or the objects in stored order (multiple relation).
+     * Missing keys are skipped. All keys are loaded in one batch; after `preloadRelated()` on a collection this reads
+     * from memory. Outside the admin the target directory's `site.filter`s apply, as in `getCollection()`.
+     *
+     * Permissions are not checked here, as with `$directory->getObject()`: PHP and Twig are trusted code.
+     *
+     * @param string $name Relation name (the dotted field name).
+     * @return FlexObjectInterface|FlexCollectionInterface|null
+     */
+    public function related(string $name)
+    {
+        $relation = $this->getRelationOrFail($name);
+        $keys = $this->getRelationKeys($name);
+
+        /** @var Flex $flex */
+        $flex = Grav::instance()['flex'];
+        $target = $flex->getDirectory($relation->targetType);
+        if (null === $target) {
+            return null;
+        }
+
+        $collection = $target->getCollection($keys, 'key');
+        if ($collection instanceof FlexIndexInterface) {
+            $collection = $collection->getCollection();
+        }
+        // Keep the stored order whatever the site filters did.
+        $collection = $collection->select($keys);
+
+        if (!$relation->multiple) {
+            return $keys ? $collection->get($keys[0]) : null;
+        }
+
+        return $collection;
+    }
+
+    /**
+     * The objects pointing at this one through a reverse relation, read from the source index (no objects are
+     * loaded when the field is an index field). Outside the admin the source directory's `site.filter`s apply.
+     *
+     * @param string $inverse Inverse name: the relation's `inverse`, by default the source type (`books`).
+     * @return FlexIndexInterface
+     */
+    public function referencedBy(string $inverse): FlexIndexInterface
+    {
+        /** @var Flex $flex */
+        $flex = Grav::instance()['flex'];
+        $relations = $flex->getInverseRelations($this->getFlexType());
+        $relation = $relations[$inverse] ?? null;
+        $source = $relation ? $flex->getDirectory($relation->sourceType) : null;
+        if (null === $relation || null === $source) {
+            throw new \InvalidArgumentException(sprintf('%s: No relation "%s" points at this type; valid names: %s', $this->getFlexType(), $inverse, $relations ? implode(', ', array_keys($relations)) : 'none'));
+        }
+
+        $index = $source->getIndex()->filterBy([$relation->field => $this->getKey()]);
+        if (!Utils::isAdminPlugin()) {
+            foreach ((array)$source->getConfig('site.filter', []) as $filter) {
+                $index = $index->{$filter}();
+            }
+        }
+
+        return $index->getIndex();
+    }
+
+    /**
+     * @param string $name
+     * @return FlexRelation
+     */
+    protected function getRelationOrFail(string $name): FlexRelation
+    {
+        $directory = $this->getFlexDirectory();
+        $relation = $directory->getRelation($name);
+        if (null === $relation) {
+            $names = array_keys($directory->getRelations());
+            throw new \InvalidArgumentException(sprintf('%s: Relation "%s" does not exist; valid names: %s', $this->getFlexType(), $name, $names ? implode(', ', $names) : 'none'));
+        }
+
+        return $relation;
     }
 
     /**

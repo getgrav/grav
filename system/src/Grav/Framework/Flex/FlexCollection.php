@@ -203,6 +203,57 @@ class FlexCollection extends ObjectCollection implements FlexCollectionInterface
     }
 
     /**
+     * Load the objects that relation fields of every member point at, one batch per target directory, so `related()`
+     * on the members reads from memory afterwards. Unknown names are ignored.
+     *
+     * @param string ...$names Relation names (dotted field names).
+     * @return static
+     */
+    public function preloadRelated(string ...$names)
+    {
+        $directory = $this->getFlexDirectory();
+        $keys = [];
+        foreach ($names as $name) {
+            $relation = $directory->getRelation($name);
+            if (null === $relation) {
+                continue;
+            }
+            foreach ($this->getElements() as $object) {
+                foreach (FlexRelation::keysFromValue($object->getNestedProperty($relation->field), $relation->multiple) as $key) {
+                    $keys[$relation->targetType][$key] = true;
+                }
+            }
+        }
+
+        static::loadRelatedKeys($keys);
+
+        return $this;
+    }
+
+    /**
+     * Load the objects of `[type => [key => true]]` in one batch per type.
+     *
+     * @param array<string,array<string,bool>> $keys
+     * @return void
+     * @internal
+     */
+    public static function loadRelatedKeys(array $keys): void
+    {
+        if (!$keys) {
+            return;
+        }
+
+        /** @var Flex $flex */
+        $flex = Grav::instance()['flex'];
+        foreach ($keys as $type => $list) {
+            $target = $flex->getDirectory($type);
+            if ($target && $list) {
+                $target->getIndex(array_map('strval', array_keys($list)), 'key')->getCollection();
+            }
+        }
+    }
+
+    /**
      * The match rule of filterBy(), shared by the collection and the index: a stored list matches when it contains
      * the value, anything else has to be identical (`===`). Relation fields compare their keys as strings.
      *

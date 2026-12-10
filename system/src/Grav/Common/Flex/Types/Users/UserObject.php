@@ -39,7 +39,6 @@ use Grav\Framework\Filesystem\Filesystem;
 use Grav\Framework\Flex\Flex;
 use Grav\Framework\Flex\FlexDirectory;
 use Grav\Framework\Flex\Traits\FlexMediaTrait;
-use Grav\Framework\Flex\Traits\FlexRelationshipsTrait;
 use Grav\Framework\Form\FormFlashFile;
 use Grav\Framework\Media\MediaIdentifier;
 use Grav\Framework\Media\UploadedMediaObject;
@@ -81,7 +80,6 @@ class UserObject extends FlexObject implements UserInterface, Countable
     }
     use UserTrait;
     use UserObjectLegacyTrait;
-    use FlexRelationshipsTrait;
 
     /** @var Closure|null */
     static public $authorizeCallable;
@@ -793,7 +791,7 @@ class UserObject extends FlexObject implements UserInterface, Countable
                 return $this->buildMediaObject('avatar', basename($this->getAvatarUrl()), $this->getAvatarImage());
         }
 
-        throw new \InvalidArgumentException(sprintf('%s: Relationship %s does not exist', $this->getFlexType(), $name));
+        return parent::initRelationship($name);
     }
 
     /**
