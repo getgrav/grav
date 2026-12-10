@@ -208,4 +208,52 @@ class PerformanceOptimizationsTest extends \PHPUnit\Framework\TestCase
             @rmdir($root);
         }
     }
+
+    public function testTwigProcessStringNoSyntaxFastPathAndCrlfNormalization(): void
+    {
+        $grav = \Grav\Common\Grav::instance();
+        $twig = new \Grav\Common\Twig\Twig($grav);
+        $loaderArray = new \Twig\Loader\ArrayLoader([]);
+        $prop = new \ReflectionProperty(\Grav\Common\Twig\Twig::class, 'loaderArray');
+        $prop->setValue($twig, $loaderArray);
+        $twig->twig = new \Grav\Common\Twig\TwigEnvironment($loaderArray);
+
+        // Empty and plain HTML strings return unchanged without registering/compiling @Var: templates
+        self::assertSame('', $twig->processString(''));
+        self::assertSame('<p>Hello World</p>', $twig->processString('<p>Hello World</p>'));
+        self::assertSame("line1\nline2\nline3", $twig->processString("line1\r\nline2\rline3"));
+        self::assertSame('<p>Plain</p>', $twig->processTemplateString('<p>Plain</p>'));
+        self::assertFalse($loaderArray->exists('@Var:<p>Hello World</p>'));
+        self::assertFalse($loaderArray->exists('@Template:<p>Plain</p>'));
+
+        // Strings with actual Twig delimiters still render normally
+        self::assertSame('Hello Grav', $twig->processString('Hello {{ name }}', ['name' => 'Grav']));
+        self::assertSame('OK', $twig->processString('{% if true %}OK{% endif %}'));
+        self::assertSame('ab', $twig->processString('a{# comment #}b'));
+        self::assertSame('Trusted 42', $twig->processTemplateString('Trusted {{ n }}', ['n' => 42]));
+    }
+
+    public function testTwigEnvironmentCachesEscaperExtensionShim(): void
+    {
+        $env = new \Grav\Common\Twig\TwigEnvironment(new \Twig\Loader\ArrayLoader([]));
+        $first = $env->getExtension(\Twig\Extension\EscaperExtension::class);
+        $second = $env->getExtension(\Twig\Extension\EscaperExtension::class);
+
+        self::assertSame($first, $second);
+    }
+
+    public function testDeferredNodeVisitorSkippableHandlesDeferredAndEmbeds(): void
+    {
+        $env = new \Twig\Environment(new \Twig\Loader\ArrayLoader([
+            'plain.twig' => '{% block a %}A{% endblock %}',
+            'deferred.twig' => '{% block head deferred %}{{ x }}{% endblock %}{% set x = "AFTER" %}',
+            'embed_base.twig' => '[{% block slot %}{% endblock %}]',
+            'embed.twig' => '{% embed "embed_base.twig" %}{% block slot deferred %}{{ y }}{% endblock %}{% set y = "EMB" %}{% endembed %}',
+        ]));
+        $env->addExtension(new \Twig\DeferredExtension\DeferredExtension());
+
+        self::assertSame('A', $env->render('plain.twig'));
+        self::assertSame('AFTER', $env->render('deferred.twig'));
+        self::assertSame('[EMB]', $env->render('embed.twig'));
+    }
 }
