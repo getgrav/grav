@@ -28,6 +28,7 @@ use Grav\Framework\Flex\Interfaces\FlexDirectoryInterface;
 use Grav\Framework\Flex\Interfaces\FlexFormInterface;
 use Grav\Framework\Flex\Interfaces\FlexIndexInterface;
 use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
+use Grav\Framework\Flex\Interfaces\FlexQueryableStorageInterface;
 use Grav\Framework\Flex\Interfaces\FlexStorageInterface;
 use Grav\Framework\Flex\Storage\SimpleStorage;
 use Grav\Framework\Flex\Traits\FlexAuthorizeTrait;
@@ -194,6 +195,7 @@ class FlexDirectory implements FlexDirectoryInterface
                 'icon' => $blueprint->get('icon'),
                 'label' => $blueprint->get('label'),
                 'export' => $blueprint->get('export'),
+                'storage' => $blueprint->get('storage'),
                 'config' => $config,
                 'form' => ['fields' => $blueprint->fields()],
             ];
@@ -597,6 +599,11 @@ class FlexDirectory implements FlexDirectoryInterface
     public function getIndex(?array $keys = null, ?string $keyField = null): FlexIndexInterface
     {
         $keyField ??= '';
+        if (null !== $keys && $this->usesPartialIndex($keyField)) {
+            // A queryable storage reads the entries of these keys only, instead of every entry.
+            return $this->loadPartialIndex($keys, $keyField);
+        }
+
         $index = $this->indexes[$keyField] ?? $this->loadIndex($keyField);
         $index = clone $index;
 
@@ -624,9 +631,120 @@ class FlexDirectory implements FlexDirectoryInterface
         }
 
         $keyField ??= '';
+        if ($this->usesPartialIndex($keyField)) {
+            // A queryable storage reads the entry of this key only, instead of every entry.
+            return $this->loadPartialIndex([$key], $keyField)->get($key);
+        }
+
         $index = $this->indexes[$keyField] ?? $this->loadIndex($keyField);
 
         return $index->get($key);
+    }
+
+    /**
+     * Ask the storage for the keys matching a query, when it can answer queries itself (a database).
+     *
+     * Returns null when the storage isn't queryable or can't answer this query exactly: the caller then uses the
+     * full index (`getIndex()->filterBy()...`), which gives the same keys. Otherwise the index holds the result keys
+     * in result order, keyed by `key` as {@see getIndex()} is, and {@see FlexIndex::getQueryTotal()} gives the
+     * number of matches before offset and limit when the query asked for it.
+     *
+     * Permissions are not checked here, as in {@see getIndex()}: callers build the query from what their own checks
+     * allow.
+     *
+     * @param FlexStorageQuery $query
+     * @return FlexIndexInterface|null
+     * @phpstan-return FlexIndexInterface<FlexObjectInterface>|null
+     * @since 2.2.43
+     */
+    public function queryIndex(FlexStorageQuery $query): ?FlexIndexInterface
+    {
+        if (!$this->hasQueryableStorage()) {
+            return null;
+        }
+
+        $storage = $this->getStorage();
+        if (!$storage instanceof FlexQueryableStorageInterface) {
+            return null;
+        }
+
+        $result = $storage->query($query);
+        if (null === $result) {
+            return null;
+        }
+
+        $index = $this->loadPartialIndex($result->keys, '');
+        if ($index instanceof FlexIndex) {
+            $index->setQueryTotal($result->total);
+        }
+
+        return $index;
+    }
+
+    /**
+     * Whether the storage answers queries itself ({@see FlexQueryableStorageInterface}). Read from the configured
+     * class until the storage exists, so asking never creates the storage.
+     *
+     * @return bool
+     */
+    protected function hasQueryableStorage(): bool
+    {
+        if (null !== $this->storage) {
+            return $this->storage instanceof FlexQueryableStorageInterface;
+        }
+
+        $class = $this->getConfig('data.storage.class');
+
+        return is_string($class) && is_a($class, FlexQueryableStorageInterface::class, true);
+    }
+
+    /**
+     * Whether keys looked up by this key field load only their own entries: the storage is queryable, the full
+     * index isn't in memory already, and the key field is the object key (which is the storage key there).
+     *
+     * @param string $keyField
+     * @return bool
+     */
+    protected function usesPartialIndex(string $keyField): bool
+    {
+        return !isset($this->indexes['storage_key'])
+            && in_array($keyField, ['', 'key', 'storage_key'], true)
+            && $this->hasQueryableStorage();
+    }
+
+    /**
+     * An index of the given keys only, in the order given, built from the storage metadata of those keys (missing
+     * keys are left out). When the full index is in memory already, it is selected from that one instead.
+     * Never kept as the directory's index.
+     *
+     * @param array $keys
+     * @param string $keyField
+     * @return FlexIndexInterface
+     * @phpstan-return FlexIndexInterface<FlexObjectInterface>
+     */
+    protected function loadPartialIndex(array $keys, string $keyField): FlexIndexInterface
+    {
+        if (isset($this->indexes['storage_key'])) {
+            return $this->getIndex($keys, $keyField);
+        }
+
+        $keys = array_values(array_unique(array_map('strval', $keys)));
+        $meta = $keys ? $this->getStorage()->getMetaData($keys) : [];
+
+        $entries = [];
+        foreach ($keys as $key) {
+            $entry = $meta[$key] ?? null;
+            if (is_array($entry)) {
+                $entries[$key] = $entry;
+            }
+        }
+
+        $index = $this->createIndex($entries, 'storage_key');
+        if ($keyField !== 'storage_key') {
+            $index = $index->withKeyField($keyField ?: null);
+        }
+
+        return $index;
     }
 
     /**
@@ -645,7 +763,10 @@ class FlexDirectory implements FlexDirectoryInterface
                 /** @var Cache $gravCache */
                 $gravCache = $grav['cache'];
                 $config = $this->getConfig('object.cache.' . $namespace);
-                if (empty($config['enabled'])) {
+                // A queryable storage keeps its rows in a database other servers may write to, and reading them is
+                // a cheap query: a persistent index or object cache would only add staleness.
+                $memoryOnly = ($namespace === 'index' || $namespace === 'object') && $this->hasQueryableStorage();
+                if ($memoryOnly || empty($config['enabled'])) {
                     $cache = new MemoryCache('flex-objects-' . $this->getFlexType());
                     $cache->setValidation(false);
                 } else {
@@ -688,6 +809,12 @@ class FlexDirectory implements FlexDirectoryInterface
      */
     protected function getStorageCacheKey(Cache $cache): string
     {
+        $storage = $this->getStorage();
+        if ($storage instanceof FlexQueryableStorageInterface) {
+            // Not filesystem based: the storage names where its rows live.
+            return $cache->getSharedKey() . '-' . substr(md5($storage->getStorageId()), 0, 8);
+        }
+
         /** @var UniformResourceLocator $locator */
         $locator = Grav::instance()['locator'];
 
@@ -1038,7 +1165,15 @@ class FlexDirectory implements FlexDirectoryInterface
             }
 
             if ($fetched) {
-                $index = $this->loadIndex('storage_key');
+                // A queryable storage checks the cached objects against the metadata of these keys, not the full index.
+                $storage = $this->getStorage();
+                $meta = null;
+                $index = null;
+                if (!isset($this->indexes['storage_key']) && $storage instanceof FlexQueryableStorageInterface) {
+                    $meta = $storage->getMetaData(array_map('strval', array_keys($fetched)));
+                } else {
+                    $index = $this->loadIndex('storage_key');
+                }
 
                 // Make sure cached objects are up to date: compare against index checksum/timestamp.
                 /**
@@ -1051,8 +1186,8 @@ class FlexDirectory implements FlexDirectoryInterface
                     } else {
                         $objectMeta = $value['__META'] ?? [];
                     }
-                    $indexMeta = $index->getMetaData($key);
-                    if (!$indexMeta && ($pos = strpos($key, '|')) !== false) {
+                    $indexMeta = $index ? $index->getMetaData($key) : (array)($meta[$key] ?? []);
+                    if (!$indexMeta && $index && ($pos = strpos($key, '|')) !== false) {
                         // A translated page key (`folder|template.lang`) is not in the index: the folder's
                         // entry is, and its checksum covers every file in the folder, translations included.
                         $indexMeta = $index->getMetaData(substr($key, 0, $pos));
@@ -1090,9 +1225,12 @@ class FlexDirectory implements FlexDirectoryInterface
             return;
         }
         // The index class by name: getIndex() would build the index once more when none is in memory.
-        /** @phpstan-var class-string<FlexIndexInterface> $className */
-        $className = $this->getIndexClass();
-        $className::loadEntriesFromStorage($this->getStorage());
+        // A queryable storage has no index file to bring up to date: its index is read on its next use.
+        if (!$this->hasQueryableStorage()) {
+            /** @phpstan-var class-string<FlexIndexInterface> $className */
+            $className = $this->getIndexClass();
+            $className::loadEntriesFromStorage($this->getStorage());
+        }
 
         $this->indexes = [];
         $this->objects = [];

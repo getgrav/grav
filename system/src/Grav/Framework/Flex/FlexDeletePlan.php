@@ -13,6 +13,7 @@ namespace Grav\Framework\Flex;
 
 use Grav\Common\Grav;
 use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
+use RocketTheme\Toolbox\Event\Event;
 use RuntimeException;
 use Throwable;
 use function count;
@@ -20,8 +21,8 @@ use function count;
 /**
  * What deleting a Flex object does to the objects that point at it, worked out before anything is written.
  *
- * For every relation pointing at the object's type (hidden ones included), the referring objects are found with an
- * index-only `filterBy()`:
+ * For every relation pointing at the object's type (hidden ones included), the referring objects are found by the
+ * source storage when it answers queries itself (a database), else with an index-only `filterBy()`:
  * - `cascade`: they are deleted too, and their own referrers are planned the same way (a visited set stops data
  *   cycles and self relations);
  * - `restrict`: they block the delete;
@@ -35,6 +36,10 @@ use function count;
  *
  * `FlexObject::delete()` runs the plan; this class is also how a caller (the API) checks a delete before running it.
  * Core delete plans don't check permissions; callers (the plugin API) do.
+ *
+ * Running a plan fires `onFlexDeletePlan` (`plan`, `object`) once, before anything is written, so a listener (the
+ * flex-objects trash) can see the whole delete with {@see getDeletes()} and {@see getNullifies()}. Cascaded deletes
+ * don't plan again, so they don't fire it.
  */
 final class FlexDeletePlan
 {
@@ -159,6 +164,30 @@ final class FlexDeletePlan
     }
 
     /**
+     * Every object the delete removes, the object itself first (depth 0), then the cascaded ones with their depth in
+     * the cascade (1 for the objects pointing at the object itself, and so on).
+     *
+     * @return list<array{type:string,key:string,depth:int}>
+     * @since 2.2.43
+     */
+    public function getDeletes(): array
+    {
+        return array_values($this->deletes);
+    }
+
+    /**
+     * Every object the delete updates, with the keys removed from each of its relations
+     * (`changes: [relation name => removed keys]`).
+     *
+     * @return list<array{type:string,key:string,changes:array<string,list<string>>}>
+     * @since 2.2.43
+     */
+    public function getNullifies(): array
+    {
+        return array_values($this->nullifies);
+    }
+
+    /**
      * Throw if the delete can't go ahead, without writing anything.
      *
      * @return void
@@ -193,6 +222,12 @@ final class FlexDeletePlan
     public function execute(): void
     {
         $this->check();
+
+        // Once per top-level delete, before anything is written: cascades don't plan (or run a plan) again.
+        $grav = Grav::instance();
+        if (isset($grav['events'])) {
+            $grav->fireEvent('onFlexDeletePlan', new Event(['plan' => $this, 'object' => $this->object]));
+        }
 
         if (!$this->flex || count($this->deletes) + count($this->nullifies) <= 1) {
             return;
@@ -441,7 +476,8 @@ final class FlexDeletePlan
     }
 
     /**
-     * Keys of the source objects whose relation field holds the key (index-only when the field is an index field).
+     * Keys of the source objects whose relation field holds the key: asked of the source storage when it answers
+     * queries itself, else read from the source index (index-only when the field is an index field).
      *
      * @param FlexRelation $relation
      * @param string $key
@@ -454,7 +490,10 @@ final class FlexDeletePlan
             return [];
         }
 
-        return array_map('strval', $source->getIndex()->filterBy([$relation->field => $key])->getKeys());
+        $index = $source->queryIndex(new FlexStorageQuery([['field' => $relation->field, 'op' => 'eq', 'value' => $key]]))
+            ?? $source->getIndex()->filterBy([$relation->field => $key]);
+
+        return array_map('strval', $index->getKeys());
     }
 
     /**

@@ -23,6 +23,7 @@ use Grav\Framework\Collection\CollectionInterface;
 use Grav\Framework\Flex\Interfaces\FlexCollectionInterface;
 use Grav\Framework\Flex\Interfaces\FlexIndexInterface;
 use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
+use Grav\Framework\Flex\Interfaces\FlexQueryableStorageInterface;
 use Grav\Framework\Flex\Interfaces\FlexStorageInterface;
 use Grav\Framework\Flex\Storage\AbstractFilesystemStorage;
 use Grav\Framework\Flex\Storage\SimpleStorage;
@@ -54,6 +55,8 @@ class FlexIndex extends ObjectIndex implements FlexIndexInterface
     private $_keyField = 'storage_key';
     /** @var array */
     private $_indexKeys;
+    /** @var int|null Matches of the storage query this index holds a page of, see {@see getQueryTotal()}. */
+    private $_queryTotal;
 
     /**
      * @param FlexDirectory $directory
@@ -95,11 +98,17 @@ class FlexIndex extends ObjectIndex implements FlexIndexInterface
      * fields. A subclass that only wraps this method (to filter or post-process the entries) gets the index fields
      * from the parent as any other directory.
      *
+     * A queryable storage (a database) gives its entries with the index fields already in them.
+     *
      * @param FlexStorageInterface $storage
      * @return array
      */
     public static function loadEntriesFromStorage(FlexStorageInterface $storage): array
     {
+        if ($storage instanceof FlexQueryableStorageInterface) {
+            return $storage->getExistingKeys();
+        }
+
         $fields = static::getStorageIndexFields($storage);
         if (!$fields || static::keepsOwnIndexFile()) {
             return $storage->getExistingKeys();
@@ -517,6 +526,28 @@ class FlexIndex extends ObjectIndex implements FlexIndexInterface
         }
 
         return $keys;
+    }
+
+    /**
+     * Number of objects matching the storage query this index came from, before its offset and limit, when the query
+     * asked for it ({@see FlexDirectory::queryIndex()}). Null on every other index, including the indexes filtered,
+     * sorted or sliced from this one.
+     *
+     * @return int|null
+     */
+    public function getQueryTotal(): ?int
+    {
+        return $this->_queryTotal;
+    }
+
+    /**
+     * @param int|null $total
+     * @return void
+     * @internal Set by {@see FlexDirectory::queryIndex()}.
+     */
+    public function setQueryTotal(?int $total): void
+    {
+        $this->_queryTotal = $total;
     }
 
     /**

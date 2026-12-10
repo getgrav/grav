@@ -10,6 +10,8 @@
 namespace Grav\Framework\Flex;
 
 use Grav\Framework\File\Formatter\YamlFormatter;
+use Grav\Framework\Flex\Interfaces\FlexQueryableStorageInterface;
+use Grav\Framework\Flex\Interfaces\FlexStorageInterface;
 use Grav\Framework\Flex\Storage\AbstractFilesystemStorage;
 use Grav\Framework\Flex\Storage\FolderStorage;
 use Grav\Framework\Flex\Storage\SimpleStorage;
@@ -30,7 +32,12 @@ use function is_string;
  * `config.relationships` entries and, with `index: true` fields, the index fields
  * of the storage.
  *
- * Pure functions only: no Grav instance, no file access.
+ * Storage can be picked by a registered type name (`storage: database`, see
+ * {@see registerStorageType()}), at the top level of the blueprint or in
+ * `config.data.storage`.
+ *
+ * Pure functions only: no Grav instance, no file access. The one piece of state
+ * is the registry of storage types, which plugins fill.
  */
 final class FlexDirectoryConfig
 {
@@ -55,6 +62,51 @@ final class FlexDirectoryConfig
     /** What a relation does to the objects pointing at a target that gets deleted. */
     public const ON_DELETE = ['restrict', 'nullify', 'cascade'];
 
+    /** Names a storage type can be registered under. */
+    public const STORAGE_TYPE_REGEX = '/^[a-z][a-z0-9_-]*$/';
+
+    /** Built-in types with index and storage classes of their own, which can't use a registered or queryable storage. */
+    public const OWN_STORAGE_TYPES = ['user-accounts', 'user-groups', 'pages'];
+
+    /** @var array<string,class-string<FlexStorageInterface>> Storage types by name, see {@see registerStorageType()}. */
+    private static array $storageTypes = [];
+
+    /**
+     * Register a storage type, so blueprints can pick the storage class by name: `storage: <name>` at the top level,
+     * or `data.storage: <name>` (or `{ type: <name>, options: {...} }`) in the config. The flex-objects plugin
+     * registers `database` this way, before it registers its directories.
+     *
+     * @param string $name Lowercase letters, digits, `-` and `_`, starting with a letter.
+     * @param string $class A class implementing {@see FlexStorageInterface}.
+     * @return void
+     * @throws InvalidArgumentException When the name or the class is not valid.
+     * @since 2.2.43
+     */
+    public static function registerStorageType(string $name, string $class): void
+    {
+        if (!preg_match(static::STORAGE_TYPE_REGEX, $name)) {
+            throw new InvalidArgumentException(sprintf('Flex storage type name "%s" has to match %s', $name, static::STORAGE_TYPE_REGEX));
+        }
+        if (!is_a($class, FlexStorageInterface::class, true)) {
+            throw new InvalidArgumentException(sprintf('Flex storage type "%s": class %s has to implement %s', $name, $class, FlexStorageInterface::class));
+        }
+
+        self::$storageTypes[$name] = $class;
+    }
+
+    /**
+     * The storage class registered under a name, or null.
+     *
+     * @param string $name
+     * @return string|null
+     * @phpstan-return class-string<FlexStorageInterface>|null
+     * @since 2.2.43
+     */
+    public static function getStorageType(string $name): ?string
+    {
+        return self::$storageTypes[$name] ?? null;
+    }
+
     /**
      * Expand a blueprint into its full `config` array.
      *
@@ -73,10 +125,14 @@ final class FlexDirectoryConfig
         $title = is_string($blueprint['title'] ?? null) && $blueprint['title'] !== '' ? $blueprint['title'] : ucfirst($type);
         $fields = static::flattenFields(is_array($blueprint['form']['fields'] ?? null) ? $blueprint['form']['fields'] : []);
 
-        // Storage: the string shorthand picks SimpleStorage with the formatter from the file extension.
+        // Storage: `config.data.storage` (blueprint, plugin defaults or site config) wins, then the top-level
+        // `storage` key, then the derived default. The string shorthand picks SimpleStorage with the formatter from
+        // the file extension; a registered storage type name picks that class.
         if (!isset($config['data']['storage'])) {
-            $config['data']['storage'] = "user-data://flex-objects/{$type}.json";
+            $short = $blueprint['storage'] ?? null;
+            $config['data']['storage'] = $short !== null && $short !== '' && $short !== [] ? $short : "user-data://flex-objects/{$type}.json";
         }
+        $config['data']['storage'] = static::resolveStorageType($type, $config['data']['storage'], $config);
 
         // Relations and declared index fields.
         foreach (static::deriveRelationships($type, $fields) as $name => $relationship) {
@@ -190,7 +246,117 @@ final class FlexDirectoryConfig
 
         $config['admin'] = $admin;
 
+        // A queryable storage (a database) works out which values it keeps from the fields, so it gets them in its
+        // options, as the rest of the config ended up. Options the config spells out win.
+        $storage = $config['data']['storage'];
+        if (is_array($storage) && static::isQueryableClass($storage['class'] ?? null)) {
+            $options = is_array($storage['options'] ?? null) ? $storage['options'] : [];
+            $options += [
+                'type' => $type,
+                'fields' => static::storageFields($fields),
+                'index_fields' => $indexFields,
+                'search_fields' => array_values(array_map('strval', (array)($config['data']['search']['fields'] ?? []))),
+                'list_fields' => array_map('strval', array_keys(is_array($admin['list']['fields'] ?? null) ? $admin['list']['fields'] : [])),
+            ];
+            $config['data']['storage']['options'] = $options;
+        }
+
         return $config;
+    }
+
+    /**
+     * Resolve a registered storage type name in `data.storage`: the string `<name>`, or `{ type: <name>, ... }`,
+     * becomes `{ class: <registered class>, options: { ...given options } }`. Any other string keeps its folder
+     * meaning, except a bare word (no `/` and no `.`), which can only be a type name, so an unregistered one throws.
+     * The built-in accounts, groups and pages types, and any directory whose index class loads its entries its own
+     * way, can't use a registered type or a queryable storage.
+     *
+     * @param string $type
+     * @param mixed $storage
+     * @param array $config
+     * @return mixed
+     * @throws InvalidArgumentException
+     */
+    protected static function resolveStorageType(string $type, $storage, array $config)
+    {
+        $alias = null;
+        if (is_string($storage)) {
+            $class = static::getStorageType($storage);
+            if (null !== $class) {
+                $alias = $storage;
+                $storage = ['class' => $class, 'options' => []];
+            } elseif ($storage !== '' && !str_contains($storage, '/') && !str_contains($storage, '.')) {
+                throw static::unknownStorageType($type, $storage);
+            }
+        } elseif (is_array($storage) && array_key_exists('type', $storage)) {
+            $name = $storage['type'];
+            $class = is_string($name) ? static::getStorageType($name) : null;
+            if (null === $class) {
+                throw static::unknownStorageType($type, is_scalar($name) ? (string)$name : gettype($name));
+            }
+            $alias = $name;
+            unset($storage['type']);
+            $storage['class'] = $class;
+            $storage['options'] = is_array($storage['options'] ?? null) ? $storage['options'] : [];
+        }
+
+        $queryable = is_array($storage) && static::isQueryableClass($storage['class'] ?? null);
+        if (null === $alias && !$queryable) {
+            return $storage;
+        }
+
+        $what = null !== $alias ? "storage type `{$alias}`" : 'a queryable storage';
+        if (in_array($type, static::OWN_STORAGE_TYPES, true)) {
+            throw new InvalidArgumentException(sprintf('Flex type "%s" can\'t use %s: accounts, groups and pages keep their own index and storage classes', $type, $what));
+        }
+        $index = $config['data']['index'] ?? null;
+        if ($queryable && is_string($index) && is_a($index, FlexIndex::class, true)
+            && (new \ReflectionMethod($index, 'loadEntriesFromStorage'))->getDeclaringClass()->getName() !== FlexIndex::class) {
+            throw new InvalidArgumentException(sprintf('Flex type "%s" can\'t use %s: its index class %s loads its entries its own way', $type, $what, $index));
+        }
+
+        return $storage;
+    }
+
+    /**
+     * @param string $type
+     * @param string $name
+     * @return InvalidArgumentException
+     */
+    protected static function unknownStorageType(string $type, string $name): InvalidArgumentException
+    {
+        if ($name === 'database') {
+            return new InvalidArgumentException(sprintf('Storage type `database` of flex type "%s" needs the flex-objects plugin 2.0 or newer', $type));
+        }
+
+        $known = array_keys(self::$storageTypes);
+
+        return new InvalidArgumentException(sprintf('Unknown storage type `%s` for flex type "%s"; registered types: %s. A folder or file needs a path, such as `user-data://flex-objects/%s.json`', $name, $type, $known ? implode(', ', $known) : 'none', $type));
+    }
+
+    /**
+     * @param mixed $class
+     * @return bool
+     */
+    protected static function isQueryableClass($class): bool
+    {
+        return is_string($class) && is_a($class, FlexQueryableStorageInterface::class, true);
+    }
+
+    /**
+     * Data fields for a queryable storage: `[dotted name => { type, multiple }]`.
+     *
+     * @param array<string,array> $fields Flattened data fields, see {@see flattenFields()}.
+     * @return array<string,array{type:string,multiple:bool}>
+     */
+    protected static function storageFields(array $fields): array
+    {
+        $list = [];
+        foreach ($fields as $name => $field) {
+            $list[(string)$name] = ['type' => (string)($field['type'] ?? 'text'), 'multiple' => !empty($field['multiple'])];
+        }
+
+        return $list;
     }
 
     /**

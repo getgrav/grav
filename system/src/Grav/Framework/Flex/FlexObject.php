@@ -953,7 +953,7 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
 
     /**
      * The objects pointing at this one through a reverse relation, read from the source index (no objects are
-     * loaded when the field is an index field). Outside the admin the source directory's `site.filter`s apply.
+     * loaded when the field is an index field), or found by the source storage when it answers queries itself. Outside the admin the source directory's `site.filter`s apply.
      *
      * @param string $inverse Inverse name: the relation's `inverse`, by default the source type (`books`).
      * @return FlexIndexInterface
@@ -969,7 +969,9 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
             throw new \InvalidArgumentException(sprintf('%s: No relation "%s" points at this type; valid names: %s', $this->getFlexType(), $inverse, $relations ? implode(', ', array_keys($relations)) : 'none'));
         }
 
-        $index = $source->getIndex()->filterBy([$relation->field => $this->getKey()]);
+        // A queryable storage (a database) finds them itself; otherwise, or when it can't answer, the source index.
+        $index = $source->queryIndex(new FlexStorageQuery([['field' => $relation->field, 'op' => 'eq', 'value' => (string)$this->getKey()]]))
+            ?? $source->getIndex()->filterBy([$relation->field => $this->getKey()]);
         if (!Utils::isAdminPlugin()) {
             foreach ((array)$source->getConfig('site.filter', []) as $filter) {
                 $index = $index->{$filter}();
