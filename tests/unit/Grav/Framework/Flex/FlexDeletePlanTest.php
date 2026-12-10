@@ -18,6 +18,26 @@ class FlexDeletePlanLoggingStorage extends FolderStorage
     /** @var string[] */
     public static array $log = [];
     public static ?string $failOn = null;
+    /** readRows() calls that read rows from the files. */
+    public static int $reads = 0;
+    /** getExistingKeys() calls: one per index rebuild. */
+    public static int $scans = 0;
+
+    public function readRows(array $rows, ?array &$fetched = null): array
+    {
+        if (array_filter($rows, static fn($row): bool => null === $row || is_scalar($row))) {
+            static::$reads++;
+        }
+
+        return parent::readRows($rows, $fetched);
+    }
+
+    public function getExistingKeys(): array
+    {
+        static::$scans++;
+
+        return parent::getExistingKeys();
+    }
 
     public function replaceRows(array $rows): array
     {
@@ -102,6 +122,7 @@ class FlexDeletePlanTest extends \PHPUnit\Framework\TestCase
 
         FlexDeletePlanLoggingStorage::$log = [];
         FlexDeletePlanLoggingStorage::$failOn = null;
+        FlexDeletePlanLoggingStorage::$reads = FlexDeletePlanLoggingStorage::$scans = 0;
     }
 
     protected function tearDown(): void
@@ -338,5 +359,145 @@ class FlexDeletePlanTest extends \PHPUnit\Framework\TestCase
 
         $this->get('comments', 'c2')->delete();
         self::assertSame(['delete comments/c2'], FlexDeletePlanLoggingStorage::$log);
+    }
+
+    public function testARestrictTargetHeldAsACommaListOrNumberCantBeDeleted(): void
+    {
+        $this->rows('authors', ['7' => ['name' => 'Seven']]);
+        $this->rows('books', ['numbered' => ['title' => 'Numbered', 'author' => 7]]);
+        $this->rows('lists', [
+            'l1' => ['title' => 'L1', 'genres' => 'scifi, children'],
+            'l2' => ['title' => 'L2', 'genres' => ['3' => 'fantasy']],
+        ]);
+        $this->add('lists', "    title: { type: text }\n    genres: { type: relation, to: genres, multiple: true }\n");
+        $before = $this->snapshot();
+
+        foreach ([['genres', 'children', 'lists', ['l1']], ['genres', 'fantasy', 'lists', ['l2']], ['authors', '7', 'books', ['numbered']]] as [$type, $key, $source, $keys]) {
+            try {
+                $this->get($type, $key)->delete();
+                self::fail("Expected {$type}/{$key} to be blocked.");
+            } catch (FlexRestrictException $e) {
+                self::assertSame($source, $e->getBlockers()[0]['relation']->sourceType);
+                self::assertSame($keys, $e->getBlockers()[0]['keys']);
+            }
+        }
+
+        self::assertSame([], FlexDeletePlanLoggingStorage::$log);
+        self::assertSame($before, $this->snapshot());
+    }
+
+    public function testNullifyLeavesAValueChangedSinceThePlanWasMade(): void
+    {
+        $plan = FlexDeletePlan::create($this->get('authors', 'ed'));
+        self::assertSame(['lotr'], $plan->getNullified()[0]['keys']);
+
+        // The editor changes before the plan runs.
+        $lotr = $this->get('books', 'lotr');
+        $lotr->setNestedProperty('editor', 'herbert');
+        $lotr->save();
+        FlexDeletePlanLoggingStorage::$log = [];
+
+        $plan->execute();
+        self::assertSame('herbert', $this->stored('books', 'lotr')['editor']);
+        self::assertSame([], FlexDeletePlanLoggingStorage::$log);
+    }
+
+    public function testEveryObjectIsDeletedAfterTheObjectsPointingAtIt(): void
+    {
+        // A diamond: branches and leaves cascade from a tree, leaves cascade from (or are restricted by) a branch.
+        $this->rows('trees', ['t1' => ['title' => 'T1']]);
+        $this->rows('branches', ['b1' => ['title' => 'B1', 'tree' => 't1']]);
+        $this->rows('leaves', ['l1' => ['title' => 'L1', 'tree' => 't1', 'branch' => 'b1']]);
+        $this->rows('buds', ['u1' => ['title' => 'U1', 'tree' => 't1', 'branch' => 'b1']]);
+        $this->add('trees', "    title: { type: text }\n");
+        $this->add('branches', "    title: { type: text }\n    tree: { type: relation, to: trees, on_delete: cascade }\n");
+        $this->add('leaves', "    title: { type: text }\n    tree: { type: relation, to: trees, on_delete: cascade }\n    branch: { type: relation, to: branches, on_delete: cascade, inverse: leaves_of }\n");
+        $this->add('buds', "    title: { type: text }\n    tree: { type: relation, to: trees, on_delete: cascade }\n    branch: { type: relation, to: branches, inverse: buds_of }\n");
+
+        $this->get('trees', 't1')->delete();
+
+        $log = FlexDeletePlanLoggingStorage::$log;
+        self::assertCount(4, $log);
+        self::assertSame('delete trees/t1', end($log));
+        self::assertLessThan(array_search('delete branches/b1', $log, true), array_search('delete leaves/l1', $log, true));
+        self::assertLessThan(array_search('delete branches/b1', $log, true), array_search('delete buds/u1', $log, true));
+    }
+
+    public function testABlockIsReportedEvenWhenThePlanIsTooLarge(): void
+    {
+        $rows = [];
+        for ($i = 0; $i <= FlexDeletePlan::MAX_WRITES; $i++) {
+            $rows["bulk{$i}"] = ['title' => "Bulk {$i}", 'book' => 'dune'];
+        }
+        $this->rows('reviews', $rows);
+        $this->rows('shelves', ['s1' => ['title' => 'S1', 'book' => 'dune']]);
+        $this->add('shelves', "    title: { type: text }\n    book: { type: relation, to: books }\n");
+
+        $plan = FlexDeletePlan::create($this->get('books', 'dune'));
+        self::assertTrue($plan->isTooLarge());
+        self::assertTrue($plan->isBlocked());
+        try {
+            $plan->check();
+            self::fail('Expected the delete to be blocked.');
+        } catch (FlexRestrictException $e) {
+            self::assertSame(FlexRestrictException::RESTRICTED, $e->getReason());
+            self::assertSame(['s1'], $e->getBlockers()[0]['keys']);
+        }
+    }
+
+    public function testPlanningStopsCollectingPastTheLimit(): void
+    {
+        $rows = [];
+        for ($i = 0; $i < FlexDeletePlan::MAX_WRITES + 100; $i++) {
+            $rows["many{$i}"] = ['title' => "Many {$i}", 'genres' => ['scifi']];
+        }
+        $this->rows('books', $rows);
+
+        $plan = FlexDeletePlan::create($this->get('genres', 'scifi'));
+        self::assertTrue($plan->isTooLarge());
+        self::assertFalse($plan->isBlocked());
+        self::assertSame(FlexDeletePlan::MAX_WRITES + 1, $plan->getWriteCount());
+        self::assertSame(FlexDeletePlan::MAX_WRITES + 1, $plan->getNullified()[0]['count']);
+    }
+
+    public function testAHundredWritesReadEachDirectoryOnceAndRebuildItsIndexOnce(): void
+    {
+        $books = $reviews = [];
+        for ($i = 0; $i < 100; $i++) {
+            $books["many{$i}"] = ['title' => "Many {$i}", 'author' => 'herbert', 'genres' => ['scifi', 'fantasy']];
+            $reviews["r{$i}"] = ['title' => "R{$i}", 'book' => 'dune'];
+        }
+        $this->rows('books', $books);
+        $this->rows('reviews', $reviews);
+
+        // 101 updates (dune and the 100 books).
+        $plan = FlexDeletePlan::create($this->get('genres', 'scifi'));
+        self::assertSame(101, $plan->getWriteCount());
+        FlexDeletePlanLoggingStorage::$reads = FlexDeletePlanLoggingStorage::$scans = 0;
+        $this->get('genres', 'scifi')->delete();
+        self::assertCount(102, FlexDeletePlanLoggingStorage::$log);
+        self::assertSame(['fantasy'], $this->stored('books', 'many7')['genres']);
+        // One batch of objects; one rebuild of the books index (reading the rows saved in this second again, in
+        // chunks of 100) and one of the genres index after the genre itself is deleted.
+        $counts = sprintf('%d reads, %d index rebuilds', FlexDeletePlanLoggingStorage::$reads, FlexDeletePlanLoggingStorage::$scans);
+        self::assertLessThanOrEqual(4, FlexDeletePlanLoggingStorage::$reads, $counts);
+        self::assertLessThanOrEqual(2, FlexDeletePlanLoggingStorage::$scans, $counts);
+
+        // 102 deletes (100 reviews, d1 and its comment c2).
+        FlexDeletePlanLoggingStorage::$log = [];
+        $plan = FlexDeletePlan::create($this->get('books', 'dune'));
+        self::assertSame(102, $plan->getWriteCount());
+        FlexDeletePlanLoggingStorage::$reads = FlexDeletePlanLoggingStorage::$scans = 0;
+        $this->get('books', 'dune')->delete();
+        self::assertCount(103, FlexDeletePlanLoggingStorage::$log);
+        self::assertNull($this->stored('reviews', 'r50'));
+        // One batch per directory (reviews, comments); one rebuild of each of them and of the books index.
+        $counts = sprintf('%d reads, %d index rebuilds', FlexDeletePlanLoggingStorage::$reads, FlexDeletePlanLoggingStorage::$scans);
+        self::assertLessThanOrEqual(6, FlexDeletePlanLoggingStorage::$reads, $counts);
+        self::assertLessThanOrEqual(3, FlexDeletePlanLoggingStorage::$scans, $counts);
+
+        // The indexes are current afterwards.
+        self::assertSame([], $this->flex->getDirectory('reviews')->getIndex()->filterBy(['book' => 'dune'])->getKeys());
+        self::assertSame([], $this->flex->getDirectory('books')->getIndex()->filterBy(['genres' => 'scifi'])->getKeys());
     }
 }

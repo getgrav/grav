@@ -190,6 +190,10 @@ class FlexCollection extends ObjectCollection implements FlexCollectionInterface
         $filtered = array_filter($this->getElements(), static function ($object) use ($filters, $relations): bool {
             foreach ($filters as $field => $value) {
                 $stored = ObjectExpressionVisitor::getObjectFieldValue($object, (string)$field);
+                if (isset($relations[$field])) {
+                    // Relation keys as related() and the index read them (a comma-separated string is a list).
+                    $stored = FlexRelation::indexValue($stored, $relations[$field]);
+                }
                 if (!static::matchesFilterValue($stored, $value, isset($relations[$field]))) {
                     return false;
                 }

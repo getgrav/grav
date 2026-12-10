@@ -29,10 +29,12 @@ use function count;
  *
  * Objects the plan deletes never block it and are never updated. {@see execute()} throws
  * {@see FlexRestrictException} before any write when anything blocks or when more than {@see MAX_WRITES} other
- * objects would change. Otherwise it saves the nullified objects, then deletes the cascaded ones deepest first; the
- * object itself is deleted by its own `delete()` afterwards, so no step leaves a key pointing at a deleted object.
+ * objects would change (a block is reported even when the plan is also too large). Otherwise it saves the nullified
+ * objects, then deletes the cascaded ones, each only after every object pointing at it; the object itself is deleted
+ * by its own `delete()` afterwards, so no step leaves a key pointing at a deleted object.
  *
  * `FlexObject::delete()` runs the plan; this class is also how a caller (the API) checks a delete before running it.
+ * Core delete plans don't check permissions; callers (the plugin API) do.
  */
 final class FlexDeletePlan
 {
@@ -44,6 +46,8 @@ final class FlexDeletePlan
 
     /** @var array<string,array{type:string,key:string,depth:int}> Objects to delete, the object itself first. */
     private array $deletes = [];
+    /** @var array<string,array<string,true>> Objects to delete: `[id => [id of an object pointing at it => true]]`. */
+    private array $referrers = [];
     /** @var array<string,array{type:string,key:string,changes:array<string,string[]>}> Objects to update. */
     private array $nullifies = [];
     /** @var array<string,array{relation:FlexRelation,keys:array<string,string>}> */
@@ -115,7 +119,7 @@ final class FlexDeletePlan
 
     /**
      * Number of other objects the delete updates (nullify) or deletes (cascade). When planning stopped early because
-     * the cascade grew past {@see MAX_WRITES}, this is the count reached so far.
+     * the plan grew past {@see MAX_WRITES}, this is the count reached so far.
      *
      * @return int
      */
@@ -199,39 +203,58 @@ final class FlexDeletePlan
             self::$running[$id] = true;
         }
 
+        // Every directory the plan writes to rebuilds its index once at the end, not after every write.
+        $directories = [];
+        foreach (array_merge(array_values($this->nullifies), array_slice($this->deletes, 1)) as $entry) {
+            $directory = $this->flex->getDirectory($entry['type']);
+            if ($directory && !isset($directories[$entry['type']])) {
+                $directories[$entry['type']] = $directory;
+                $directory->deferIndexReload(true);
+            }
+        }
+
         $done = [];
         $step = '';
         try {
+            // All objects the plan writes, one batch per directory, before anything is written.
+            $objects = $this->loadObjects();
+
             foreach ($this->nullifies as $id => $entry) {
                 $step = "update {$id}";
-                $directory = $this->flex->getDirectory($entry['type']);
-                $object = $directory?->getObject($entry['key'], 'key');
-                if (null === $object) {
+                $directory = $directories[$entry['type']] ?? null;
+                $object = $objects[$id] ?? null;
+                if (null === $directory || null === $object) {
                     continue;
                 }
 
+                $changed = false;
                 foreach ($entry['changes'] as $name => $removed) {
                     $relation = $directory->getRelation($name);
                     if (null === $relation) {
                         continue;
                     }
                     $current = FlexRelation::keysFromValue($object->getNestedProperty($relation->field), $relation->multiple);
+                    // Only keys the delete removes are cleared: a value changed since the plan was made stays.
+                    if (!array_intersect($current, $removed)) {
+                        continue;
+                    }
                     $keys = $relation->multiple ? array_values(array_diff($current, $removed)) : [];
                     if ($keys) {
                         $object->setNestedProperty($relation->field, $keys);
                     } else {
                         $object->unsetNestedProperty($relation->field);
                     }
+                    $changed = true;
                 }
-                $object->save();
+                if ($changed) {
+                    $object->save();
+                }
                 $done[] = $step;
             }
 
-            $deletes = array_slice($this->deletes, 1, null, true);
-            uasort($deletes, static fn(array $a, array $b): int => $b['depth'] <=> $a['depth']);
-            foreach ($deletes as $id => $entry) {
+            foreach ($this->deleteOrder() as $id) {
                 $step = "delete {$id}";
-                $object = $this->flex->getDirectory($entry['type'])?->getObject($entry['key'], 'key');
+                $object = $objects[$id] ?? null;
                 if (null !== $object) {
                     $object->delete();
                 }
@@ -257,7 +280,94 @@ final class FlexDeletePlan
             foreach ($ids as $id) {
                 unset(self::$running[$id]);
             }
+            foreach ($directories as $directory) {
+                try {
+                    $directory->deferIndexReload(false);
+                } catch (Throwable $e) {
+                    // The index is a cache of the storage, rebuilt on its next load; as in save() and delete().
+                    $grav = Grav::instance();
+                    if (isset($grav['debugger'])) {
+                        $grav['debugger']->addException($e);
+                    }
+                }
+            }
         }
+    }
+
+    /**
+     * Load the objects the plan updates or deletes (not the object itself), one batch per directory.
+     *
+     * @return array<string,FlexObjectInterface>
+     */
+    private function loadObjects(): array
+    {
+        $byType = [];
+        foreach ($this->nullifies as $id => $entry) {
+            $byType[$entry['type']][$entry['key']] = $id;
+        }
+        foreach (array_slice($this->deletes, 1, null, true) as $id => $entry) {
+            $byType[$entry['type']][$entry['key']] = $id;
+        }
+
+        $objects = [];
+        foreach ($byType as $type => $list) {
+            $directory = $this->flex?->getDirectory($type);
+            if (null === $directory) {
+                continue;
+            }
+            $collection = $directory->getIndex(array_map('strval', array_keys($list)), 'key')->getCollection();
+            foreach ($collection as $key => $object) {
+                $id = $list[(string)$key] ?? null;
+                if (null !== $id && $object instanceof FlexObjectInterface) {
+                    $objects[$id] = $object;
+                }
+            }
+        }
+
+        return $objects;
+    }
+
+    /**
+     * The cascaded objects in the order they are deleted: every object after all the objects of the plan that point
+     * at it (a depth-first walk from the object itself; a cycle is cut where it closes). The object itself is not
+     * in the list, its own `delete()` runs last.
+     *
+     * @return string[]
+     */
+    private function deleteOrder(): array
+    {
+        $root = array_key_first($this->deletes);
+        if (null === $root) {
+            return [];
+        }
+
+        $order = [];
+        $state = [$root => 1];
+        $stack = [[$root, array_keys($this->referrers[$root] ?? [])]];
+        while ($stack) {
+            $top = count($stack) - 1;
+            $next = array_shift($stack[$top][1]);
+            if (null === $next) {
+                // Everything pointing at this object is ordered before it.
+                $order[] = $stack[$top][0];
+                array_pop($stack);
+                continue;
+            }
+            if (isset($state[$next]) || !isset($this->deletes[$next])) {
+                continue;
+            }
+            $state[$next] = 1;
+            $stack[] = [$next, array_keys($this->referrers[$next] ?? [])];
+        }
+
+        // Objects the walk didn't reach (none, as every cascaded object points at one being deleted).
+        foreach (array_keys($this->deletes) as $id) {
+            if (!isset($state[$id])) {
+                array_unshift($order, $id);
+            }
+        }
+
+        return array_values(array_filter($order, static fn(string $id): bool => $id !== $root));
     }
 
     /**
@@ -272,16 +382,18 @@ final class FlexDeletePlan
             return;
         }
 
-        // Pass 1: everything the delete cascades to.
+        // Pass 1: everything the delete cascades to, up to one past the limit.
         $queue = [static::id($type, $key)];
         while ($queue && !$this->tooLarge) {
-            $current = $this->deletes[array_shift($queue)];
+            $currentId = array_shift($queue);
+            $current = $this->deletes[$currentId];
             foreach ($this->flex->getRelationsTo($current['type']) as $relation) {
                 if ($relation->onDelete !== 'cascade') {
                     continue;
                 }
                 foreach ($this->referrers($relation, $current['key']) as $referrer) {
                     $id = static::id($relation->sourceType, $referrer);
+                    $this->referrers[$currentId][$id] = true;
                     if (isset($this->deletes[$id])) {
                         continue;
                     }
@@ -295,12 +407,11 @@ final class FlexDeletePlan
                 }
             }
         }
-        if ($this->tooLarge) {
-            return;
-        }
 
-        // Pass 2: what blocks it and what gets cleared. Objects being deleted are neither.
-        foreach ($this->deletes as $current) {
+        // Pass 2: what blocks it and what gets cleared. Objects being deleted are neither, but they are deleted
+        // before the objects they point at. Blockers are always looked for, so a blocked delete is reported as
+        // blocked even when it is also too large; updates stop being collected past the limit.
+        foreach ($this->deletes as $currentId => $current) {
             foreach ($this->flex->getRelationsTo($current['type']) as $relation) {
                 if ($relation->onDelete === 'cascade') {
                     continue;
@@ -308,20 +419,22 @@ final class FlexDeletePlan
                 foreach ($this->referrers($relation, $current['key']) as $referrer) {
                     $id = static::id($relation->sourceType, $referrer);
                     if (isset($this->deletes[$id])) {
+                        $this->referrers[$currentId][$id] = true;
                         continue;
                     }
                     if ($relation->onDelete === 'restrict') {
                         $this->add($this->blockers, $relation, $referrer);
-                    } else {
+                    } elseif (!$this->tooLarge) {
                         $this->nullifies[$id] ??= ['type' => $relation->sourceType, 'key' => $referrer, 'changes' => []];
                         $this->nullifies[$id]['changes'][$relation->name][] = $current['key'];
                         $this->add($this->nullified, $relation, $referrer);
+                        if ($this->getWriteCount() > self::MAX_WRITES) {
+                            $this->tooLarge = true;
+                        }
                     }
                 }
             }
         }
-
-        $this->tooLarge = $this->getWriteCount() > self::MAX_WRITES;
     }
 
     /**

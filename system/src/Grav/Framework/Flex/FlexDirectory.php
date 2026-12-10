@@ -65,6 +65,10 @@ class FlexDirectory implements FlexDirectoryInterface
      * @phpstan-var FlexIndexInterface<FlexObjectInterface>[]
      */
     protected $indexes = [];
+    /** @var bool */
+    private $indexReloadDeferred = false;
+    /** @var bool */
+    private $indexReloadPending = false;
     /**
      * @var FlexCollectionInterface|null
      * @phpstan-var FlexCollectionInterface<FlexObjectInterface>|null
@@ -1077,10 +1081,59 @@ class FlexDirectory implements FlexDirectoryInterface
         // The index and the objects share a cache namespace, rendered output has one of its own.
         $this->getCache('index')->clear();
         $this->getCache('render')->clear();
-        $this->getIndex()::loadEntriesFromStorage($this->getStorage());
+        if ($this->indexReloadDeferred) {
+            // Many writes in a row (a delete plan): the index is rebuilt on its next use, or once when the
+            // deferral ends, instead of after every write.
+            $this->indexReloadPending = true;
+            $this->indexes = [];
+
+            return;
+        }
+        // The index class by name: getIndex() would build the index once more when none is in memory.
+        /** @phpstan-var class-string<FlexIndexInterface> $className */
+        $className = $this->getIndexClass();
+        $className::loadEntriesFromStorage($this->getStorage());
 
         $this->indexes = [];
         $this->objects = [];
+    }
+
+    /**
+     * Defer the index rebuild that every save and delete does until the deferral ends, for code that writes many
+     * objects of the directory in a row. Caches are still cleared after every write, so anything reading the index
+     * meanwhile rebuilds it and sees the current data. Ending the deferral rebuilds the index once when anything was
+     * written.
+     *
+     * @param bool $defer
+     * @return void
+     * @internal Used by {@see FlexDeletePlan::execute()}.
+     */
+    public function deferIndexReload(bool $defer): void
+    {
+        $this->indexReloadDeferred = $defer;
+        if (!$defer && $this->indexReloadPending) {
+            $this->indexReloadPending = false;
+            $this->reloadIndex();
+        }
+    }
+
+    /**
+     * Cache key of the index entries. Includes the declared index fields, so a blueprint that adds or removes one
+     * never reads entries cached for the old list.
+     *
+     * @return string
+     */
+    protected function getIndexCacheKey(): string
+    {
+        $storage = $this->getStorage();
+        $fields = $this->getIndexFields();
+        if (!$fields) {
+            return '__keys';
+        }
+
+        $relations = method_exists($storage, 'getIndexRelations') ? $storage->getIndexRelations() : [];
+
+        return '__keys.' . substr(sha1((string)json_encode([$fields, $relations])), 0, 12);
     }
 
     /**
@@ -1352,6 +1405,11 @@ class FlexDirectory implements FlexDirectoryInterface
         $className = $storage['class'] ?? SimpleStorage::class;
         $options = $storage['options'] ?? [];
 
+        // Relation fields among the index fields are stored as keys (strings), the way related() reads them.
+        if (is_array($options) && !empty($options['index_fields']) && !isset($options['index_relations'])) {
+            $options['index_relations'] = $this->getRelationFields();
+        }
+
         if (!is_a($className, FlexStorageInterface::class, true)) {
             throw new \RuntimeException(sprintf('Flex: Bad storage class %s in %s: it must implement FlexStorageInterface', $className, $this->describe()));
         }
@@ -1405,9 +1463,10 @@ class FlexDirectory implements FlexDirectoryInterface
 
             $storage = $this->getStorage();
             $cache = $this->getCache('index');
+            $cacheKey = $this->getIndexCacheKey();
 
             try {
-                $keys = $cache->get('__keys');
+                $keys = $cache->get($cacheKey);
             } catch (InvalidArgumentException $e) {
                 $debugger->addException($e);
                 $keys = null;
@@ -1424,7 +1483,7 @@ class FlexDirectory implements FlexDirectoryInterface
                     );
                 }
                 try {
-                    $cache->set('__keys', $keys);
+                    $cache->set($cacheKey, $keys);
                 } catch (InvalidArgumentException $e) {
                     $debugger->addException($e);
                     // TODO: log about the issue.

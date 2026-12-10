@@ -28,6 +28,39 @@ class FlexIndexFieldsCountingStorage extends FolderStorage
 }
 
 /**
+ * An index class that only post-processes the entries of its parent (no index file of its own).
+ */
+class FlexIndexFieldsWrappingIndex extends \Grav\Common\Flex\Types\Generic\GenericIndex
+{
+    public static function loadEntriesFromStorage(\Grav\Framework\Flex\Interfaces\FlexStorageInterface $storage): array
+    {
+        $entries = parent::loadEntriesFromStorage($storage);
+        unset($entries['plain']);
+
+        return $entries;
+    }
+}
+
+/**
+ * Folder storage that saves a newer version of one object, in the same second, while the index reads the rows.
+ */
+class FlexIndexFieldsRacingStorage extends FolderStorage
+{
+    public static ?Closure $onRead = null;
+
+    public function readRows(array $rows, ?array &$fetched = null): array
+    {
+        $result = parent::readRows($rows, $fetched);
+        if (static::$onRead) {
+            (static::$onRead)();
+            static::$onRead = null;
+        }
+
+        return $result;
+    }
+}
+
+/**
  * Declared index fields: relation fields and fields with `index: true` are copied into every index entry, so filters
  * and sorting on them never load objects. Directories without them keep their index exactly as before.
  */
@@ -128,6 +161,7 @@ class FlexIndexFieldsTest extends \PHPUnit\Framework\TestCase
 
         $file = $this->indexFile();
         self::assertSame(['author', 'genres', 'year'], $file['fields']);
+        self::assertSame(['author' => false, 'genres' => true], $file['relations']);
         self::assertSame(5, $file['count']);
         self::assertSame('tolkien', $file['index']['lotr']['author']);
     }
@@ -306,5 +340,224 @@ class FlexIndexFieldsTest extends \PHPUnit\Framework\TestCase
         self::assertSame('alice', $index->load('alice')->username);
         self::assertSame('bob', $index->find('bob@example.com')->username);
         self::assertSame('alice', $index->find('alice@example.com', ['email'])->username);
+    }
+
+    public function testASubclassWrappingTheParentLoaderKeepsTheIndexFields(): void
+    {
+        $storage = "    index: FlexIndexFieldsWrappingIndex\n    storage:\n      class: FlexIndexFieldsCountingStorage\n      options:\n        folder: 'user-data://books'\n";
+        $index = $this->books("    author: { type: relation, to: authors }\n    year: { type: number, index: true }\n", $storage)->getIndex();
+
+        self::assertInstanceOf(FlexIndexFieldsWrappingIndex::class, $index);
+        self::assertArrayNotHasKey('plain', $index->getIndexMap());
+        self::assertSame('tolkien', $index->getMetaData('hobbit')['author']);
+        self::assertSame(1937, $index->getMetaData('hobbit')['year']);
+        self::assertFileExists($this->root . '/data/flex/indexes/books.json');
+
+        FlexIndexFieldsCountingStorage::$calls = 0;
+        self::assertSame(['hobbit', 'lotr'], $index->filterBy(['author' => 'tolkien'])->getKeys());
+        self::assertSame(0, FlexIndexFieldsCountingStorage::$calls);
+    }
+
+    public function testAnObjectSavedWhileTheIndexIsReadIsReadAgain(): void
+    {
+        $storage = "    storage:\n      class: FlexIndexFieldsRacingStorage\n      options:\n        folder: 'user-data://books'\n";
+        $fields = "    author: { type: relation, to: authors }\n";
+        $file = $this->root . '/data/books/hobbit/item.json';
+        $this->books($fields, $storage);
+
+        // Start at the beginning of a second, with The Hobbit saved in it.
+        usleep((int)(1000000 - (microtime(true) - floor(microtime(true))) * 1000000) + 1000);
+        $second = time();
+        file_put_contents($file, json_encode(['title' => 'The Hobbit', 'author' => 'tolkien']));
+        touch($file, $second);
+        clearstatcache();
+
+        // Another process saves it again in the same second, after this one read the rows, and the index is
+        // written in the next second.
+        FlexIndexFieldsRacingStorage::$onRead = function () use ($file, $second): void {
+            file_put_contents($file, json_encode(['title' => 'The Hobbit', 'author' => 'bilbo']));
+            touch($file, $second);
+            clearstatcache();
+            while (time() === $second) {
+                usleep(20000);
+            }
+        };
+        self::assertSame('tolkien', $this->books($fields, $storage)->getIndex()->getMetaData('hobbit')['author']);
+        self::assertLessThanOrEqual($second, $this->indexFile()['timestamp']);
+
+        // The next load reads it again and finds the new author.
+        self::assertSame('bilbo', $this->books($fields, $storage)->getIndex()->getMetaData('hobbit')['author']);
+    }
+
+    public function testRelationValuesAreIndexedAsTheKeysRelatedReads(): void
+    {
+        $this->books();
+        foreach ([
+            'comma' => ['title' => 'Comma', 'author' => ' tolkien ', 'genres' => 'fantasy, children'],
+            'keyed' => ['title' => 'Keyed', 'author' => 7, 'genres' => ['1' => 'scifi', '3' => 'fantasy']],
+            'ints' => ['title' => 'Ints', 'author' => 7, 'genres' => [1, 2, 2]],
+            'empty' => ['title' => 'Empty', 'author' => '', 'genres' => []],
+        ] as $key => $row) {
+            mkdir($this->root . "/data/books/{$key}", 0775, true);
+            file_put_contents($this->root . "/data/books/{$key}/item.json", json_encode($row));
+        }
+        $index = $this->books()->getIndex();
+
+        self::assertSame('tolkien', $index->getMetaData('comma')['author']);
+        self::assertSame(['fantasy', 'children'], $index->getMetaData('comma')['genres']);
+        self::assertSame('7', $index->getMetaData('keyed')['author']);
+        self::assertSame(['scifi', 'fantasy'], $index->getMetaData('keyed')['genres']);
+        self::assertSame(['1', '2'], $index->getMetaData('ints')['genres']);
+        self::assertNull($index->getMetaData('empty')['author']);
+        self::assertNull($index->getMetaData('empty')['genres']);
+
+        $collection = $index->getCollection();
+        foreach ([['genres' => 'children'], ['genres' => 'fantasy'], ['genres' => 2], ['author' => 'tolkien'], ['author' => '7'], ['genres' => null], ['author' => null]] as $filters) {
+            self::assertSame($collection->filterBy($filters)->getKeys(), $index->filterBy($filters)->getKeys(), json_encode($filters));
+        }
+        self::assertSame(['comma', 'hobbit'], $index->filterBy(['genres' => 'children'])->getKeys());
+        self::assertSame(['comma', 'hobbit', 'keyed', 'lotr'], $index->filterBy(['genres' => 'fantasy'])->getKeys());
+    }
+
+    public function testValuesThatCantBeIndexedLoadTheObjects(): void
+    {
+        $fields = "    author: { type: relation, to: authors }\n    meta: { type: array, index: true }\n    levels: { type: array, index: true }\n";
+        $this->books($fields);
+        foreach ([
+            'mapped' => ['title' => 'Mapped', 'meta' => ['a' => 1], 'levels' => [['a']]],
+            'listed' => ['title' => 'Listed', 'meta' => ['x', 'y'], 'levels' => ['a']],
+        ] as $key => $row) {
+            mkdir($this->root . "/data/books/{$key}", 0775, true);
+            file_put_contents($this->root . "/data/books/{$key}/item.json", json_encode($row));
+        }
+        $index = $this->books($fields)->getIndex();
+        self::assertNull($index->getMetaData('mapped')['meta']);
+        self::assertSame(['meta', 'levels'], $index->getMetaData('mapped')['__unindexed']);
+        self::assertArrayNotHasKey('__unindexed', $index->getMetaData('listed'));
+
+        $collection = $index->getCollection();
+        foreach ([['meta' => null], ['meta' => 'x'], ['levels' => 'a'], ['levels' => null]] as $filters) {
+            self::assertSame($collection->filterBy($filters)->getKeys(), $index->filterBy($filters)->getKeys(), json_encode($filters));
+        }
+        self::assertSame(['listed', 'mapped'], $index->filterBy(['levels' => 'a'])->getKeys());
+
+        // Fields with indexed values in every entry still need no objects.
+        $index = $this->books($fields)->getIndex();
+        FlexIndexFieldsCountingStorage::$calls = 0;
+        self::assertSame(['hobbit', 'lotr'], $index->filterBy(['author' => 'tolkien'])->getKeys());
+        self::assertSame(0, FlexIndexFieldsCountingStorage::$calls);
+        $index->filterBy(['meta' => null]);
+        self::assertGreaterThan(0, FlexIndexFieldsCountingStorage::$calls);
+    }
+
+    public function testEntriesAddedFromObjectsCarryTheIndexFields(): void
+    {
+        $books = $this->books();
+        $index = $books->getIndex();
+        $new = $books->createObject(['title' => 'New', 'author' => 'pratchett', 'genres' => 'fantasy, humour', 'year' => 1983], 'new');
+        $index->add($new);
+        $index->set('other', $books->createObject(['title' => 'Other', 'author' => 'pratchett'], 'other'));
+
+        self::assertSame('pratchett', $index->getMetaData('new')['author']);
+        self::assertSame(['fantasy', 'humour'], $index->getMetaData('new')['genres']);
+        self::assertSame(1983, $index->getMetaData('new')['year']);
+        self::assertNull($index->getMetaData('other')['year']);
+        self::assertSame(['new', 'other'], $index->filterBy(['author' => 'pratchett'])->getKeys());
+        self::assertSame(['new'], $index->filterBy(['genres' => 'humour'])->getKeys());
+
+        // An entry without the field, anywhere in the index: the objects decide.
+        $entries = $books->getIndex()->getIndexMap();
+        unset($entries['lotr']['author']);
+        $partial = $books->createIndex($entries);
+        FlexIndexFieldsCountingStorage::$calls = 0;
+        self::assertSame(['hobbit', 'lotr'], $partial->filterBy(['author' => 'tolkien'])->getKeys());
+        self::assertGreaterThan(0, FlexIndexFieldsCountingStorage::$calls);
+    }
+
+    public function testTheCachedEntriesDependOnTheFieldList(): void
+    {
+        $method = new ReflectionMethod(FlexDirectory::class, 'getIndexCacheKey');
+        $a = $method->invoke($this->books());
+        $b = $method->invoke($this->books("    author: { type: relation, to: authors }\n    year: { type: number, index: true }\n"));
+        $c = $method->invoke($this->books("    author: { type: relation, to: authors, multiple: true }\n    year: { type: number, index: true }\n"));
+
+        self::assertStringStartsWith('__keys.', $a);
+        self::assertNotSame($a, $b);
+        self::assertNotSame($b, $c);
+        self::assertSame('__keys', $method->invoke($this->books("    year: { type: number }\n")));
+    }
+
+    public function testAnEmptyFilterReturnsTheIndex(): void
+    {
+        $index = $this->books()->getIndex();
+        FlexIndexFieldsCountingStorage::$calls = 0;
+        self::assertSame($index, $index->filterBy([]));
+        self::assertSame(0, FlexIndexFieldsCountingStorage::$calls);
+    }
+
+    public function testIndexFilesStayInTheDataFolder(): void
+    {
+        foreach (['../../outside.json', 'config://system.yaml', 'account://admin.yaml', 'user-data://../outside.json', 'user-data://flex/../../x.json', '/tmp/x.json'] as $path) {
+            try {
+                $storage = "    storage:\n      class: FlexIndexFieldsCountingStorage\n      options:\n        folder: 'user-data://books'\n        index_file: '{$path}'\n";
+                $this->books("    author: { type: relation, to: authors }\n", $storage)->getIndex();
+                self::fail("Expected index_file {$path} to be refused.");
+            } catch (InvalidArgumentException $e) {
+                self::assertStringContainsString('index_file', $e->getMessage(), $path);
+                self::assertStringContainsString('books', $e->getMessage(), $path);
+            }
+        }
+
+        // The storage refuses it too when nothing derives it (no index fields).
+        try {
+            new FolderStorage(['folder' => 'user-data://books', 'index_file' => 'user-data://../x.json']);
+            self::fail('Expected the storage to refuse the index file.');
+        } catch (InvalidArgumentException $e) {
+            self::assertStringContainsString('index_file', $e->getMessage());
+        }
+
+        $storage = "    storage:\n      class: FlexIndexFieldsCountingStorage\n      options:\n        folder: 'user-data://books'\n        index_file: 'user-data://flex/indexes/my-books.yaml'\n";
+        $this->books("    author: { type: relation, to: authors }\n", $storage)->getIndex();
+        self::assertFileExists($this->root . '/data/flex/indexes/my-books.yaml');
+    }
+
+    public function testATypeNameThatCantBeAFileNameIsRefused(): void
+    {
+        $this->books();
+        $file = $this->root . '/bad.yaml';
+        file_put_contents($file, "title: Bad\ntype: flex-objects\nconfig:\n  data:\n    storage:\n      class: FlexIndexFieldsCountingStorage\n      options:\n        folder: 'user-data://books'\nform:\n  fields:\n    author: { type: relation, to: authors }\n");
+
+        foreach (['../books', 'Books', 'a/b', '.hidden'] as $type) {
+            try {
+                (new FlexDirectory($type, $file, ['enabled' => true]))->getConfig();
+                self::fail("Expected type {$type} to be refused.");
+            } catch (InvalidArgumentException $e) {
+                self::assertStringContainsString('index file', $e->getMessage(), $type);
+                self::assertStringContainsString($file, $e->getMessage(), $type);
+            }
+        }
+    }
+
+    public function testAnIndexWrittenWithoutTheRelationFlagsIsRebuiltOnce(): void
+    {
+        $this->books()->getIndex();
+        // An index file from before relation values were stored as keys.
+        $file = $this->root . '/data/flex/indexes/books.json';
+        $data = $this->indexFile();
+        unset($data['relations']);
+        $data['index']['hobbit']['genres'] = 'fantasy, children';
+        file_put_contents($file, json_encode($data));
+        touch($file, time() - 20);
+        clearstatcache();
+        \Grav\Common\File\CompiledJsonFile::instance($file)->free();
+
+        FlexIndexFieldsCountingStorage::$rows = 0;
+        $index = $this->books()->getIndex();
+        self::assertSame(5, FlexIndexFieldsCountingStorage::$rows);
+        self::assertSame(['fantasy', 'children'], $index->getMetaData('hobbit')['genres']);
+
+        FlexIndexFieldsCountingStorage::$rows = 0;
+        $this->books()->getIndex();
+        self::assertSame(0, FlexIndexFieldsCountingStorage::$rows);
     }
 }

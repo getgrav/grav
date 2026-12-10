@@ -22,7 +22,9 @@ use Grav\Framework\File\Interfaces\FileFormatterInterface;
 use Grav\Framework\Flex\Interfaces\FlexStorageInterface;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
 use RuntimeException;
+use function in_array;
 use function is_array;
+use function strlen;
 
 /**
  * Class AbstractFilesystemStorage
@@ -42,6 +44,8 @@ abstract class AbstractFilesystemStorage implements FlexStorageInterface
     protected $indexFields = [];
     /** @var string|null Index file of a directory with index fields (option `index_file`). */
     protected $indexFile;
+    /** @var array<string,bool> Relation fields among the index fields: `[field => multiple]` (option `index_relations`). */
+    protected $indexRelations = [];
 
     /**
      * @return bool
@@ -63,6 +67,17 @@ abstract class AbstractFilesystemStorage implements FlexStorageInterface
     }
 
     /**
+     * Relation fields among the index fields, `[field => multiple]`: their values are stored as keys (strings), see
+     * {@see \Grav\Framework\Flex\FlexRelation::indexValue()}. The directory passes them to its storage.
+     *
+     * @return array<string,bool>
+     */
+    public function getIndexRelations(): array
+    {
+        return $this->indexRelations;
+    }
+
+    /**
      * Index file for a directory with index fields (a stream path such as `user-data://flex/indexes/books.json`),
      * or null to use the default.
      *
@@ -74,8 +89,28 @@ abstract class AbstractFilesystemStorage implements FlexStorageInterface
     }
 
     /**
+     * Whether a path may be used as an index file: only a `user-data://` stream path without `..` segments. The
+     * index file is written whenever the index changes, so it must never point outside the data folder.
+     *
+     * @param string $path
+     * @return bool
+     */
+    public static function isAllowedIndexFile(string $path): bool
+    {
+        if (!str_starts_with($path, 'user-data://') || str_contains($path, "\0")) {
+            return false;
+        }
+
+        $relative = substr($path, strlen('user-data://'));
+        $segments = preg_split('#[/\\\\]+#', $relative) ?: [];
+
+        return $relative !== '' && !in_array('..', $segments, true) && !str_ends_with($relative, '/');
+    }
+
+    /**
      * @param array $options
      * @return void
+     * @throws \InvalidArgumentException When `index_file` is not a `user-data://` path, or has `..` segments.
      */
     protected function initIndexOptions(array $options): void
     {
@@ -83,6 +118,18 @@ abstract class AbstractFilesystemStorage implements FlexStorageInterface
         $this->indexFields = is_array($fields) ? array_values(array_unique(array_filter(array_map('strval', array_filter($fields, 'is_scalar')), static fn(string $name): bool => $name !== ''))) : [];
         $file = $options['index_file'] ?? null;
         $this->indexFile = is_string($file) && $file !== '' ? $file : null;
+        if (null !== $this->indexFile && !static::isAllowedIndexFile($this->indexFile)) {
+            throw new \InvalidArgumentException(sprintf('Storage option `index_file: %s` must be a user-data:// path without `..`', $this->indexFile));
+        }
+        $relations = $options['index_relations'] ?? [];
+        $this->indexRelations = [];
+        if (is_array($relations)) {
+            foreach ($relations as $field => $multiple) {
+                if (in_array((string)$field, $this->indexFields, true)) {
+                    $this->indexRelations[(string)$field] = (bool)$multiple;
+                }
+            }
+        }
     }
 
     /**

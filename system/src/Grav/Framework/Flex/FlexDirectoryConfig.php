@@ -10,6 +10,7 @@
 namespace Grav\Framework\Flex;
 
 use Grav\Framework\File\Formatter\YamlFormatter;
+use Grav\Framework\Flex\Storage\AbstractFilesystemStorage;
 use Grav\Framework\Flex\Storage\FolderStorage;
 use Grav\Framework\Flex\Storage\SimpleStorage;
 use InvalidArgumentException;
@@ -47,6 +48,9 @@ final class FlexDirectoryConfig
 
     /** Field types left out of the default list columns: hidden, secret, long or structured values. */
     public const NON_LIST_TYPES = ['hidden', 'password', '2fa_secret', 'textarea', 'markdown', 'editor', 'list', 'array', 'elements', 'frontmatter', 'key-value', 'ignore'];
+
+    /** Flex type names that may build a file path (the default index file `user-data://flex/indexes/{type}.json`). */
+    public const TYPE_NAME_REGEX = '/^[a-z0-9][a-z0-9_-]*$/';
 
     /** What a relation does to the objects pointing at a target that gets deleted. */
     public const ON_DELETE = ['restrict', 'nullify', 'cascade'];
@@ -300,8 +304,15 @@ final class FlexDirectoryConfig
                 $options['indexed'] = true;
             }
             if (!isset($options['index_file'])) {
+                // The type names the index file, so it may only hold characters that are safe in a file name.
+                if (!preg_match(static::TYPE_NAME_REGEX, $type)) {
+                    throw new InvalidArgumentException(sprintf('Flex type "%s" has index fields, so its name builds the index file name: use lowercase letters, digits, "-" and "_" only', $type));
+                }
                 $options['index_file'] = "user-data://flex/indexes/{$type}.json";
             }
+        }
+        if (isset($options['index_file']) && (!is_string($options['index_file']) || !AbstractFilesystemStorage::isAllowedIndexFile($options['index_file']))) {
+            throw new InvalidArgumentException(sprintf('Storage option `index_file` of flex type "%s" must be a user-data:// path without `..`', $type));
         }
 
         $storage['options'] = $options;

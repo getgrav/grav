@@ -119,6 +119,25 @@ final readonly class FlexRelation implements JsonSerializable
     }
 
     /**
+     * The value of a relation field as index entries and filters compare it: the key as a string for a single
+     * relation, the list of keys for a multiple one, null when the field holds no key. Built from
+     * {@see keysFromValue()}, so filters, backlinks and delete plans find exactly the objects `related()` resolves.
+     *
+     * @param mixed $value
+     * @param bool $multiple
+     * @return string|string[]|null
+     */
+    public static function indexValue($value, bool $multiple)
+    {
+        $keys = static::keysFromValue($value, $multiple);
+        if (!$keys) {
+            return null;
+        }
+
+        return $multiple ? $keys : $keys[0];
+    }
+
+    /**
      * @return array{name:string,source:string,field:string,target:string,multiple:bool,on_delete:string,inverse:string|null}
      */
     public function jsonSerialize(): array

@@ -283,7 +283,8 @@ YAML;
         $after = Yaml::parse((string)file_get_contents($file));
         self::assertSame('1.2', $after['version']);
         self::assertSame(['groups'], $after['fields']);
-        self::assertSame(['version', 'timestamp', 'count', 'fields', 'index'], array_keys($after));
+        self::assertSame(['groups' => true], $after['relations']);
+        self::assertSame(['version', 'timestamp', 'count', 'fields', 'relations', 'index'], array_keys($after));
         self::assertSame($before['count'], $after['count']);
 
         // Nothing else in the entries changes.
@@ -306,7 +307,8 @@ YAML;
         // Lookups by username and email behave the same, and group members come from the index.
         self::assertSame('alice', $index->find('alice@example.com', ['email'])->username);
         self::assertSame('alice', $index->find('ALICE', ['username'])->username);
-        self::assertSame(['alice', 'frank'], $index->filterBy(['groups' => 'editors'])->getKeys());
+        // The comma-separated string reads as two groups, as related('groups') and a form save read it.
+        self::assertSame(['alice', 'erin', 'frank'], $index->filterBy(['groups' => 'editors'])->getKeys());
     }
 
     public function testDeletingAGroupRemovesItFromItsMembers(): void
@@ -322,14 +324,15 @@ YAML;
         self::assertSame('Alice', $accounts->getObjectLabel($accounts->getObject('alice')));
         // No fullname: the list title field (the username), then the key.
         self::assertSame('dave', $accounts->getObjectLabel($accounts->getObject('dave')));
-        self::assertSame(['alice', 'frank'], $editors->referencedBy('members')->getKeys());
+        self::assertSame(['alice', 'erin', 'frank'], $editors->referencedBy('members')->getKeys());
 
         $editors->delete();
 
         self::assertSame("state: enabled\nemail: Alice@Example.com\nfullname: Alice\ngroups:\n  - writers\n", file_get_contents($this->root . '/accounts/alice.yaml'));
         self::assertStringNotContainsString('groups', (string)file_get_contents($this->root . '/accounts/frank.yaml'));
-        // The comma separated string isn't a list of groups to readers, so it is left alone.
-        self::assertSame(self::ACCOUNTS['erin'], file_get_contents($this->root . '/accounts/erin.yaml'));
+        // The comma-separated string holds the group as related('groups') reads it: the rest is saved as a list,
+        // as saving the account through a form does.
+        self::assertSame("state: enabled\nemail: erin@example.com\ngroups:\n  - writers\n", file_get_contents($this->root . '/accounts/erin.yaml'));
         self::assertStringNotContainsString('editors:', (string)file_get_contents($this->root . '/data/groups.yaml'));
     }
 

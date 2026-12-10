@@ -408,7 +408,9 @@ class Validation
 
     /**
      * Relation field (`type: relation`): the key of an object in the `to` directory, or a list of keys with
-     * `multiple: true`. Every key has to exist in the target directory when that directory is registered.
+     * `multiple: true`. Every key has to exist in the target directory when that directory is registered and
+     * enabled. An unknown key fails with the generic message, which never says which keys exist. A required
+     * relation needs at least one key (`''`, `','` and `['']` hold none).
      *
      * @param mixed $value
      * @param array $params
@@ -435,7 +437,7 @@ class Validation
 
         $keys = \Grav\Framework\Flex\FlexRelation::keysFromValue($value, $multiple);
         if (!$keys) {
-            return $multiple;
+            return $multiple && ($params['required'] ?? false) !== true;
         }
 
         $to = $field['to'] ?? null;
@@ -447,19 +449,13 @@ class Validation
         /** @var \Grav\Framework\Flex\Flex $flex */
         $flex = $grav['flex'];
         $target = $flex->getDirectory($to);
-        if (null === $target) {
+        if (null === $target || !$target->isEnabled()) {
             return true;
         }
 
         $found = $target->getIndex($keys, 'key')->getKeys();
-        $missing = array_diff($keys, array_map('strval', $found));
-        if ($missing) {
-            self::$unexpectedValues = array_values($missing);
 
-            return false;
-        }
-
-        return true;
+        return !array_diff($keys, array_map('strval', $found));
     }
 
     /**

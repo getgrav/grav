@@ -274,10 +274,11 @@ class FlexRelationsTest extends \PHPUnit\Framework\TestCase
         self::assertSame([], Validation::validate('tolkien', $single));
         self::assertSame([], Validation::validate(['fantasy', 'scifi'], $multiple));
         self::assertSame([], Validation::validate('fantasy, scifi', $multiple));
+        // An unknown key fails with the generic message: it never says which keys exist.
         $messages = Validation::validate('nobody-here', $single);
-        self::assertStringContainsString('nobody-here', $messages['author'][0]);
+        self::assertSame(['author' => ['Invalid input in "Author"']], $messages);
         $messages = Validation::validate(['fantasy', 'gone'], $multiple);
-        self::assertStringContainsString('gone', $messages['genres'][0]);
+        self::assertSame(['genres' => ['Invalid input in "Genres"']], $messages);
         self::assertNotSame([], Validation::validate(['tolkien'], $single));
         self::assertNotSame([], Validation::validate([['nested']], $multiple));
         // A target that isn't registered is not checked.
@@ -292,5 +293,48 @@ class FlexRelationsTest extends \PHPUnit\Framework\TestCase
         $commalist = $multiple + ['validate' => ['type' => 'commalist']];
         self::assertSame(['fantasy', 'gone'], Validation::filter('fantasy, gone', $commalist));
         self::assertSame([], Validation::validate(['fantasy', 'gone'], $commalist));
+    }
+
+    public function testRelatedWithoutKeysLeavesTheTargetIndexAlone(): void
+    {
+        $anon = $this->flex->getDirectory('books')->getObject('anon', 'key');
+        $indexes = new ReflectionProperty(FlexDirectory::class, 'indexes');
+        $authors = $this->flex->getDirectory('authors');
+        $genres = $this->flex->getDirectory('genres');
+
+        self::assertNull($anon->related('author'));
+        $list = $anon->related('genres');
+        self::assertInstanceOf(FlexCollectionInterface::class, $list);
+        self::assertCount(0, $list);
+        self::assertSame([], $indexes->getValue($authors));
+        self::assertSame([], $indexes->getValue($genres));
+        self::assertSame(0, $this->calls('authors') + $this->calls('genres'));
+    }
+
+    public function testRequiredMultipleRelationsNeedAKeyAndDisabledTargetsArentChecked(): void
+    {
+        $required = ['type' => 'relation', 'to' => 'genres', 'multiple' => true, 'name' => 'genres', 'label' => 'Genres', 'validate' => ['required' => true]];
+        foreach (['', ',', [''], [], ' , '] as $value) {
+            self::assertNotSame([], Validation::validate($value, $required), json_encode($value));
+        }
+        self::assertSame([], Validation::validate(['fantasy'], $required));
+
+        $optional = ['validate' => []] + $required;
+        foreach ([',', ['']] as $value) {
+            self::assertSame([], Validation::validate($value, $optional), json_encode($value));
+        }
+
+        $single = ['type' => 'relation', 'to' => 'authors', 'name' => 'author', 'label' => 'Author', 'validate' => ['required' => true]];
+        self::assertNotSame([], Validation::validate('', $single));
+        self::assertNotSame([], Validation::validate(' ', $single));
+
+        // A disabled target directory is not looked into: its keys are never checked, so they can't be probed.
+        $this->flex->addDirectory($this->directory('hidden', '', "    title: { type: text }\n"));
+        $hidden = $this->flex->getDirectory('hidden');
+        $enabled = new ReflectionProperty(FlexDirectory::class, 'enabled');
+        $enabled->setValue($hidden, false);
+        $indexes = new ReflectionProperty(FlexDirectory::class, 'indexes');
+        self::assertSame([], Validation::validate('anything', ['type' => 'relation', 'to' => 'hidden', 'name' => 'h', 'label' => 'H']));
+        self::assertSame([], $indexes->getValue($hidden));
     }
 }

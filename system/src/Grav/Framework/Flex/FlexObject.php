@@ -932,6 +932,10 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
         if (null === $target) {
             return null;
         }
+        if (!$keys) {
+            // Nothing to resolve: the target index isn't touched.
+            return $relation->multiple ? $target->createCollection([], 'key') : null;
+        }
 
         $collection = $target->getCollection($keys, 'key');
         if ($collection instanceof FlexIndexInterface) {
