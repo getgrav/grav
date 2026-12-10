@@ -712,6 +712,7 @@ class Cache extends Getters
         $clear_images = $remove === 'images-only'
             || (bool)Grav::instance()['config']->get('system.cache.clear_images_by_default');
 
+        $preserve_scan_cache = false;
         switch ($remove) {
             case 'all':
                 $remove_paths = self::$all_remove;
@@ -735,6 +736,7 @@ class Cache extends Getters
                 $remove_paths = [];
                 break;
             default:
+                $preserve_scan_cache = true;
                 $remove_paths = $clear_images ? self::$standard_remove : self::$standard_remove_no_images;
         }
 
@@ -742,6 +744,15 @@ class Cache extends Getters
         $images_path = null;
         if (!$clear_images) {
             $images_path = $locator->findResource('cache://images', true, true) ?: null;
+        }
+
+        // On a standard clear, keep `cache://compiled/pages/scan-*.ser`: it only stores
+        // (mtime, size)-validated frontmatter YAML parses and mtime-validated folder listings.
+        // Every page object, route, taxonomy, index store, and event is still rebuilt from scratch.
+        // Full clears (`all`, `cache-only`) still remove it.
+        $compiled_pages_path = null;
+        if ($preserve_scan_cache) {
+            $compiled_pages_path = $locator->findResource('cache://compiled/pages', true, true) ?: null;
         }
 
         // Delete entries in the doctrine cache if required
@@ -786,6 +797,32 @@ class Cache extends Getters
                             }
                         } elseif (is_dir($file)) {
                             if (basename($file) === 'grav-snapshots' || $file === $images_path) {
+                                continue;
+                            }
+                            if ($compiled_pages_path !== null && $file === $compiled_pages_path) {
+                                foreach (glob($file . '/*') ?: [] as $pageFile) {
+                                    $base = basename($pageFile);
+                                    if (is_file($pageFile) && str_starts_with($base, 'scan-') && str_ends_with($base, '.ser')) {
+                                        continue;
+                                    }
+                                    if (is_link($pageFile)) {
+                                        $output[] = '<yellow>Skipping symlink:  </yellow>' . $pageFile;
+                                    } elseif (is_file($pageFile)) {
+                                        if (@unlink($pageFile)) {
+                                            $anything = true;
+                                        } elseif (file_exists($pageFile)) {
+                                            $output[] = '<red>ERROR: </red>Unable to delete file: ' . $pageFile;
+                                        }
+                                    } elseif (is_dir($pageFile)) {
+                                        try {
+                                            if (Folder::delete($pageFile, false)) {
+                                                $anything = true;
+                                            }
+                                        } catch (\RuntimeException $e) {
+                                            $output[] = '<red>ERROR: </red>' . $e->getMessage();
+                                        }
+                                    }
+                                }
                                 continue;
                             }
                             // Report a folder we cannot empty and carry on with the rest.

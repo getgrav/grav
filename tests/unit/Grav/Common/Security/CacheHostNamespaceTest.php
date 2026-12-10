@@ -3,7 +3,6 @@
 use Codeception\Util\Fixtures;
 use Grav\Common\Cache;
 use Grav\Common\File\CompiledYamlFile;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Common\Page\Pages;
 use Grav\Framework\Flex\FlexDirectory;
@@ -44,7 +43,7 @@ class CacheHostNamespaceTest extends \PHPUnit\Framework\TestCase
 
     protected function tearDown(): void
     {
-        Folder::delete($this->root);
+        TestFolder::delete($this->root);
         parent::tearDown();
     }
 

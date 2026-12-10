@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Common\User\DataUser\User as DataUser;
 use Grav\Framework\Flex\FlexDirectory;
@@ -48,7 +47,7 @@ class PageTranslationSaveAclTest extends \PHPUnit\Framework\TestCase
         unset($grav['user']);
         $grav['user'] = $this->user;
 
-        Folder::delete(GRAV_ROOT . '/' . $this->folder);
+        TestFolder::delete($this->folder);
         parent::tearDown();
     }
 

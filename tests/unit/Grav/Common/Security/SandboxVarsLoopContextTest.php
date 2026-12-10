@@ -53,7 +53,7 @@ class SandboxVarsLoopContextTest extends \PHPUnit\Framework\TestCase
 
     protected function tearDown(): void
     {
-        Folder::delete($this->dir);
+        TestFolder::delete($this->dir);
         $this->grav['twig']->twig_vars = $this->previousVars;
         $this->grav['config']->set('system.cache.redis.password', null);
         parent::tearDown();

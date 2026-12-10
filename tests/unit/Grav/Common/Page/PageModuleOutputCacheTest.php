@@ -41,7 +41,7 @@ class PageModuleOutputCacheTest extends \PHPUnit\Framework\TestCase
         $config->set('system.languages.supported', []);
         $config->set('security.twig_content.process_enabled', false);
 
-        $this->cache = new class($this->grav) extends Cache {
+        $this->cache = new class($this->grav) extends \TestCache {
             /** @var array<string, mixed> */
             public $store = [];
 

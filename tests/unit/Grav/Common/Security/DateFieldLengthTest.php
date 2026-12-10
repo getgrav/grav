@@ -30,7 +30,7 @@ class DateFieldLengthTest extends \PHPUnit\Framework\TestCase
 
     protected function tearDown(): void
     {
-        Folder::delete(GRAV_ROOT . '/' . self::SITE);
+        TestFolder::delete(self::SITE);
         parent::tearDown();
     }
 

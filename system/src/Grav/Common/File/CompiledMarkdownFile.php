@@ -10,11 +10,23 @@
 namespace Grav\Common\File;
 
 use Grav\Framework\File\Formatter\YamlFormatter;
+use RocketTheme\Toolbox\Compat\Yaml\Yaml as FallbackYamlParser;
 use RocketTheme\Toolbox\File\MarkdownFile;
 use RocketTheme\Toolbox\File\YamlFile;
+use Symfony\Component\Yaml\Exception\ParseException;
+use Symfony\Component\Yaml\Yaml as YamlParser;
 use function count;
 use function function_exists;
+use function ini_get;
 use function is_array;
+use function mb_check_encoding;
+use function str_contains;
+use function str_replace;
+use function str_starts_with;
+use function strlen;
+use function strpos;
+use function strspn;
+use function substr;
 
 /**
  * Class CompiledMarkdownFile
@@ -79,6 +91,56 @@ class CompiledMarkdownFile extends MarkdownFile
         self::$scan = ['previous' => $headers, 'current' => [], 'parsed' => 0, 'files' => $files, 'filesCurrent' => [], 'time' => time()];
 
         return true;
+    }
+
+    /**
+     * Fast path for Pages scan: return the reused header array directly when a file's mtime
+     * and size match the previous scan, avoiding CompiledMarkdownFile instantiation and free().
+     *
+     * @param string $filename
+     * @return array|null Cached header array on hit, or null to fall back to full file load.
+     * @internal
+     */
+    public static function getCachedScanHeader(string $filename): ?array
+    {
+        if (self::$scan === null || !isset(self::$scan['files'][$filename])) {
+            return null;
+        }
+
+        $stat = @stat($filename);
+        if ($stat === false) {
+            return null;
+        }
+
+        return self::reuseScanHeader($filename, $stat);
+    }
+
+    /**
+     * Reuse a previously scanned header when the file's mtime and size still match and
+     * the file was not modified in the same second the previous scan recorded it.
+     *
+     * @param string $filename
+     * @param array $stat
+     * @return array|null
+     */
+    private static function reuseScanHeader(string $filename, array $stat): ?array
+    {
+        $known = self::$scan['files'][$filename] ?? null;
+        if (!is_array($known) || count($known) !== 4
+            || $known[0] !== $stat['mtime'] || $known[1] !== $stat['size'] || $known[0] >= $known[3]
+        ) {
+            return null;
+        }
+
+        $header = self::$scan['current'][$known[2]] ?? self::$scan['previous'][$known[2]] ?? null;
+        if (!is_array($header)) {
+            return null;
+        }
+
+        self::$scan['current'][$known[2]] = $header;
+        self::$scan['filesCurrent'][$filename] = $known;
+
+        return $header;
     }
 
     /**
@@ -260,18 +322,11 @@ class CompiledMarkdownFile extends MarkdownFile
         $filename = (string)$this->filename;
         $stat = @stat($filename);
         if ($stat !== false && !$this->wantsAll) {
-            $known = self::$scan['files'][$filename] ?? null;
-            if (is_array($known) && count($known) === 4
-                && $known[0] === $stat['mtime'] && $known[1] === $stat['size'] && $known[0] < $known[3]
-            ) {
-                $header = self::$scan['current'][$known[2]] ?? self::$scan['previous'][$known[2]] ?? null;
-                if (is_array($header)) {
-                    self::$scan['current'][$known[2]] = $header;
-                    self::$scan['filesCurrent'][$filename] = $known;
-                    $this->headerOnly = true;
+            $header = self::reuseScanHeader($filename, $stat);
+            if ($header !== null) {
+                $this->headerOnly = true;
 
-                    return ['header' => $header, 'frontmatter' => null, 'markdown' => null];
-                }
+                return ['header' => $header, 'frontmatter' => null, 'markdown' => null];
             }
         }
 
@@ -315,69 +370,117 @@ class CompiledMarkdownFile extends MarkdownFile
      */
     protected function decode($var)
     {
-        if (self::$scan === null) {
-            return $this->decodeRaw($var);
+        $var = (string)$var;
+
+        // Remove UTF-8 BOM if present and normalize line endings in a single pass.
+        if (str_starts_with($var, "\xef\xbb\xbf")) {
+            $var = ltrim($var, "\xef\xbb\xbf");
+        }
+        if (str_contains($var, "\r")) {
+            $var = str_replace(["\r\n", "\r"], "\n", $var);
         }
 
-        // Split the file the same way MarkdownFile::decode() does; the header is only reused
-        // for byte-identical frontmatter parsed with the same YAML settings.
-        $var = (string)preg_replace("/(\r\n|\r)/", "\n", ltrim($var, "\xef\xbb\xbf"));
-        $found = preg_match("/^---\n(.+?)\n---\n{0,}(.*)$/uis", ltrim($var), $m);
-        if ($found === false) {
-            // Too large for pcre.backtrack_limit, or not valid UTF-8: never read that as "no frontmatter".
-            throw new \RuntimeException('Failed to read the frontmatter: ' . preg_last_error_msg());
-        }
-        if (!$found) {
-            return parent::decode($var);
+        $text = ltrim($var);
+        if (!str_starts_with($text, "---\n")) {
+            return ['header' => [], 'frontmatter' => '', 'markdown' => $var];
         }
 
-        $frontmatter = (string)preg_replace("/\n\t/", "\n    ", $m[1]);
+        if (!mb_check_encoding($text, 'UTF-8')) {
+            throw new \RuntimeException('Failed to read the frontmatter: Malformed UTF-8 characters, possibly incorrectly encoded');
+        }
+
+        // Equivalent to `/^---\n(.+?)\n---\n{0,}(.*)$/uis` without backtracking over the body.
+        $end = strpos($text, "\n---", 5);
+        $limit = (int)ini_get('pcre.backtrack_limit');
+        if ($end === false) {
+            if ($limit > 0 && strlen($text) - 4 > $limit) {
+                throw new \RuntimeException('Failed to read the frontmatter: Backtrack limit exhausted');
+            }
+
+            return ['header' => [], 'frontmatter' => '', 'markdown' => $var];
+        }
+
+        $frontmatterLen = $end - 4;
+        if ($limit > 0 && $frontmatterLen > $limit) {
+            throw new \RuntimeException('Failed to read the frontmatter: Backtrack limit exhausted');
+        }
+
+        $rawFrontmatter = substr($text, 4, $frontmatterLen);
+        $bodyStart = $end + 4;
+        $bodyStart += strspn($text, "\n", $bodyStart);
+        $markdown = substr($text, $bodyStart);
+
+        $frontmatter = str_contains($rawFrontmatter, "\n\t")
+            ? str_replace("\n\t", "\n    ", $rawFrontmatter)
+            : $rawFrontmatter;
+
         $native = function_exists('yaml_parse') && $this->setting('native');
-        $key = hash('xxh128', $frontmatter) . ($native ? 'n' : 's') . ($this->setting('compat', true) ? 'c' : '');
+        $compat = (bool)$this->setting('compat', true);
 
-        $header = self::$scan['current'][$key] ?? self::$scan['previous'][$key] ?? null;
-        if (is_array($header)) {
-            self::$scan['current'][$key] = $header;
-            $this->scanKey = $key;
+        if (self::$scan !== null) {
+            $key = hash('xxh128', $frontmatter) . ($native ? 'n' : 's') . ($compat ? 'c' : '');
 
-            return ['header' => $header, 'frontmatter' => $frontmatter, 'markdown' => $m[2]];
+            $header = self::$scan['current'][$key] ?? self::$scan['previous'][$key] ?? null;
+            if (is_array($header)) {
+                self::$scan['current'][$key] = $header;
+                $this->scanKey = $key;
+
+                return ['header' => $header, 'frontmatter' => $frontmatter, 'markdown' => $markdown];
+            }
+
+            $header = $this->parseFrontmatterYaml($frontmatter, $native, $compat);
+            if (is_array($header)) {
+                self::$scan['current'][$key] = $header;
+                self::$scan['parsed']++;
+                $this->scanKey = $key;
+            }
+
+            return ['header' => $header, 'frontmatter' => $frontmatter, 'markdown' => $markdown];
         }
 
-        $content = $this->decodeRaw($var);
-        if (is_array($content['header'])) {
-            self::$scan['current'][$key] = $content['header'];
-            self::$scan['parsed']++;
-            $this->scanKey = $key;
-        }
-
-        return $content;
+        return [
+            'header' => $this->parseFrontmatterYaml($frontmatter, $native, $compat),
+            'frontmatter' => $frontmatter,
+            'markdown' => $markdown,
+        ];
     }
 
     /**
-     * MarkdownFile::decode(), with a one-line frontmatter always parsed as YAML text.
+     * Parse already-extracted frontmatter YAML with the same parser precedence as MarkdownFile::decode(),
+     * guarding single-line input against Compat\Yaml\Yaml::parse() treating it as a filename.
      *
-     * When neither YAML parser accepts the frontmatter, MarkdownFile::decode() hands it to the
-     * static Compat\Yaml\Yaml::parse(), which treats a string without a line break as a file name
-     * when a file of that name exists. A frontmatter of a single line is therefore passed on with
-     * a blank line after it, and the `frontmatter` text is restored afterwards.
-     *
-     * @param string $var
-     * @return array
+     * @param string $frontmatter
+     * @param bool $native
+     * @param bool $compat
+     * @return mixed
      */
-    private function decodeRaw($var)
+    private function parseFrontmatterYaml(string $frontmatter, bool $native, bool $compat)
     {
-        $text = ltrim((string)preg_replace("/(\r\n|\r)/", "\n", ltrim($var, "\xef\xbb\xbf")));
-        if (str_starts_with($text, "---\n") && preg_match("/^---\n(.+?)\n---\n{0,}(.*)$/uis", $text) === false) {
-            // As in decode(): a failed match must not be read as "no frontmatter".
-            throw new \RuntimeException('Failed to read the frontmatter: ' . preg_last_error_msg());
-        }
-        if (!preg_match("/^---\n([^\n]+)\n---\n{0,}(.*)$/us", $text, $m)) {
-            return parent::decode($var);
+        $header = false;
+
+        if ($native) {
+            $saved = @ini_get('yaml.decode_php');
+            @ini_set('yaml.decode_php', '0');
+            $header = @yaml_parse("---\n" . $frontmatter . "\n...");
+            if ($saved !== false) {
+                @ini_set('yaml.decode_php', $saved);
+            }
         }
 
-        $content = parent::decode("---\n{$m[1]}\n\n---\n{$m[2]}");
-        $content['frontmatter'] = $m[1];
+        if ($header === false) {
+            try {
+                $header = (array)YamlParser::parse($frontmatter);
+            } catch (ParseException $e) {
+                if (!$compat) {
+                    throw $e;
+                }
+                // Static Compat\Yaml\Yaml::parse() treats a single-line string matching an
+                // existing path as a file to read; append a newline so it is always parsed as YAML.
+                $fallbackInput = str_contains($frontmatter, "\n") ? $frontmatter : $frontmatter . "\n";
+                $header = (array)FallbackYamlParser::parse($fallbackInput);
+            }
+        }
 
-        return $content;
+        return $header;
     }
 }

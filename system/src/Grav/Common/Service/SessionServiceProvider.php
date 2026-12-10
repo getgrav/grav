@@ -84,7 +84,7 @@ class SessionServiceProvider implements ServiceProviderInterface
                 $cookie_lifetime = 9999999999;
             }
 
-            $session_prefix = static::resolveSessionPrefix($c['inflector'], (string) $config->get('system.session.name', 'grav-site'));
+            $session_prefix = static::resolveSessionPrefix(static fn(): Inflector => $c['inflector'], (string) $config->get('system.session.name', 'grav-site'));
 
             // A browser applies the `__Secure-`/`__Host-` protections only when the cookie
             // also carries the attributes the prefix promises, and *discards the cookie
@@ -233,12 +233,14 @@ class SessionServiceProvider implements ServiceProviderInterface
      * browsers only honor on exact, case-sensitive, unmodified cookie names. Otherwise the name
      * is hyphenized to strip out invalid characters.
      *
-     * @param Inflector $inflector
+     * @param Inflector|callable(): Inflector $inflector
      * @param string $name
      * @return string
      */
-    public static function resolveSessionPrefix(Inflector $inflector, string $name): string
+    public static function resolveSessionPrefix(Inflector|callable $inflector, string $name): string
     {
+        $hyphenize = static fn(string $value): string => ($inflector instanceof Inflector ? $inflector : $inflector())->hyphenize($value);
+
         // Keep a recognised cookie-name prefix verbatim and resolve only the remainder.
         // Treating the whole string as one token would drop the prefix entirely the
         // moment the rest of the name needed cleaning up -- `__Secure-My Site` would
@@ -247,11 +249,11 @@ class SessionServiceProvider implements ServiceProviderInterface
             if (str_starts_with($name, $prefix)) {
                 $rest = substr($name, strlen($prefix));
 
-                return $prefix . (self::isValidCookieName($rest) ? $rest : $inflector->hyphenize($rest));
+                return $prefix . (self::isValidCookieName($rest) ? $rest : $hyphenize($rest));
             }
         }
 
-        return self::isValidCookieName($name) ? $name : $inflector->hyphenize($name);
+        return self::isValidCookieName($name) ? $name : $hyphenize($name);
     }
 
     /**

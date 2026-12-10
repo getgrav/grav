@@ -48,7 +48,7 @@ class MediaMetadataTwigSecurityTest extends \PHPUnit\Framework\TestCase
     protected function tearDown(): void
     {
         $this->grav['config']->set('security.twig_content.process_enabled', $this->previousGate);
-        Folder::delete(GRAV_ROOT . '/' . $this->folder);
+        TestFolder::delete($this->folder);
         parent::tearDown();
     }
 

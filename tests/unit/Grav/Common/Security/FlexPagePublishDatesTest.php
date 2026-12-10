@@ -92,19 +92,28 @@ class FlexPagePublishDatesTest extends \PHPUnit\Framework\TestCase
     /**
      * The answer is not kept on the object: a page loaded before its publish or unpublish
      * date changes state when the date passes.
+     *
+     * @group slow
      */
     public function testLoadedPageFollowsTheDatesOverTime(): void
     {
         $format = 'Y-m-d H:i:s';
-        $scheduled = $this->page(['publish_date' => date($format, time() + 1), 'visible' => true]);
-        $expiring = $this->page(['unpublish_date' => date($format, time() + 1), 'visible' => true]);
+        // Pin both objects to the same 1-second boundary so only a single clock tick is needed
+        // (publish_date transitions at $now + 1, unpublish_date at $now -> $now + 1).
+        do {
+            $now = time();
+            $scheduled = $this->page(['publish_date' => date($format, $now + 1), 'visible' => true]);
+            $expiring = $this->page(['unpublish_date' => date($format, $now), 'visible' => true]);
+        } while (time() !== $now);
 
         self::assertFalse($scheduled->published());
         self::assertFalse($scheduled->visible());
         self::assertTrue($expiring->published());
         self::assertTrue($expiring->visible());
 
-        sleep(2);
+        while (time() <= $now) {
+            usleep(10000);
+        }
 
         self::assertTrue($scheduled->published());
         self::assertTrue($scheduled->visible());

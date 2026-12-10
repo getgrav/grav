@@ -1,3 +1,31 @@
+# v2.2.43
+## 12/10/2026
+
+1. [](#new)
+    * Flex short-form blueprints: field hints (`list`, `search`, `filter`) and the top-level `icon`, `label`, `export` and `storage` keys fill in most of the `config` block, and anything a blueprint spells out still wins. A short-form blueprint gets its own `flex.<type>` permission group
+    * Flex relations: `type: relation` fields with `to`, `multiple`, `on_delete` (`restrict`, `nullify` or `cascade`) and `inverse`; `related()`, `referencedBy()` and `preloadRelated()` in PHP and Twig; a `relation` validation type; and deletes that follow the relations, planned in full before anything is written (`FlexDeletePlan`, `onFlexDeletePlan`)
+    * Flex index fields: relation fields and `index: true` fields are kept in the index, so filtering and sorting on them load no objects
+    * Flex storage types by name (`FlexDirectoryConfig::registerStorageType()`) and `FlexQueryableStorageInterface`, for storages such as a database that answer queries themselves. An unknown storage type falls back to the default file storage and logs a warning
+    * `FlexDirectory::saveObjects()` saves many objects with one write and one index rebuild
+    * `FlexDirectory::getObjectLabel()` and a blueprint `label` give objects a display name for relations
+    * Blueprint dependencies can say `if_installed: true`: the version is required only when that package is already installed, so GPM updates an older copy but never installs it for the dependent package, and never offers to remove it with it
+2. [](#improved)
+    * Faster requests and cache rebuilds: page scans and page setup do less work per page, a cold config rebuild loads fewer blueprints and writes fewer compiled files, theme languages, `.env` files, browser detection, the Twig sandbox policy and backups load only when they're used, Twig skips strings that hold no Twig, and plugin lookups, autoloading and event priorities are quicker
+    * In the Flex accounts directory, an account's `groups` is a relation to user groups, so deleting a group also removes it from its members. The account form keeps its select for Admin2 releases before 2.2.32
+    * `admin.list`, `admin.edit` and `admin.configure` are the one spelling for directory views; blueprints with the older `admin.views.*` keys keep working
+    * `filterBy()` matches a value inside a stored list, and compares relation keys as strings
+    * Flex errors name the flex type and the blueprint file
+3. [](#bugfix)
+    * `SimpleStorage::createRows()` stores each new row on its own; every created row used to hold the whole list
+    * Old `admin.flex-object.*` grants and explicit `flex.<type>` denies work the same for every kind of account
+    * The default list columns and search fields of a short-form blueprint leave out password, 2FA and `security@` fields
+    * GPM checks the installed version of a theme another package depends on, instead of installing it again, and leaves a symlinked theme alone
+    * Twig in page content reads the body and header of the pages it renders and of pages anyone can open, but no longer of an unpublished page or one with access rules reached through `page.find()`, collections, `theme_var()` or `header_var()`. Thanks [@RahilSahu](https://github.com/RahilSahu)
+    * The XSS check no longer reads a longer URL scheme that ends in a protocol name as that protocol, so `user-data://` stream paths in settings no longer fail validation as `data:` URIs
+    * A full-site backup also works on Windows hosts that can open every folder in the site but not the site folder itself: the site folder is read through one of its own folders (`system/..`) instead. If that fails too, the backup takes the known Grav files and folders and logs which ones it found [#4455](https://github.com/getgrav/grav/issues/4455)
+    * Plugin updates on VirtualBox shared folders no longer empty the updated plugin. Grav now checks once per filesystem whether renaming folders can be trusted, by renaming a scratch folder and reading it back. Where it can't, plugin updates copy the new files over the installed copy, and every other folder move (core upgrades, moving pages, Flex folder storage) copies and then deletes instead of renaming [#4457](https://github.com/getgrav/grav/issues/4457)
+    * `bin/gpm selfupgrade -n` explains why it stopped: `-n` answers every prompt with its default, which is No for the upgrade, and the message points to `-y` [#4459](https://github.com/getgrav/grav/issues/4459)
+
 # v2.2.42
 ## 12/09/2026
 

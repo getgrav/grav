@@ -8,6 +8,8 @@
  *
  * The unit suite defines GRAV_CLI, which skips the host lookup, so each scenario
  * runs in a child PHP process started in a throwaway Grav root.
+ *
+ * @group slow
  */
 class SetupEnvironmentTest extends \PHPUnit\Framework\TestCase
 {

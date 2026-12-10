@@ -2,7 +2,6 @@
 
 use Codeception\Util\Fixtures;
 use Grav\Common\File\CompiledJsonFile;
-use Grav\Common\Filesystem\Folder;
 use RocketTheme\Toolbox\File\PhpFile;
 use Grav\Framework\File\Formatter\JsonFormatter;
 use Grav\Framework\Flex\FlexIndex;
@@ -40,7 +39,7 @@ class CompiledJsonFileEncodeTest extends \PHPUnit\Framework\TestCase
     protected function tearDown(): void
     {
         CompiledJsonFile::instance($this->filename)->free();
-        Folder::delete(GRAV_ROOT . "/{$this->folder}");
+        TestFolder::delete($this->folder);
         parent::tearDown();
     }
 

@@ -41,7 +41,7 @@ class PageTemplateNameSecurityTest extends \PHPUnit\Framework\TestCase
 
     protected function tearDown(): void
     {
-        Folder::delete($this->dir);
+        TestFolder::delete($this->dir);
         parent::tearDown();
     }
 

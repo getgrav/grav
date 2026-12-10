@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Common\Page\Pages;
 use Grav\Framework\Flex\Flex;
@@ -52,7 +51,7 @@ class FlexPageTranslationKeyTest extends \PHPUnit\Framework\TestCase
 
     protected function tearDown(): void
     {
-        Folder::delete(GRAV_ROOT . '/' . $this->folder);
+        TestFolder::delete($this->folder);
 
         // The test switches the active language, the pages type and the Flex directories: leave a fresh instance.
         $grav = Fixtures::get('grav');

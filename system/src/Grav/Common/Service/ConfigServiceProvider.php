@@ -22,10 +22,10 @@ use Grav\Common\Language\Language;
 use Grav\Framework\Mime\MimeTypes;
 use Pimple\Container;
 use Pimple\ServiceProviderInterface;
-use RocketTheme\Toolbox\File\PhpFile;
 use RocketTheme\Toolbox\File\YamlFile;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
 use Throwable;
+use function function_exists;
 
 /**
  * Class ConfigServiceProvider
@@ -38,6 +38,12 @@ class ConfigServiceProvider implements ServiceProviderInterface
 
     /** @var array<string,array{file:string,cache:array}> File lists loaded before config was available. */
     protected static $loadedFileLists = [];
+
+    /** @var \WeakMap<Container,list<callable>>|null Deferred language loaders registered before $container['languages'] is resolved. */
+    protected static $deferredLanguageLoaders;
+
+    /** @var \WeakMap<Container,string[]>|null Theme stream paths scanned when compiling config per container. */
+    protected static $compiledThemePaths;
 
     /**
      * @param Container $container
@@ -146,7 +152,9 @@ class ConfigServiceProvider implements ServiceProviderInterface
         $cache = $locator->findResource('cache://compiled/config', true, true);
 
         // Try to load cached file list to avoid filesystem scanning on every request
-        $files = static::loadCachedFileList($locator, $cache, 'config', $setup->cacheKey());
+        $checksum = null;
+        $files = static::loadCachedFileList($locator, $cache, 'config', $setup->cacheKey(), $checksum);
+        $needsSave = false;
 
         if ($files === null) {
             // Cache miss - scan filesystem for config files
@@ -156,23 +164,36 @@ class ConfigServiceProvider implements ServiceProviderInterface
             $paths = $locator->findResources('plugins://');
             $files += (new ConfigFileFinder)->setBase('plugins')->locateInFolders($paths);
             $paths = $locator->findResources('themes://');
+            static::$compiledThemePaths ??= new \WeakMap();
+            static::$compiledThemePaths[$container] = $paths;
             $files += (new ConfigFileFinder)->setBase('themes')->locateInFolders($paths);
-
-            // Save file list cache for next request
-            static::saveCachedFileList($locator, $cache, 'config', $setup->cacheKey(), $files);
 
             // Also invalidate the compiled config cache to force rebuild
             $masterConfig = "{$cache}/master-{$setup->cacheKey()}.php";
             if (file_exists($masterConfig)) {
                 @unlink($masterConfig);
             }
+            $needsSave = true;
+        } else {
+            static::$compiledThemePaths ??= new \WeakMap();
+            static::$compiledThemePaths[$container] = $locator->findResources('themes://');
         }
 
         $compiled = new CompiledConfig($cache, $files, GRAV_ROOT);
         $compiled->setBlueprints(fn() => $container['blueprints']);
+        $compiled->setScopedBlueprints(true);
+        if ($checksum !== null) {
+            $compiled->setChecksum($checksum);
+        }
 
         $config = $compiled->name("master-{$setup->cacheKey()}")->load();
         $config->environment = $setup->environment;
+
+        // Save file list once the live check_interval is known, avoiding a second write in syncCheckInterval().
+        if ($needsSave) {
+            static::$checkInterval = (int)$config->get('system.cache.check.interval', 0);
+            static::saveCachedFileList($locator, $cache, 'config', $setup->cacheKey(), $files, (string)$compiled->checksum());
+        }
 
         return $config;
     }
@@ -196,9 +217,11 @@ class ConfigServiceProvider implements ServiceProviderInterface
         $files = [];
 
         // Process languages only if enabled in configuration.
+        $checksum = null;
+        $needsSave = false;
         if ($config->get('system.languages.translations', true)) {
             // Try to load cached file list to avoid filesystem scanning on every request
-            $files = static::loadCachedFileList($locator, $cache, 'languages', $setup->cacheKey());
+            $files = static::loadCachedFileList($locator, $cache, 'languages', $setup->cacheKey(), $checksum);
 
             if ($files === null) {
                 // Cache miss - scan filesystem for language files
@@ -210,20 +233,66 @@ class ConfigServiceProvider implements ServiceProviderInterface
                 $paths = static::pluginFolderPaths($paths, 'languages');
                 $files += (new ConfigFileFinder)->locateFiles($paths);
 
-                // Save file list cache for next request
-                static::saveCachedFileList($locator, $cache, 'languages', $setup->cacheKey(), $files);
-
-                // Also invalidate the compiled languages cache to force rebuild
-                $masterLanguages = "{$cache}/master-{$setup->cacheKey()}.php";
-                if (file_exists($masterLanguages)) {
-                    @unlink($masterLanguages);
-                }
+                $needsSave = true;
             }
         }
 
         $languages = new CompiledLanguages($cache, $files, GRAV_ROOT);
+        if ($needsSave) {
+            // Save file list with the checksum computed directly by CompiledLanguages (no hardcoded version).
+            static::saveCachedFileList($locator, $cache, 'languages', $setup->cacheKey(), $files, (string)$languages->checksum());
 
-        return $languages->name("master-{$setup->cacheKey()}")->load();
+            // Also invalidate the compiled languages cache to force rebuild
+            $masterLanguages = "{$cache}/master-{$setup->cacheKey()}.php";
+            if (file_exists($masterLanguages)) {
+                @unlink($masterLanguages);
+            }
+        } elseif ($checksum !== null) {
+            $languages->setChecksum($checksum);
+        }
+
+        $object = $languages->name("master-{$setup->cacheKey()}")->load();
+
+        if (static::$deferredLanguageLoaders !== null && isset(static::$deferredLanguageLoaders[$container])) {
+            $loaders = static::$deferredLanguageLoaders[$container];
+            unset(static::$deferredLanguageLoaders[$container]);
+            foreach ($loaders as $loader) {
+                $loader($object);
+            }
+        }
+
+        return $object;
+    }
+
+    /**
+     * Register a callback to run when `$container['languages']` is resolved, so theme
+     * language files do not eagerly force CompiledLanguages to boot on requests that
+     * never translate anything.
+     *
+     * @param Container $container
+     * @param callable $loader
+     * @return void
+     */
+    public static function addDeferredLanguageLoader(Container $container, callable $loader): void
+    {
+        static::$deferredLanguageLoaders ??= new \WeakMap();
+        $loaders = static::$deferredLanguageLoaders[$container] ?? [];
+        $loaders[] = $loader;
+        static::$deferredLanguageLoaders[$container] = $loaders;
+    }
+
+    /**
+     * Check whether the current `themes://` stream paths match those already compiled into `$container['config']`.
+     *
+     * @param Container $container
+     * @param array $currentPaths
+     * @return bool
+     */
+    public static function hasCompiledThemePaths(Container $container, array $currentPaths): bool
+    {
+        return static::$compiledThemePaths !== null
+            && isset(static::$compiledThemePaths[$container])
+            && static::$compiledThemePaths[$container] === $currentPaths;
     }
 
     /**
@@ -267,7 +336,7 @@ class ConfigServiceProvider implements ServiceProviderInterface
      * @param string $environment
      * @return array|null Returns cached files array or null if cache is invalid
      */
-    protected static function loadCachedFileList(UniformResourceLocator $locator, string $cacheDir, string $type, string $environment): ?array
+    protected static function loadCachedFileList(UniformResourceLocator $locator, string $cacheDir, string $type, string $environment, ?string &$checksum = null): ?array
     {
         $cacheFile = "{$cacheDir}/filelist-{$type}-{$environment}.php";
 
@@ -291,6 +360,8 @@ class ConfigServiceProvider implements ServiceProviderInterface
         if ($interval > 0) {
             $age = time() - (int)@filemtime($cacheFile);
             if ($age >= 0 && $age < $interval) {
+                $checksum = is_string($cache['checksum'] ?? null) ? $cache['checksum'] : null;
+
                 return $cache['files'];
             }
         }
@@ -319,6 +390,8 @@ class ConfigServiceProvider implements ServiceProviderInterface
             @touch($cacheFile);
         }
 
+        $checksum = is_string($cache['checksum'] ?? null) ? $cache['checksum'] : null;
+
         return $cache['files'];
     }
 
@@ -332,7 +405,7 @@ class ConfigServiceProvider implements ServiceProviderInterface
      * @param array $files
      * @return void
      */
-    protected static function saveCachedFileList(UniformResourceLocator $locator, string $cacheDir, string $type, string $environment, array $files): void
+    protected static function saveCachedFileList(UniformResourceLocator $locator, string $cacheDir, string $type, string $environment, array $files, ?string $checksum = null): void
     {
         // Collect all directories that were scanned based on type
         $directories = [];
@@ -419,6 +492,7 @@ class ConfigServiceProvider implements ServiceProviderInterface
             'environment' => $environment,
             'timestamp' => time(),
             'check_interval' => static::$checkInterval ?? 0,
+            'checksum' => $checksum,
             'directories' => $directories,
             'file_mtimes' => $fileMtimes,
             'files' => $files,
@@ -437,14 +511,43 @@ class ConfigServiceProvider implements ServiceProviderInterface
         // cannot be written, serve the request uncached rather than taking the
         // whole site down, and do not record it as loaded so that nothing tries
         // to rewrite it later in the request. (#4260)
-        try {
-            $file = PhpFile::instance($cacheFile);
-            $file->save($cache);
-            $file->free();
-
+        if (static::writeFileListCache($cacheFile, $cache)) {
             static::$loadedFileLists[$type] = ['file' => $cacheFile, 'cache' => $cache];
+        }
+    }
+
+    /**
+     * Atomically write a compact PHP file list cache and invalidate OPcache.
+     *
+     * @param string $cacheFile
+     * @param array $cache
+     * @return bool
+     */
+    protected static function writeFileListCache(string $cacheFile, array $cache): bool
+    {
+        $tmp = null;
+        try {
+            $raw = "<?php\nreturn " . CompiledBase::encodeCompiled($cache) . ";\n";
+            do {
+                $tmp = $cacheFile . '.' . bin2hex(random_bytes(4)) . '.tmp';
+            } while (file_exists($tmp));
+
+            if (@file_put_contents($tmp, $raw) === false || @rename($tmp, $cacheFile) === false) {
+                throw new \RuntimeException('Failed to save file ' . $cacheFile);
+            }
+
+            if (function_exists('opcache_invalidate')) {
+                @opcache_invalidate($cacheFile, true);
+            }
+
+            return true;
         } catch (Throwable $e) {
+            if ($tmp !== null) {
+                @unlink($tmp);
+            }
             CompiledBase::logCacheWriteFailure($cacheFile, $e->getMessage());
+
+            return false;
         }
     }
 
@@ -465,14 +568,8 @@ class ConfigServiceProvider implements ServiceProviderInterface
                 $cache['check_interval'] = $interval;
 
                 // Same cache, same window, same reasoning as saveCachedFileList().
-                try {
-                    $file = PhpFile::instance($info['file']);
-                    $file->save($cache);
-                    $file->free();
-
+                if (static::writeFileListCache($info['file'], $cache)) {
                     static::$loadedFileLists[$type]['cache'] = $cache;
-                } catch (Throwable $e) {
-                    CompiledBase::logCacheWriteFailure($info['file'], $e->getMessage());
                 }
             }
         }

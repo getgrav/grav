@@ -39,7 +39,6 @@ use Grav\Framework\Filesystem\Filesystem;
 use Grav\Framework\Flex\Flex;
 use Grav\Framework\Flex\FlexDirectory;
 use Grav\Framework\Flex\Traits\FlexMediaTrait;
-use Grav\Framework\Flex\Traits\FlexRelationshipsTrait;
 use Grav\Framework\Form\FormFlashFile;
 use Grav\Framework\Media\MediaIdentifier;
 use Grav\Framework\Media\UploadedMediaObject;
@@ -81,7 +80,6 @@ class UserObject extends FlexObject implements UserInterface, Countable
     }
     use UserTrait;
     use UserObjectLegacyTrait;
-    use FlexRelationshipsTrait;
 
     /** @var Closure|null */
     static public $authorizeCallable;
@@ -793,7 +791,7 @@ class UserObject extends FlexObject implements UserInterface, Countable
                 return $this->buildMediaObject('avatar', basename($this->getAvatarUrl()), $this->getAvatarImage());
         }
 
-        throw new \InvalidArgumentException(sprintf('%s: Relationship %s does not exist', $this->getFlexType(), $name));
+        return parent::initRelationship($name);
     }
 
     /**
@@ -927,6 +925,44 @@ class UserObject extends FlexObject implements UserInterface, Countable
         }
 
         return parent::isAuthorizedOverride($user, $action, $scope, $isMe);
+    }
+
+    /**
+     * What the account's own ACL says about a rule, without the super-admin fallback that authorize() ends with.
+     *
+     * Returns true or false when the account or one of its groups spells the rule out, null when nobody does.
+     * authorize() answers false for both a denied and an unset rule, so this is how a caller tells them apart.
+     * It asks the same questions authorize() asks, in the same order and with the same scope handling, but it
+     * does not look at the account state or the session: those decide the answer of authorize() itself.
+     *
+     * @param string $action
+     * @param string|null $scope
+     * @return bool|null
+     */
+    public function authorizeExplicit(string $action, ?string $scope = null): ?bool
+    {
+        if ($scope === 'test') {
+            $scope = null;
+        }
+
+        $authorizeCallable = static::$authorizeCallable;
+        if ($authorizeCallable instanceof Closure) {
+            $callable = $authorizeCallable->bindTo($this, $this);
+            $authorized = $callable($action, $scope);
+            if (is_bool($authorized)) {
+                return $authorized;
+            }
+        }
+
+        $access = $this->getAccess();
+        $authorized = $access->authorize($action, $scope);
+        if (is_bool($authorized)) {
+            return $authorized;
+        }
+
+        $authorized = $this->getGroups()->authorize($action, $scope, $access->authorize('admin.super') !== false);
+
+        return is_bool($authorized) ? $authorized : null;
     }
 
     /**

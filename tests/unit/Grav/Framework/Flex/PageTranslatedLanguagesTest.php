@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Framework\Flex\FlexDirectory;
 
@@ -30,7 +29,7 @@ class PageTranslatedLanguagesTest extends \PHPUnit\Framework\TestCase
     {
         unset(Grav::instance()['admin']);
 
-        Folder::delete(GRAV_ROOT . '/' . $this->folder);
+        TestFolder::delete($this->folder);
         parent::tearDown();
     }
 

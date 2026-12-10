@@ -11,7 +11,10 @@ declare(strict_types=1);
 
 namespace Grav\Framework\Flex\Traits;
 
+use Grav\Common\Data\Data;
+use Grav\Common\Grav;
 use Grav\Common\User\Interfaces\UserInterface;
+use Grav\Common\Utils;
 use Grav\Framework\Flex\FlexDirectory;
 use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
 
@@ -92,7 +95,61 @@ trait FlexAuthorizeTrait
         }
 
         // Finally authorize the action.
-        return $user->authorize($this->getAuthorizeRule($scope, $action), !$isMe ? 'test' : null);
+        $rule = $this->getAuthorizeRule($scope, $action);
+        $testScope = !$isMe ? 'test' : null;
+        $authorized = $user->authorize($rule, $testScope);
+
+        // A directory whose `flex.<type>` group was generated from its blueprint had no permissions of its own
+        // before, so the generic `<scope>.flex-object.<action>` grant keeps working for it. Only while the
+        // `flex.<type>` rule is unset: an explicit deny stays a deny. authorize() answers false for a denied
+        // and for an unset rule alike, so the account's own ACL decides which one this is.
+        if (true !== $authorized && method_exists($directory, 'getLegacyAuthorizeRule')
+            && $this->isAuthorizeRuleUnset($user, $rule, $testScope)) {
+            $legacy = $directory->getLegacyAuthorizeRule($scope, $action);
+            if (null !== $legacy && true === $user->authorize($legacy, $testScope)) {
+                return true;
+            }
+        }
+
+        return $authorized;
+    }
+
+    /**
+     * Whether neither the account nor one of its groups spells out the rule. When that cannot be told, the rule
+     * counts as set, so a denial is never turned into a grant.
+     *
+     * @param UserInterface $user
+     * @param string $rule
+     * @param string|null $testScope
+     * @return bool
+     */
+    private function isAuthorizeRuleUnset(UserInterface $user, string $rule, ?string $testScope): bool
+    {
+        // Flex accounts: the same ACL calls UserObject::authorize() makes.
+        if (method_exists($user, 'authorizeExplicit')) {
+            return null === $user->authorizeExplicit($rule, $testScope);
+        }
+
+        // Data accounts keep the maps in the account and in groups.<name>.access.
+        if (!$user instanceof Data) {
+            return false;
+        }
+
+        $access = $user->get('access');
+        if (is_array($access) && null !== Utils::getDotNotation($access, $rule)) {
+            return false;
+        }
+
+        // Only the groups UserTrait::authorize() reads: enabled ones, named by a string.
+        $config = Grav::instance()['config'];
+        foreach ((array)$user->get('groups') as $group) {
+            if (is_string($group) && $config->get("groups.{$group}.enabled", true)
+                && null !== $config->get("groups.{$group}.access.{$rule}")) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

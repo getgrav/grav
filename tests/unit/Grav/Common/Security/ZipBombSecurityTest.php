@@ -2,7 +2,6 @@
 
 use Codeception\Util\Fixtures;
 use Grav\Common\Filesystem\Archiver;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\GPM\Installer;
 
 /**
@@ -46,7 +45,7 @@ class ZipBombSecurityTest extends \PHPUnit\Framework\TestCase
     protected function tearDown(): void
     {
         if (is_dir($this->tmp)) {
-            Folder::delete($this->tmp);
+            TestFolder::delete($this->tmp);
         }
         parent::tearDown();
     }

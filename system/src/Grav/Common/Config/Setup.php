@@ -49,6 +49,9 @@ class Setup extends Data
     /** @var string|null Shared name for the compiled cache files of hosts without an environment folder. */
     private $cacheKey;
 
+    /** @var UniformResourceLocator|null Initialized locator reused by StreamsServiceProvider. */
+    private $locator;
+
     /** @var array */
     protected $streams = [
         'user' => [
@@ -248,9 +251,9 @@ class Setup extends Data
             $setupFile = GRAV_WEBROOT . '/setup.php';
             if (!is_file($setupFile)) {
                 $setupFile = GRAV_WEBROOT . '/' . GRAV_USER_PATH . '/setup.php';
-            }
-            if (!is_file($setupFile)) {
-                $setupFile = null;
+                if (!is_file($setupFile)) {
+                    $setupFile = null;
+                }
             }
         }
         $setup = $setupFile ? (array) include $setupFile : [];
@@ -294,9 +297,6 @@ class Setup extends Data
             }
             $envPath .= $this->get('environment');
         }
-
-        // Set up environment.
-        $this->def('environment', static::$environment);
 
         // Refuse to register a non-existent per-host env folder as a writable
         // stream target. A multi-site config save that reaches the server with
@@ -454,7 +454,22 @@ class Setup extends Data
         // Make sure we have valid setup.
         $this->check($locator);
 
+        $this->locator = $locator;
+
         return $this;
+    }
+
+    /**
+     * Take ownership of the locator initialized by init(), if still available.
+     *
+     * @return UniformResourceLocator|null
+     */
+    public function takeLocator(): ?UniformResourceLocator
+    {
+        $locator = $this->locator;
+        $this->locator = null;
+
+        return $locator;
     }
 
     /**
@@ -553,15 +568,23 @@ class Setup extends Data
                 }
             }
 
+            $hasEnvPrefixes = (bool)$this->get('streams.schemes.environment.prefixes.');
+
             // Folderless hosts share compiled caches for the same stream configuration, so a
             // client cannot create a new set of cache files by sending a new Host header.
             // Only the cache file names change: `environment` keeps the host name, because
             // sites and plugins read it (e.g. `config.environment` in Twig) to tell hosts apart.
-            if ($this->hostEnvironment && !$this->get('streams.schemes.environment.prefixes.')) {
+            if ($this->hostEnvironment && !$hasEnvPrefixes) {
                 $this->cacheKey = '@' . substr(md5(json_encode($this->get('streams.schemes'))), 0, 8);
             }
 
-            if (!$locator->findResource('environment://config', true)) {
+            if (!$hasEnvPrefixes && empty($this->get('streams.schemes.environment.prefixes.config'))) {
+                $prefixes = $this->get('streams.schemes.environment.prefixes');
+                $prefixes['config'] = [];
+
+                $this->set('streams.schemes.environment.prefixes', $prefixes);
+                $locator->addPath('environment', 'config', [], true);
+            } elseif (!$locator->findResource('environment://config', true)) {
                 // If environment does not have its own directory, remove it from the lookup.
                 $prefixes = $this->get('streams.schemes.environment.prefixes');
                 $prefixes['config'] = [];

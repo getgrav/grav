@@ -50,7 +50,7 @@ class PagesLazyIndexTest extends \PHPUnit\Framework\TestCase
         $this->grav['language']->setLanguages([]);
         $this->grav['language']->init();
 
-        $cache = new class($this->grav) extends Cache {
+        $cache = new class($this->grav) extends \TestCache {
             /** @var array<string,mixed> */
             public $store = [];
 

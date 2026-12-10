@@ -44,6 +44,8 @@ class GPM extends Iterator
 
     /** @var array Internal cache */
     protected $cache;
+    /** @var array<int, array{0: string, 1: string, 2: string}> `if_installed` entries set aside while merging */
+    private $conditionalDependencies = [];
     /** @var array */
     protected $install_paths = [
         'plugins' => 'user/plugins/%name%',
@@ -951,7 +953,7 @@ class GPM extends Iterator
      * @param string $slug The slug name of the package
      * @return array
      */
-    public function getPackagesThatDependOnPackage($slug)
+    public function getPackagesThatDependOnPackage($slug, bool $includeConditional = true)
     {
         $plugins = $this->getInstalledPlugins();
         $themes = $this->getInstalledThemes();
@@ -962,6 +964,10 @@ class GPM extends Iterator
             $dependencies = $package['dependencies'] ?? [];
             foreach ($dependencies as $dependency) {
                 if (is_array($dependency) && isset($dependency['name'])) {
+                    // An `if_installed` entry only sets a minimum version; the package works without it.
+                    if (!$includeConditional && self::isConditionalDependency($dependency)) {
+                        continue;
+                    }
                     $dependency = $dependency['name'];
                 }
 
@@ -1169,7 +1175,8 @@ class GPM extends Iterator
     public function getDependencies($packages)
     {
         $dependencies = $this->calculateMergedDependenciesOfPackages($packages);
-        $dependencies = $this->remapGenerationDependencies($dependencies);
+        // The remap can add admin2, so `if_installed` requirements on it are merged again afterwards.
+        $dependencies = $this->applyConditionalDependencies($this->remapGenerationDependencies($dependencies));
         foreach ($dependencies as $dependency_slug => $dependencyVersionWithOperator) {
             $dependency_slug = (string)$dependency_slug;
             if (in_array($dependency_slug, $packages, true)) {
@@ -1201,8 +1208,10 @@ class GPM extends Iterator
                 continue;
             }
 
-            if ($this->isPluginInstalled($dependency_slug)) {
-                if ($this->isPluginInstalledAsSymlink($dependency_slug)) {
+            $installedPlugin = $this->isPluginInstalled($dependency_slug);
+            if ($installedPlugin || $this->isThemeInstalled($dependency_slug)) {
+                $installed = $installedPlugin ? $this->getInstalledPlugin($dependency_slug) : $this->getInstalledTheme($dependency_slug);
+                if ($installed->symlink ?? false) {
                     unset($dependencies[$dependency_slug]);
                     continue;
                 }
@@ -1211,7 +1220,7 @@ class GPM extends Iterator
 
                 // get currently installed version
                 $locator = Grav::instance()['locator'];
-                $blueprints_path = $locator->findResource('plugins://' . $dependency_slug . DS . 'blueprints.yaml');
+                $blueprints_path = $locator->findResource(($installedPlugin ? 'plugins://' : 'themes://') . $dependency_slug . DS . 'blueprints.yaml');
                 $file = YamlFile::instance($blueprints_path);
                 $package_yaml = $file->content();
                 $file->free();
@@ -1360,6 +1369,30 @@ class GPM extends Iterator
      * @return array
      */
     /**
+     * Whether a blueprint `dependencies` entry is conditional: `if_installed: true` asks for the version only when
+     * the package is already installed, and never installs it.
+     *
+     *     dependencies:
+     *       - { name: grav, version: '>=2.2.43' }
+     *       - { name: admin2, version: '>=2.2.32', if_installed: true }
+     *
+     * A Grav older than 2.2.43 ignores the key and treats the entry as required, so list a `grav` dependency of
+     * 2.2.43 or newer first: such an install then stops with "please update Grav" instead.
+     *
+     * @param mixed $dependency
+     * @return bool
+     */
+    public static function isConditionalDependency($dependency): bool
+    {
+        if (!is_array($dependency)) {
+            return false;
+        }
+        $flag = $dependency['if_installed'] ?? false;
+
+        return $flag === true || $flag === 1 || (is_string($flag) && in_array(strtolower($flag), ['1', 'true'], true));
+    }
+
+    /**
      * Keep only the dependency entries that apply to the Grav running now.
      *
      * An entry may carry an optional `grav` key naming the generation(s) it is
@@ -1449,7 +1482,15 @@ class GPM extends Iterator
                 continue;
             }
 
+            // An `if_installed` entry only sets a minimum version for a package that is already installed; when
+            // the package isn't there it is not a dependency at all, and neither are its own dependencies.
+            // Another package may still require it, so its version is kept and merged at the end if it does.
             $dependencyVersion = $dependency['version'] ?? '*';
+            if (self::isConditionalDependency($dependency) && !isset($dependencies[$dependencyName])
+                && !$this->isPluginInstalled($dependencyName) && !$this->isThemeInstalled($dependencyName)) {
+                $this->conditionalDependencies[] = [$dependencyName, (string)$dependencyVersion, $packageName];
+                continue;
+            }
 
             if (!isset($dependencies[$dependencyName])) {
                 // Dependency added for the first time
@@ -1457,46 +1498,85 @@ class GPM extends Iterator
 
                 //Factor in the package dependencies too
                 $dependencies = $this->calculateMergedDependenciesOfPackage($dependencyName, $dependencies);
-            } elseif ($dependencyVersion !== '*') {
-                // Dependency already added by another package
-                // If this package requires a version higher than the currently stored one, store this requirement instead
-                $currentDependencyVersion = $dependencies[$dependencyName];
-                $currently_stored_version_number = $this->calculateVersionNumberFromDependencyVersion($currentDependencyVersion);
+            } else {
+                $dependencies = $this->mergeDependencyVersion($dependencies, $dependencyName, (string)$dependencyVersion, $packageName);
+            }
+        }
 
-                $currently_stored_version_is_in_next_significant_release_format = false;
-                if ($this->versionFormatIsNextSignificantRelease($currentDependencyVersion)) {
-                    $currently_stored_version_is_in_next_significant_release_format = true;
-                }
+        return $dependencies;
+    }
 
-                if (!$currently_stored_version_number) {
-                    $currently_stored_version_number = '*';
-                }
+    /**
+     * Merge a version requirement into one already stored for the same dependency, keeping the higher one.
+     *
+     * @param array $dependencies
+     * @param string $dependencyName
+     * @param string $dependencyVersion
+     * @param string $packageName
+     * @return array
+     * @throws RuntimeException When the two requirements cannot both be met.
+     */
+    private function mergeDependencyVersion(array $dependencies, string $dependencyName, string $dependencyVersion, $packageName): array
+    {
+        if ($dependencyVersion === '*') {
+            return $dependencies;
+        }
 
-                $current_package_version_number = $this->calculateVersionNumberFromDependencyVersion($dependencyVersion);
-                if (!$current_package_version_number) {
-                    throw new RuntimeException("Bad format for version of dependency {$dependencyName} for package {$packageName}", 1);
-                }
+        // Dependency already added by another package
+        // If this package requires a version higher than the currently stored one, store this requirement instead
+        $currentDependencyVersion = $dependencies[$dependencyName];
+        $currently_stored_version_number = $this->calculateVersionNumberFromDependencyVersion($currentDependencyVersion);
 
-                $current_package_version_is_in_next_significant_release_format = false;
-                if ($this->versionFormatIsNextSignificantRelease($dependencyVersion)) {
-                    $current_package_version_is_in_next_significant_release_format = true;
-                }
+        $currently_stored_version_is_in_next_significant_release_format = false;
+        if ($this->versionFormatIsNextSignificantRelease($currentDependencyVersion)) {
+            $currently_stored_version_is_in_next_significant_release_format = true;
+        }
 
-                //If I had stored '*', change right away with the more specific version required
-                if ($currently_stored_version_number === '*') {
-                    $dependencies[$dependencyName] = $dependencyVersion;
-                } elseif (!$currently_stored_version_is_in_next_significant_release_format && !$current_package_version_is_in_next_significant_release_format) {
-                    //Comparing versions equals or higher, a simple version_compare is enough
-                    if (version_compare($currently_stored_version_number, $current_package_version_number) === -1) {
-                        //Current package version is higher
-                        $dependencies[$dependencyName] = $dependencyVersion;
-                    }
-                } else {
-                    $compatible = $this->checkNextSignificantReleasesAreCompatible($currently_stored_version_number, $current_package_version_number);
-                    if (!$compatible) {
-                        throw new RuntimeException("Dependency {$dependencyName} is required in two incompatible versions", 2);
-                    }
-                }
+        if (!$currently_stored_version_number) {
+            $currently_stored_version_number = '*';
+        }
+
+        $current_package_version_number = $this->calculateVersionNumberFromDependencyVersion($dependencyVersion);
+        if (!$current_package_version_number) {
+            throw new RuntimeException("Bad format for version of dependency {$dependencyName} for package {$packageName}", 1);
+        }
+
+        $current_package_version_is_in_next_significant_release_format = false;
+        if ($this->versionFormatIsNextSignificantRelease($dependencyVersion)) {
+            $current_package_version_is_in_next_significant_release_format = true;
+        }
+
+        //If I had stored '*', change right away with the more specific version required
+        if ($currently_stored_version_number === '*') {
+            $dependencies[$dependencyName] = $dependencyVersion;
+        } elseif (!$currently_stored_version_is_in_next_significant_release_format && !$current_package_version_is_in_next_significant_release_format) {
+            //Comparing versions equals or higher, a simple version_compare is enough
+            if (version_compare($currently_stored_version_number, $current_package_version_number) === -1) {
+                //Current package version is higher
+                $dependencies[$dependencyName] = $dependencyVersion;
+            }
+        } else {
+            $compatible = $this->checkNextSignificantReleasesAreCompatible($currently_stored_version_number, $current_package_version_number);
+            if (!$compatible) {
+                throw new RuntimeException("Dependency {$dependencyName} is required in two incompatible versions", 2);
+            }
+        }
+
+        return $dependencies;
+    }
+
+    /**
+     * Merge the `if_installed` requirements that were set aside because their package wasn't installed, for each
+     * package that ended up required after all. The rest stay out.
+     *
+     * @param array $dependencies
+     * @return array
+     */
+    private function applyConditionalDependencies(array $dependencies): array
+    {
+        foreach ($this->conditionalDependencies as [$name, $version, $packageName]) {
+            if (isset($dependencies[$name])) {
+                $dependencies = $this->mergeDependencyVersion($dependencies, $name, $version, $packageName);
             }
         }
 
@@ -1512,12 +1592,13 @@ class GPM extends Iterator
     public function calculateMergedDependenciesOfPackages($packages)
     {
         $dependencies = [];
+        $this->conditionalDependencies = [];
 
         foreach ($packages as $package) {
             $dependencies = $this->calculateMergedDependenciesOfPackage($package, $dependencies);
         }
 
-        return $dependencies;
+        return $this->applyConditionalDependencies($dependencies);
     }
 
     /**

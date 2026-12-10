@@ -38,7 +38,7 @@ class EditorContentScanDeferredBlockTest extends \PHPUnit\Framework\TestCase
 
     protected function tearDown(): void
     {
-        Folder::delete(dirname($this->dir));
+        TestFolder::delete($this->dir ? dirname($this->dir) : null);
         parent::tearDown();
     }
 

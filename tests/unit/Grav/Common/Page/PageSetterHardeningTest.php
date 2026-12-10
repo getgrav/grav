@@ -186,7 +186,7 @@ class PageSetterHardeningTest extends \Codeception\Test\Unit
         file_put_contents($this->folder . '/01.page/notes.txt', 'x');
 
         // An in-memory cache, so the test can see what the page stores.
-        $cache = new class($this->grav) extends Cache {
+        $cache = new class($this->grav) extends \TestCache {
             /** @var array<string, mixed> */
             public $store = [];
             /** @var ArrayAdapter|null */

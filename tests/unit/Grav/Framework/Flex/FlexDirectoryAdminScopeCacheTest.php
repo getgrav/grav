@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Common\Page\Pages;
 use Grav\Framework\Flex\FlexDirectory;
@@ -45,7 +44,7 @@ class FlexDirectoryAdminScopeCacheTest extends \PHPUnit\Framework\TestCase
     protected function tearDown(): void
     {
         unset($this->grav['admin']);
-        Folder::delete(GRAV_ROOT . '/' . $this->root);
+        TestFolder::delete($this->root);
 
         parent::tearDown();
     }

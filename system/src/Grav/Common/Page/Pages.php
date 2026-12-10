@@ -113,6 +113,8 @@ class Pages
     protected $simple_pages_hash;
     /** @var string */
     protected $pages_cache_id;
+    /** @var array|null Cached recursion context during a resetPages()/recurse() walk. */
+    protected $recurseContext;
     /** @var bool */
     protected $initialized = false;
     /** @var string */
@@ -2510,7 +2512,7 @@ class Pages
         // read where the files and folders are unchanged: the parsed header of each page file whose time and
         // size are the same, and the listing of each folder whose time is the same. Every page is still built
         // and every page event still fires; only the file reads and folder listings are skipped.
-        $state_file = $this->getScanFile('scan-' . md5(json_encode($pages_dirs) . $this->active_lang . (CompiledMarkdownFile::$nativeYaml ? '-native' : '')));
+        $state_file = $this->getScanFile('scan-' . md5(json_encode($pages_dirs) . $this->active_lang . (CompiledMarkdownFile::$nativeYaml ? '-native' : '') . GRAV_VERSION));
         $state = $state_file ? ($this->readScanFile($state_file) ?? []) : [];
         $scanning = CompiledMarkdownFile::beginScan((array)($state['headers'] ?? []), (array)($state['files'] ?? []));
         $reuse = $scanning && $state_file;
@@ -2817,25 +2819,63 @@ class Pages
             $this->scan_paths[$directory] = $folder_time;
         }
 
-        /** @var Config $config */
-        $config = $this->grav['config'];
+        $ownContext = ($parent === null || null === $this->recurseContext);
+        $prevContext = $this->recurseContext;
+        if ($ownContext) {
+            /** @var Config $config */
+            $config = $this->grav['config'];
 
-        /** @var Language $language */
-        $language = $this->grav['language'];
+            /** @var Language $language */
+            $language = $this->grav['language'];
 
-        // Stuff to do at root page
-        // Fire event for memory and time consuming plugins...
-        if ($parent === null && $this->fire_events) {
-            $this->grav->fireEvent('onBuildPagesInitialized');
+            // Stuff to do at root page
+            // Fire event for memory and time consuming plugins...
+            if ($parent === null && $this->fire_events) {
+                $this->grav->fireEvent('onBuildPagesInitialized');
+            }
+
+            $forceLowercase = (bool)$config->get('system.force_lowercase_urls');
+            $homeAlias = (string)$config->get('system.home.alias');
+            $rawProcess = $config->get('system.pages.process');
+            if ($rawProcess !== null && !is_array($rawProcess)) {
+                $rawProcess = [];
+            }
+            $pageScanConfig = [
+                'active_lang' => (string)($language->getLanguage() ?: ''),
+                'hide_home_route' => (bool)$config->get('system.home.hide_in_urls', false),
+                'home_alias' => $homeAlias,
+                'home_route' => $forceLowercase ? mb_strtolower($homeAlias) : $homeAlias,
+                'force_lowercase_urls' => $forceLowercase,
+                'is_admin' => Utils::isAdminPlugin(),
+                'process_frontmatter_twig' => $config->get('system.pages.frontmatter.process_twig') === true,
+                'publish_dates' => (bool)$config->get('system.pages.publish_dates'),
+                'append_url_extension' => (string)$config->get('system.pages.append_url_extension', ''),
+                'process' => \Grav\Common\Security::applyProcessDefaults((array)$rawProcess),
+            ];
+            Page::setScanConfig($pageScanConfig);
+
+            $this->recurseContext = [
+                'order_dir' => $config->get('system.pages.order.dir'),
+                'order_by' => $config->get('system.pages.order.by'),
+                'param_sep' => (string)$config->get('system.param_sep', ':'),
+                'hide_empty_folders' => (bool)$config->get('system.pages.hide_empty_folders'),
+                'page_extensions' => array_flip($language->getFallbackPageExtensions()),
+                'ignore_files' => array_flip($this->ignore_files),
+                'ignore_folders' => array_flip($this->ignore_folders),
+                'events' => $this->grav['events'],
+                'page_scan_config' => $pageScanConfig,
+            ];
         }
+        $ctx = $this->recurseContext;
 
+        try {
         $page->path($directory);
         if ($parent) {
             $page->parent($parent);
         }
 
-        $page->orderDir($config->get('system.pages.order.dir'));
-        $page->orderBy($config->get('system.pages.order.by'));
+        $page->orderDir($ctx['order_dir']);
+        $page->orderBy($ctx['order_by']);
 
         // Add into instances
         if (!isset($this->index[$page->path()])) {
@@ -2848,17 +2888,19 @@ class Pages
             throw new RuntimeException('Fatal error when creating page instances.');
         }
 
-        $page_extensions = array_flip($language->getFallbackPageExtensions());
+        $page_extensions = $ctx['page_extensions'];
         
         // $regex = $this->page_extension_regex;
 
         $folders = [];
         $page_found = null;
         $page_extension = '.md';
+        $page_modified = 0;
+        $has_frontmatter_yaml = false;
         $last_modified = 0;
 
-        $ignore_files = array_flip($this->ignore_files);
-        $ignore_folders = array_flip($this->ignore_folders);
+        $ignore_files = $ctx['ignore_files'];
+        $ignore_folders = $ctx['ignore_folders'];
 
         $reused = false;
         foreach ($this->listFolder($directory, $folder_time, $reused) as $filename => $type) {
@@ -2911,6 +2953,10 @@ class Pages
                 }
             }
 
+            if ($filename === 'frontmatter.yaml') {
+                $has_frontmatter_yaml = true;
+            }
+
             // Page is the one that matches to $page_extensions list with the lowest index number.
             // Optimized version avoiding preg_match
             $pos = strpos($filename, '.');
@@ -2920,6 +2966,7 @@ class Pages
                     if ($page_found === null || $page_extensions[$ext] < $page_extensions[$page_extension]) {
                         $page_found = $pathname;
                         $page_extension = $ext;
+                        $page_modified = $modified;
                     }
                 }
             }
@@ -2937,19 +2984,20 @@ class Pages
 
         $content_exists = false;
         if ($parent && $page_found) {
-            $page->init(new SplFileInfo($page_found), $page_extension);
+            $page->initFromScan($page_found, $page_extension, $page_modified, $has_frontmatter_yaml);
 
             $content_exists = true;
 
-            if ($this->fire_events) {
+            if ($this->fire_events && $ctx['events']->hasListeners('onPageProcessed')) {
                 $this->grav->fireEvent('onPageProcessed', new Event(['page' => $page]));
             }
         }
 
         // Now handle all the folders under the page.
+        $param_sep = $ctx['param_sep'];
         foreach ($folders as $filename) {
             // if folder contains separator, continue
-            if (Utils::contains($filename, $config->get('system.param_sep', ':'))) {
+            if ($param_sep !== '' && str_contains($filename, $param_sep)) {
                 continue;
             }
 
@@ -2966,14 +3014,15 @@ class Pages
 
             $child = $this->recurse($path, $page);
 
-            if (preg_match('/^(\d+\.)_/', $filename)) {
+            $digitLen = strspn($filename, '0123456789');
+            if ($digitLen > 0 && isset($filename[$digitLen + 1]) && $filename[$digitLen] === '.' && $filename[$digitLen + 1] === '_') {
                 $child->routable(false);
                 $child->modularTwig(true);
             }
 
             $this->children[$page->path()][$child->path()] = ['slug' => $child->slug()];
 
-            if ($this->fire_events) {
+            if ($this->fire_events && $ctx['events']->hasListeners('onFolderProcessed')) {
                 $this->grav->fireEvent('onFolderProcessed', new Event(['page' => $page]));
             }
         }
@@ -2983,7 +3032,7 @@ class Pages
             $page->routable(false);
 
             // Hide empty folders if option set
-            if ($config->get('system.pages.hide_empty_folders')) {
+            if ($ctx['hide_empty_folders']) {
                 $page->visible(false);
             }
         }
@@ -3006,13 +3055,21 @@ class Pages
         }
 
         // Override the modified and ID so that it takes the latest change into account
-        $page->modified($last_modified);
-        $page->id($last_modified . md5($page->filePath() ?? ''));
+        if (!$content_exists || $last_modified !== $page->modified()) {
+            $page->modified($last_modified);
+            $page->id($last_modified . md5($page->filePath() ?? ''));
+        }
 
         // Sort based on Defaults or Page Overridden sort order
         $this->children[$page->path()] = $this->sort($page);
 
         return $page;
+        } finally {
+            if ($ownContext) {
+                $this->recurseContext = $prevContext;
+                Page::setScanConfig($prevContext['page_scan_config'] ?? null);
+            }
+        }
     }
 
     /**
@@ -3445,7 +3502,16 @@ class Pages
         /** @var UniformResourceLocator $locator */
         $locator = $this->grav['locator'];
         $dir = $locator->findResource('cache://compiled/pages', true, true);
-        $stamp = is_string($dir) ? @file_get_contents($dir . '/' . static::CHANGE_STAMP_FILE) : false;
+        if (!is_string($dir)) {
+            return '';
+        }
+
+        $file = $dir . '/' . static::CHANGE_STAMP_FILE;
+        if (!is_file($file)) {
+            return '';
+        }
+
+        $stamp = @file_get_contents($file);
 
         return is_string($stamp) ? trim($stamp) : '';
     }
@@ -3492,6 +3558,10 @@ class Pages
      */
     protected function readScanFile(string $file): ?array
     {
+        if (!is_file($file)) {
+            return null;
+        }
+
         $raw = @file_get_contents($file);
         $data = $raw ? @unserialize($raw, ['allowed_classes' => false]) : null;
 

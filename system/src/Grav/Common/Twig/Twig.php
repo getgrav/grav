@@ -21,6 +21,7 @@ use Grav\Common\Page\Pages;
 use Grav\Common\Security;
 use Grav\Common\Twig\Cache\ResilientFilesystemCache;
 use Grav\Common\Twig\Sandbox\ContentIncludeExtension;
+use Grav\Common\Twig\Sandbox\GravSecurityPolicy;
 use Grav\Common\Twig\Sandbox\GravSourcePolicy;
 use Grav\Common\Twig\Sandbox\PageWriteGuard;
 use Grav\Common\Twig\Sandbox\SandboxConfig;
@@ -309,7 +310,7 @@ class Twig
             // without any sandbox checks at all.
             if ($config->get('security.twig_sandbox.enabled', true)) {
                 $this->twig->addExtension(new SandboxExtension(
-                    Security::buildTwigSandboxPolicy(),
+                    GravSecurityPolicy::lazy(static fn(): GravSecurityPolicy => Security::buildTwigSandboxPolicy()),
                     false,
                     new GravSourcePolicy()
                 ));
@@ -389,6 +390,14 @@ class Twig
     }
 
     /**
+     * Quick check for Twig delimiters before compiling/rendering a dynamic string template.
+     */
+    private static function containsTwigSyntax(string $content): bool
+    {
+        return str_contains($content, '{{') || str_contains($content, '{%') || str_contains($content, '{#');
+    }
+
+    /**
      * Twig process that renders a page item. It supports two variations:
      * 1) Handles modular pages by rendering a specific page based on its modular twig template
      * 2) Renders individual page items for twig processing before the site rendering
@@ -441,26 +450,32 @@ class Twig
             // raw, leaving {% include %}/{{ }} tags as literal text even
             // though the caller already decided to process them.
             if ($item->shouldProcess('twig') || $item->isModule()) {
-                $name = '@Page:' . $item->path();
-                $this->setTemplate($name, $content);
-                // Replace `config` with a denied-path-filtered facade and
-                // filter the raw `system`/`site`/`theme` arrays for the
-                // sandboxed render so editors can't exfiltrate operator
-                // secrets (GHSA-j274-39qw-32c9, GHSA-p597-crqc-m349). The
-                // modular theme render below is unsandboxed and keeps the
-                // raw Config.
-                $sandbox_vars = $this->buildSandboxVars($twig_vars, $twig_vars);
-                try {
-                    // Setters called with arguments may only change this page (PageWriteGuard).
-                    $output = $content = PageWriteGuard::rendering($item, fn () => $this->renderContent($local_twig, $name, $sandbox_vars, $twig_vars));
-                } catch (SecurityError $e) {
-                    $this->logSandboxViolation($e);
-                    // Soft-fail: fall back to the pre-render content so the
-                    // page isn't blank. Any {{ }} / {% %} tags in it will
-                    // appear as literal text — that's intentional so the site
-                    // owner can see what was blocked.
-                    $output = $content;
-                    $filtered = true;
+                if (!\is_string($content) || $content === '' || !self::containsTwigSyntax($content)) {
+                    $output = $content = \is_string($content) && str_contains($content, "\r")
+                        ? str_replace(["\r\n", "\r"], "\n", $content)
+                        : (string) $content;
+                } else {
+                    $name = '@Page:' . $item->path();
+                    $this->setTemplate($name, $content);
+                    // Replace `config` with a denied-path-filtered facade and
+                    // filter the raw `system`/`site`/`theme` arrays for the
+                    // sandboxed render so editors can't exfiltrate operator
+                    // secrets (GHSA-j274-39qw-32c9, GHSA-p597-crqc-m349). The
+                    // modular theme render below is unsandboxed and keeps the
+                    // raw Config.
+                    $sandbox_vars = $this->buildSandboxVars($twig_vars, $twig_vars);
+                    try {
+                        // Setters called with arguments may only change this page (PageWriteGuard).
+                        $output = $content = PageWriteGuard::rendering($item, fn () => $this->renderContent($local_twig, $name, $sandbox_vars, $twig_vars));
+                    } catch (SecurityError $e) {
+                        $this->logSandboxViolation($e);
+                        // Soft-fail: fall back to the pre-render content so the
+                        // page isn't blank. Any {{ }} / {% %} tags in it will
+                        // appear as literal text — that's intentional so the site
+                        // owner can see what was blocked.
+                        $output = $content;
+                        $filtered = true;
+                    }
                 }
             }
 
@@ -536,6 +551,11 @@ class Twig
     {
         // override the twig header vars for local resolution
         $this->grav->fireEvent('onTwigStringVariables');
+        if (!\is_string($string) || $string === '' || !self::containsTwigSyntax($string)) {
+            return \is_string($string) && str_contains($string, "\r")
+                ? str_replace(["\r\n", "\r"], "\n", $string)
+                : (string) $string;
+        }
         $vars += $this->twig_vars;
 
         // @Var: sources are always sandboxed (GravSourcePolicy). Replace the
@@ -597,6 +617,11 @@ class Twig
     {
         // override the twig header vars for local resolution
         $this->grav->fireEvent('onTwigStringVariables');
+        if (!\is_string($string) || $string === '' || !self::containsTwigSyntax($string)) {
+            return \is_string($string) && str_contains($string, "\r")
+                ? str_replace(["\r\n", "\r"], "\n", $string)
+                : (string) $string;
+        }
         $vars += $this->twig_vars;
 
         // Trusted render: register under a name the GravSourcePolicy does NOT

@@ -32,13 +32,13 @@ final class PluginAutoloader
     /** @var ClassLoader[] Plugin loaders in autoload order. */
     private $loaders;
 
-    /** @var array<int,array<string,string>> Class map of each loader. */
-    private $classMaps = [];
+    /** @var array<string,int> Merged class map (class => first loader index that maps it). */
+    private $classMap = [];
 
     /** @var array<string,int[]> PSR-4 prefix => loaders that serve it, in order. */
     private $prefixes = [];
 
-    /** @var int[] Loaders asked for every class: PSR-0, fallback directories, include path or APCu. */
+    /** @var int[] Loaders asked for every class: PSR-0, fallback directories or include path. */
     private $always = [];
 
     /**
@@ -51,13 +51,14 @@ final class PluginAutoloader
         foreach ($this->loaders as $i => $loader) {
             $classMap = $loader->getClassMap();
             if ($classMap) {
-                $this->classMaps[$i] = $classMap;
+                // First loader that maps a class wins; merge in order into one O(1) table.
+                $this->classMap += array_fill_keys(array_keys($classMap), $i);
             }
             foreach (array_keys($loader->getPrefixesPsr4()) as $prefix) {
                 $this->prefixes[$prefix][] = $i;
             }
             if ($loader->getPrefixes() || $loader->getFallbackDirs() || $loader->getFallbackDirsPsr4()
-                || $loader->getUseIncludePath() || $loader->getApcuPrefix() !== null
+                || $loader->getUseIncludePath()
             ) {
                 $this->always[] = $i;
             }
@@ -138,14 +139,19 @@ final class PluginAutoloader
      */
     private function candidates(string $class): array
     {
-        $candidates = $this->always;
-
         // A class map hit always loads, so loaders after the first one that maps the class never get asked.
-        foreach ($this->classMaps as $i => $classMap) {
-            if (isset($classMap[$class])) {
-                $candidates[] = $i;
+        $classMapIdx = $this->classMap[$class] ?? null;
+        $candidates = [];
+
+        foreach ($this->always as $i) {
+            if ($classMapIdx !== null && $i >= $classMapIdx) {
                 break;
             }
+            $candidates[] = $i;
+        }
+
+        if ($classMapIdx !== null) {
+            $candidates[] = $classMapIdx;
         }
 
         if ($this->prefixes) {
@@ -153,6 +159,9 @@ final class PluginAutoloader
             while (false !== $pos = strrpos($subPath, '\\')) {
                 $subPath = substr($subPath, 0, $pos);
                 foreach ($this->prefixes[$subPath . '\\'] ?? [] as $i) {
+                    if ($classMapIdx !== null && $i >= $classMapIdx) {
+                        break;
+                    }
                     $candidates[] = $i;
                 }
             }

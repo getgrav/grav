@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Flex\Types\UserGroups\UserGroupObject;
 use Grav\Common\Grav;
 use Grav\Common\User\DataUser\User;
@@ -43,7 +42,7 @@ class UserGroupSaveStaleAccessTest extends \PHPUnit\Framework\TestCase
         if ($this->user) {
             $this->grav['user'] = $this->user;
         }
-        Folder::delete(GRAV_ROOT . '/' . $this->folder);
+        TestFolder::delete($this->folder);
 
         parent::tearDown();
     }

@@ -407,6 +407,75 @@ class Validation
     }
 
     /**
+     * Relation field (`type: relation`): the key of an object in the `to` directory, or a list of keys with
+     * `multiple: true`. Every key has to exist in the target directory when that directory is registered and
+     * enabled. An unknown key fails with the generic message, which never says which keys exist. A required
+     * relation needs at least one key (`''`, `','` and `['']` hold none).
+     *
+     * @param mixed $value
+     * @param array $params
+     * @param array $field
+     * @return bool
+     */
+    public static function typeRelation(mixed $value, array $params, array $field)
+    {
+        // Validation runs before the filter: accept what filterRelation() turns into keys (a list or a
+        // comma-separated string for a multiple relation, a string or number for a single one).
+        $multiple = !empty($field['multiple']);
+        if ($multiple) {
+            if (!is_array($value) && !is_string($value)) {
+                return false;
+            }
+            foreach ((array)$value as $item) {
+                if (!is_scalar($item) || is_bool($item)) {
+                    return false;
+                }
+            }
+        } elseif (!is_scalar($value) || is_bool($value)) {
+            return false;
+        }
+
+        $keys = \Grav\Framework\Flex\FlexRelation::keysFromValue($value, $multiple);
+        if (!$keys) {
+            return $multiple && ($params['required'] ?? false) !== true;
+        }
+
+        $to = $field['to'] ?? null;
+        $grav = Grav::instance();
+        if (!is_string($to) || !isset($grav['flex'])) {
+            return true;
+        }
+
+        /** @var \Grav\Framework\Flex\Flex $flex */
+        $flex = $grav['flex'];
+        $target = $flex->getDirectory($to);
+        if (null === $target || !$target->isEnabled()) {
+            return true;
+        }
+
+        $found = $target->getIndex($keys, 'key')->getKeys();
+
+        return !array_diff($keys, array_map('strval', $found));
+    }
+
+    /**
+     * Relation field: a single relation becomes a string (or null), a multiple one a list of trimmed, unique,
+     * non-empty strings in the order given. A comma-separated string is accepted for a multiple relation.
+     *
+     * @param mixed $value
+     * @param array $params
+     * @param array $field
+     * @return string|string[]|null
+     */
+    protected static function filterRelation(mixed $value, array $params, array $field)
+    {
+        $multiple = !empty($field['multiple']);
+        $keys = \Grav\Framework\Flex\FlexRelation::keysFromValue($value, $multiple);
+
+        return $multiple ? $keys : ($keys[0] ?? null);
+    }
+
+    /**
      * Blueprint field: media
      *
      * A media pick is stored as a plain string — a page-media filename, a

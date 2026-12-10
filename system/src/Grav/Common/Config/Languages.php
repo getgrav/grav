@@ -47,7 +47,7 @@ class Languages extends Data
     /** @var array<string,true> Languages that have been loaded (or found to be missing). */
     protected $loaded = [];
 
-    /** @var array<string,array> Merges waiting for their language to be loaded. */
+    /** @var array<string,list<array{0:'d'|'l',1:mixed}>> Ordered merges and lazy loaders waiting for their language to be loaded. */
     protected $pending = [];
 
     /**
@@ -90,9 +90,16 @@ class Languages extends Data
         }
 
         if (isset($this->pending[$code])) {
-            foreach ($this->pending[$code] as $value) {
-                $this->items = Utils::arrayMergeRecursiveUnique($this->items, [$code => $value]);
+            $base = $this->items[$code] ?? [];
+            foreach ($this->pending[$code] as [$kind, $entry]) {
+                $value = $kind === 'l' ? $entry() : $entry;
+                if (is_array($base) && is_array($value)) {
+                    $base = Utils::arrayMergeRecursiveUnique($base, $value);
+                } else {
+                    $base = $value;
+                }
             }
+            $this->items[$code] = $base;
             unset($this->pending[$code]);
         }
     }
@@ -111,7 +118,7 @@ class Languages extends Data
         foreach ($this->codes as $code => $order) {
             $this->loadLanguage((string)$code);
         }
-        foreach ($this->pending as $code => $values) {
+        foreach ($this->pending as $code => $entries) {
             $this->loadLanguage((string)$code);
         }
 
@@ -361,6 +368,31 @@ class Languages extends Data
     }
 
     /**
+     * Queue a lazy per-language loader to merge when `$code` is first read.
+     *
+     * If `$code` is already loaded (or lazy loading is not active), invokes `$loader` immediately.
+     *
+     * @param string $code
+     * @param callable(): array $loader
+     * @return void
+     */
+    public function mergeLanguageLazy(string $code, callable $loader): void
+    {
+        if ($this->loader !== null && !isset($this->loaded[$code])) {
+            $this->pending[$code][] = ['l', $loader];
+
+            return;
+        }
+
+        $value = $loader();
+        if (isset($this->items[$code]) && is_array($this->items[$code]) && is_array($value)) {
+            $this->items[$code] = Utils::arrayMergeRecursiveUnique($this->items[$code], $value);
+        } else {
+            $this->items[$code] = $value;
+        }
+    }
+
+    /**
      * Merge translations in. A language that has not been loaded yet gets the merge when it loads.
      *
      * @param array $data
@@ -372,7 +404,7 @@ class Languages extends Data
             foreach ($data as $code => $value) {
                 $code = (string)$code;
                 if (!isset($this->loaded[$code])) {
-                    $this->pending[$code][] = $value;
+                    $this->pending[$code][] = ['d', $value];
                     unset($data[$code]);
                 }
             }

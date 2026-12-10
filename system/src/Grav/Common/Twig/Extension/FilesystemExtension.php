@@ -31,6 +31,14 @@ class FilesystemExtension extends AbstractExtension
     }
 
     /**
+     * @return array{}
+     */
+    public function getSandboxSignatureEntries(): array
+    {
+        return [];
+    }
+
+    /**
      * @return TwigFilter[]
      */
     public function getFilters()

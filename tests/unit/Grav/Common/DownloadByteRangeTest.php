@@ -2,6 +2,9 @@
 
 require_once GRAV_ROOT . '/tests/_support/HttpCgi.php';
 
+/**
+ * @group slow
+ */
 class DownloadByteRangeTest extends \PHPUnit\Framework\TestCase
 {
     public function testDownloadsSendOnlyTheSelectedBytes(): void

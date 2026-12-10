@@ -8,6 +8,8 @@ use Grav\Common\Grav;
  * A remote asset in the pipeline whose server accepts the connection but never answers used to
  * hold the request until max_execution_time ended it. The download now gives up after a short
  * timeout, and the bundle missing that asset is not cached.
+ *
+ * @group slow
  */
 class PipelineRemoteFetchTest extends \Codeception\Test\Unit
 {
@@ -33,7 +35,7 @@ class PipelineRemoteFetchTest extends \Codeception\Test\Unit
 
         $config = $this->grav['config'];
         $this->originalTimeout = $config->get('system.assets.pipeline_remote_timeout');
-        $config->set('system.assets.pipeline_remote_timeout', 1);
+        $config->set('system.assets.pipeline_remote_timeout', 0.15);
 
         // Listens, but never accepts or answers: the connection is made and the read stalls.
         $this->server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);

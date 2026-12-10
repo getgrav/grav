@@ -39,7 +39,7 @@ class PageContentTwigOrderTest extends \PHPUnit\Framework\TestCase
         $this->grav['config']->set('system.languages.supported', []);
 
         // An in-memory page cache, so the tests can see what content() stores.
-        $this->cache = new class($this->grav) extends Cache {
+        $this->cache = new class($this->grav) extends \TestCache {
             /** @var array<string, mixed> */
             public $store = [];
 

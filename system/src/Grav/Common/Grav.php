@@ -784,16 +784,19 @@ class Grav extends Container
     {
         /** @var EventDispatcherInterface $events */
         $events = $this['events'];
-        $eventName = $event::class;
-
-        $timestamp = microtime(true);
-        $event = $events->dispatch($event);
 
         /** @var Debugger $debugger */
         $debugger = $this['debugger'];
-        $debugger->addEvent($eventName, $event, $events, $timestamp);
+        if ($debugger->enabled()) {
+            $eventName = $event::class;
+            $timestamp = microtime(true);
+            $event = $events->dispatch($event);
+            $debugger->addEvent($eventName, $event, $events, $timestamp);
 
-        return $event;
+            return $event;
+        }
+
+        return $events->dispatch($event);
     }
 
     /**
@@ -811,14 +814,17 @@ class Grav extends Container
             $event = new Event();
         }
 
-        $timestamp = microtime(true);
-        $events->dispatch($event, $eventName);
-
         /** @var Debugger $debugger */
         $debugger = $this['debugger'];
         if ($debugger->enabled()) {
+            $timestamp = microtime(true);
+            $events->dispatch($event, $eventName);
             $debugger->addEvent($eventName, $event, $events, $timestamp);
+
+            return $event;
         }
+
+        $events->dispatch($event, $eventName);
 
         return $event;
     }

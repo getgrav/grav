@@ -40,7 +40,9 @@ class PagesProcessor extends ProcessorBase
         $this->startTimer();
 
         // Dump Cache state
-        $this->container['debugger']->addMessage($this->container['cache']->getCacheStatus());
+        if ($this->container['debugger']->enabled()) {
+            $this->container['debugger']->addMessage($this->container['cache']->getCacheStatus());
+        }
 
         $this->container['pages']->init();
 

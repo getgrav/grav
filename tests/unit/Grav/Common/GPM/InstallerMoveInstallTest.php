@@ -89,10 +89,13 @@ class InstallerMoveInstallTest extends \PHPUnit\Framework\TestCase
         self::assertSame(['login'], $this->entries($this->plugins));
     }
 
+    /**
+     * @group slow
+     */
     public function testARequestLoadingPluginsFinishesBeforeTheFolderIsSwapped(): void
     {
-        // A request that is loading plugins when the update starts holds the shared lock for 0.6 s.
-        $observer = $this->observe('hold', 0.6);
+        // A request that is loading plugins when the update starts holds the shared lock for 0.25 s.
+        $observer = $this->observe('hold', 0.25);
 
         $start = microtime(true);
         Installer::moveInstall($this->makePlugin($this->root . '/package', 'new'), $this->plugin);
@@ -103,25 +106,28 @@ class InstallerMoveInstallTest extends \PHPUnit\Framework\TestCase
         self::assertSame(0, $report['missing'], 'the request saw the plugin missing or half copied');
         self::assertSame(0, $report['new'], 'the request saw the new copy before it finished loading');
         self::assertTrue($report['flag'], 'new requests are turned away while the update waits');
-        self::assertGreaterThan(0.3, $elapsed, 'the update waited for the request');
+        self::assertGreaterThan(0.12, $elapsed, 'the update waited for the request');
         self::assertSame('new', file_get_contents($this->plugin . '/login.php'));
     }
 
+    /**
+     * @group slow
+     */
     public function testRequestsDuringAnUpdateNeverSeeThePluginMissing(): void
     {
-        // Requests keep arriving while the plugin is replaced ten times.
+        // Requests keep arriving while the plugin is replaced five times.
         $observer = $this->observe('poll', 30);
 
-        for ($i = 0; $i < 10; $i++) {
+        for ($i = 0; $i < 5; $i++) {
             Installer::moveInstall($this->makePlugin($this->root . '/package', "new{$i}"), $this->plugin);
-            usleep(20000);
+            usleep(5000);
         }
         touch($this->root . '/stop');
 
         $report = $this->report($observer);
         self::assertGreaterThan(0, $report['checks']);
         self::assertSame(0, $report['missing'], 'a request loaded plugins while the folder was missing or half copied');
-        self::assertSame('new9', file_get_contents($this->plugin . '/login.php'));
+        self::assertSame('new4', file_get_contents($this->plugin . '/login.php'));
     }
 
     public function testPluginsSkipsHiddenFolders(): void

@@ -1,0 +1,217 @@
+<?php
+
+use Codeception\Util\Fixtures;
+use Grav\Common\Grav;
+use Grav\Common\Page\Interfaces\PageInterface;
+use Grav\Common\Security;
+use Grav\Common\Twig\Sandbox\PageWriteGuard;
+use Grav\Common\Twig\Twig;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * Content reaches other pages through `page.find()`, `page.parent`, collections
+ * and the like. It may read the body and header of a page anyone could open at
+ * its own URL, but not of one that is unpublished or has access rules: the
+ * rendered content is shown, and cached, for every visitor.
+ */
+class PageReadGuardTest extends TestCase
+{
+    /** @var Grav */
+    private $grav;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $reflection = new ReflectionClass(Security::class);
+        foreach (['twigSandboxPolicy', 'twigSandboxPolicyKey'] as $prop) {
+            if ($reflection->hasProperty($prop)) {
+                $reflection->getProperty($prop)->setValue(null, null);
+            }
+        }
+
+        $this->grav = Fixtures::get('grav')();
+        $this->grav['config']->set('system.home.alias', '/home');
+        $this->grav['config']->set('plugins.login.parent_acl', false);
+        $this->grav['locator']->addPath('page', '', 'tests/fake/simple-site/user/pages', false);
+        $this->grav['locator']->addPath('theme', '', 'tests/fake/twig-first-site/user/themes/testing', false);
+        $this->grav['pages']->init();
+    }
+
+    public static function readProvider(): array
+    {
+        return [
+            'header property'  => ["{{ page.find('/blog').header.note }}"],
+            'header method'    => ["{{ page.find('/blog').header().note }}"],
+            'value'            => ["{{ page.find('/blog').value('header.note') }}"],
+            'content'          => ["{{ page.find('/blog').content }}"],
+            'summary'          => ["{{ page.find('/blog').summary }}"],
+            'attribute()'      => ["{{ attribute(page.find('/blog'), 'header').note }}"],
+            'children'         => ["{% for p in page.parent.children %}{{ p.header.note }}{% endfor %}"],
+            'collection'       => ["{% for p in page.collection({items: {'@root.children': true}, filter: {published: false}}) %}{{ p.header.note }}{% endfor %}"],
+            'theme_var'        => ["{{ theme_var('note', null, page.find('/blog')) }}"],
+            'header_var'       => ["{{ header_var('note', [page.find('/blog')]) }}"],
+        ];
+    }
+
+    /**
+     * @dataProvider readProvider
+     */
+    public function testPublicPageIsReadable(string $content): void
+    {
+        $this->blog()->header()->note = 'Marker';
+
+        $output = $this->process($this->page('/about'), $content);
+
+        if (str_contains($content, 'content') || str_contains($content, 'summary')) {
+            self::assertStringContainsString('Lorem ipsum', $output);
+        } elseif (!str_contains($content, 'filter: {published: false}')) {
+            self::assertStringContainsString('Marker', $output);
+        }
+    }
+
+    /**
+     * @dataProvider readProvider
+     */
+    public function testUnpublishedPageIsNotRead(string $content): void
+    {
+        $blog = $this->blog();
+        $blog->header()->note = 'Marker';
+        $blog->published(false);
+
+        $this->assertNotRead($this->process($this->page('/about'), $content));
+    }
+
+    /**
+     * @dataProvider readProvider
+     */
+    public function testPageWithAccessRulesIsNotRead(string $content): void
+    {
+        $blog = $this->blog();
+        $blog->header()->note = 'Marker';
+        $blog->header()->access = ['admin.super' => true];
+
+        $this->assertNotRead($this->process($this->page('/about'), $content));
+    }
+
+    public function testParentAccessRulesFollowTheLoginSetting(): void
+    {
+        $blog = $this->blog();
+        $blog->header()->access = ['site.login' => true];
+        $post = $this->page('/blog/post-one');
+        $post->header()->note = 'Marker';
+        $content = "{{ page.find('/blog/post-one').header.note }}";
+
+        self::assertSame('Marker', $this->process($this->page('/about'), $content));
+
+        $this->grav['config']->set('plugins.login.parent_acl', true);
+        $this->assertNotRead($this->process($this->page('/about'), $content));
+    }
+
+    public function testListingSkipsOnlyTheRestrictedPage(): void
+    {
+        $blog = $this->blog();
+        $blog->header()->access = ['site.login' => true];
+        $blog->header()->note = 'Hidden';
+        $this->page('/about')->header()->note = 'Shown';
+
+        $output = $this->process(
+            $this->page('/about'),
+            "{% for p in page.parent.children %}[{{ p.title }}:{{ p.header.note }}]{% endfor %}"
+        );
+
+        self::assertStringContainsString('[Blog:]', $output);
+        self::assertStringContainsString(':Shown]', $output);
+        self::assertStringNotContainsString('Hidden', $output);
+    }
+
+    public function testDefinedAndDefaultTestsStillCompile(): void
+    {
+        $blog = $this->blog();
+        $blog->header()->note = 'Marker';
+        $content = "{{ page.find('/blog').header.note ?? 'none' }}|{{ page.find('/blog').header.note is defined ? 'yes' : 'no' }}|{{ page.find('/blog').header.note|default('none') }}";
+
+        self::assertSame('Marker|yes|Marker', $this->process($this->page('/about'), $content));
+
+        $blog->published(false);
+        self::assertSame('none|no|none', $this->process($this->page('/about'), $content));
+    }
+
+    public function testWhereAPageIsStaysReadable(): void
+    {
+        $blog = $this->blog();
+        $blog->published(false);
+        $blog->header()->access = ['admin.super' => true];
+
+        self::assertSame(
+            'Blog|' . $blog->url() . '|unpublished',
+            $this->process($this->page('/about'), "{{ page.find('/blog').title }}|{{ page.find('/blog').url }}|{{ page.find('/blog').published ? 'published' : 'unpublished' }}")
+        );
+    }
+
+    public function testThePageBeingRenderedReadsItself(): void
+    {
+        $blog = $this->blog();
+        $blog->header()->note = 'Marker';
+        $blog->header()->access = ['admin.super' => true];
+        $blog->published(false);
+
+        self::assertSame('Marker|Marker', $this->process($blog, "{{ page.header.note }}|{{ page.value('header.note') }}"));
+    }
+
+    public function testTrustedTemplatesAreUntouched(): void
+    {
+        $twig = $this->twig();
+        $blog = $this->blog();
+        $blog->header()->note = 'Marker';
+        $blog->published(false);
+
+        $twig->twig()->setLoader(new \Twig\Loader\ChainLoader([
+            new \Twig\Loader\ArrayLoader(['partials/note.html.twig' => '{{ other.header.note }}']),
+            $twig->twig()->getLoader(),
+        ]));
+
+        self::assertSame('Marker', PageWriteGuard::rendering($this->page('/about'), fn () => $twig->twig()->render('partials/note.html.twig', ['other' => $blog])));
+    }
+
+    // =========================================================================
+
+    private function assertNotRead(string $output): void
+    {
+        self::assertStringNotContainsString('Marker', $output);
+        self::assertStringNotContainsString('Lorem ipsum', $output);
+        // The read is skipped, not refused: the content still renders.
+        self::assertStringNotContainsString('{{', $output);
+        self::assertStringNotContainsString('{%', $output);
+    }
+
+    private function blog(): PageInterface
+    {
+        return $this->page('/blog');
+    }
+
+    private function twig(): Twig
+    {
+        /** @var Twig $twig */
+        $twig = $this->grav['twig'];
+        $twig->init();
+
+        return $twig;
+    }
+
+    private function page(string $route): PageInterface
+    {
+        $page = $this->grav['pages']->find($route);
+        self::assertInstanceOf(PageInterface::class, $page, $route);
+
+        return $page;
+    }
+
+    private function process(PageInterface $page, string $content): string
+    {
+        $twig = $this->twig();
+        $page->process(['twig' => true, 'markdown' => false]);
+
+        return trim((string) $twig->processPage($page, $content));
+    }
+}

@@ -69,7 +69,7 @@ class FlexMediaSharedFolderTest extends \PHPUnit\Framework\TestCase
 
     protected function tearDown(): void
     {
-        Folder::delete($this->tmp);
+        TestFolder::delete($this->tmp);
 
         parent::tearDown();
     }

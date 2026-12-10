@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Common\Page\Pages;
 use Grav\Common\User\DataUser\User as DataUser;
@@ -47,7 +46,7 @@ class PageParentFolderTest extends \PHPUnit\Framework\TestCase
         unset($grav['user'], $grav['admin']);
         $grav['user'] = $this->user;
 
-        Folder::delete(GRAV_ROOT . '/' . $this->folder);
+        TestFolder::delete($this->folder);
         parent::tearDown();
     }
 

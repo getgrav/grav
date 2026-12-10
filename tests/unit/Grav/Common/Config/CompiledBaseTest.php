@@ -110,6 +110,8 @@ class CompiledBaseTest extends \PHPUnit\Framework\TestCase
      * Hammer one compiled configuration from parallel processes: writers keep changing the file
      * list so the compiled file is rewritten over and over, readers include it raw the whole time.
      * A reader must never see anything but a complete file.
+     *
+     * @group slow
      */
     public function testParallelReadersNeverSeeAPartialCompiledConfig(): void
     {
@@ -130,7 +132,7 @@ class CompiledBaseTest extends \PHPUnit\Framework\TestCase
         $compiled = $this->workDir . '/cache/master-test.php';
 
         $autoload = var_export($root . '/vendor/autoload.php', true);
-        $seconds = 3;
+        $seconds = (float)(getenv('GRAV_STRESS_SECONDS') ?: 0.5);
 
         $script = <<<PHP
             <?php

@@ -47,6 +47,12 @@ class Plugins extends Iterator
     /** @var array<string,string> Plugin name by lowercased main class name, for plugins whose main file has not been run. */
     private $unloaded = [];
 
+    /** @var array<string,string[]> Cached candidate class names per plugin name. */
+    private $classNamesCache = [];
+
+    /** @var string[]|null Resolved base directories for the `plugins://` stream. */
+    private $pluginBaseDirs;
+
     /**
      * Plugins constructor.
      */
@@ -107,17 +113,22 @@ class Plugins extends Iterator
         /** @var Config $config */
         $config = $grav['config'];
 
-        foreach ($plugins as $plugin) {
-            if (!$config->get("plugins.{$plugin}.enabled") && $this->pluginFile($plugin)) {
-                $this->items[self::UNLOADED_PREFIX . $plugin] = new Plugin($plugin, $grav);
-                continue;
-            }
+        $this->pluginBaseDirs = $grav['locator']->findResources('plugins://');
+        try {
+            foreach ($plugins as $plugin) {
+                if (!$config->get("plugins.{$plugin}.enabled") && $this->pluginFile($plugin)) {
+                    $this->items[self::UNLOADED_PREFIX . $plugin] = new Plugin($plugin, $grav);
+                    continue;
+                }
 
-            $this->forgetUnloaded($plugin);
-            $object = $this->loadPlugin($plugin);
-            if ($object) {
-                $this->add($object);
+                $this->forgetUnloaded($plugin);
+                $object = $this->loadPlugin($plugin);
+                if ($object) {
+                    $this->add($object);
+                }
             }
+        } finally {
+            $this->pluginBaseDirs = null;
         }
     }
 
@@ -266,10 +277,8 @@ class Plugins extends Iterator
                         if ($autoloader instanceof \Composer\Autoload\ClassLoader) {
                             // A plugin's vendor dump carries a fixed APCu prefix too.
                             Grav::scopeApcuPrefix($autoloader);
-                            // Composer registers plugin loaders prepended, which forces every
-                            // core/vendor class loaded after this point through each plugin's
-                            // loader first. Move the plugin loader behind the core one; the
-                            // relative order between plugin loaders is preserved.
+                            // Move the plugin loader behind Grav's immediately so it cannot shadow core
+                            // classes while subsequent plugins are still loading and constructing.
                             $autoloader->unregister();
                             $autoloader->register(false);
                             $loaders[spl_object_id($autoloader)] = $autoloader;
@@ -520,10 +529,22 @@ class Plugins extends Iterator
 
         // If the class hasn't been initialized yet, guess the class name and create a new instance.
         if (null === $class) {
-            foreach ($this->pluginClassNames($name) as $pluginClass) {
-                if (is_subclass_of($pluginClass, Plugin::class, true)) {
+            $candidates = $this->pluginClassNames($name);
+            // The plugin file we just included almost always defines the class directly;
+            // check already-loaded classes first so we don't trigger autoloader chains
+            // on non-matching candidate names.
+            foreach ($candidates as $pluginClass) {
+                if (class_exists($pluginClass, false) && is_subclass_of($pluginClass, Plugin::class, true)) {
                     $class = new $pluginClass($name, $grav);
                     break;
+                }
+            }
+            if (null === $class) {
+                foreach ($candidates as $pluginClass) {
+                    if (is_subclass_of($pluginClass, Plugin::class, true)) {
+                        $class = new $pluginClass($name, $grav);
+                        break;
+                    }
                 }
             }
         }
@@ -544,11 +565,17 @@ class Plugins extends Iterator
      */
     private function pluginFile(string $name): ?string
     {
-        /** @var UniformResourceLocator $locator */
-        $locator = Grav::instance()['locator'];
-        $file = $locator->findResource('plugins://' . $name . DS . $name . PLUGIN_EXT);
+        $bases = $this->pluginBaseDirs ?? Grav::instance()['locator']->findResources('plugins://');
 
-        return $file && is_file($file) ? $file : null;
+        $relative = DS . $name . DS . $name . PLUGIN_EXT;
+        foreach ($bases as $base) {
+            $file = $base . $relative;
+            if (is_file($file)) {
+                return $file;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -557,12 +584,27 @@ class Plugins extends Iterator
      */
     private function pluginClassNames(string $name): array
     {
-        $className = Inflector::camelize($name);
+        if (isset($this->classNamesCache[$name])) {
+            return $this->classNamesCache[$name];
+        }
 
-        return [
-            'Grav\\Plugin\\' . ucfirst($name) . 'Plugin',
+        // Fast ASCII camelize matching Inflector::camelize() for standard plugin slugs.
+        if (strspn($name, 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_') === strlen($name)) {
+            $className = str_replace(['-', '_'], '', ucwords($name, '-_'));
+        } else {
+            $className = Inflector::camelize($name);
+        }
+
+        $names = [
             'Grav\\Plugin\\' . $className . 'Plugin',
             'Grav\\Plugin\\' . $className,
         ];
+
+        $ucfirst = ucfirst($name);
+        if ($ucfirst !== $className && !str_contains($ucfirst, '-')) {
+            array_unshift($names, 'Grav\\Plugin\\' . $ucfirst . 'Plugin');
+        }
+
+        return $this->classNamesCache[$name] = $names;
     }
 }

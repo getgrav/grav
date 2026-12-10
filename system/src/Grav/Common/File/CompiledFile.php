@@ -19,7 +19,10 @@ use Throwable;
 use function function_exists;
 use function get_class;
 use function is_array;
+use function is_bool;
+use function is_int;
 use function is_object;
+use function is_string;
 
 /**
  * Trait CompiledFile
@@ -338,11 +341,29 @@ trait CompiledFile
     {
         $items = [];
         foreach ($data as $key => $value) {
-            if (is_array($value) || is_object($value)) {
-                $items[] = var_export($key, true) . '=>' . $this->encodeCompiled((array)$value);
+            if (is_int($key)) {
+                $k = (string)$key;
+            } elseif (!str_contains($key, "\0")) {
+                $k = "'" . addcslashes($key, "'\\") . "'";
             } else {
-                $items[] = var_export($key, true) . '=>' . var_export($value, true);
+                $k = var_export($key, true);
             }
+
+            if (is_array($value) || is_object($value)) {
+                $v = $this->encodeCompiled((array)$value);
+            } elseif (is_string($value)) {
+                $v = !str_contains($value, "\0") ? "'" . addcslashes($value, "'\\") . "'" : var_export($value, true);
+            } elseif (is_int($value)) {
+                $v = (string)$value;
+            } elseif (is_bool($value)) {
+                $v = $value ? 'true' : 'false';
+            } elseif ($value === null) {
+                $v = 'NULL';
+            } else {
+                $v = var_export($value, true);
+            }
+
+            $items[] = $k . '=>' . $v;
         }
 
         return '[' . implode(',', $items) . ']';

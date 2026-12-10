@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Framework\File\Formatter\JsonFormatter;
 use Grav\Framework\Flex\Storage\SimpleStorage;
@@ -45,7 +44,7 @@ class SimpleStorageKeyTest extends \PHPUnit\Framework\TestCase
 
     protected function tearDown(): void
     {
-        Folder::delete($this->root);
+        TestFolder::delete($this->root);
         parent::tearDown();
     }
 
@@ -138,5 +137,22 @@ class SimpleStorageKeyTest extends \PHPUnit\Framework\TestCase
 
         self::assertSame('7', reset($result)['__META']['storage_key']);
         self::assertSame(['first', 7, 'third'], array_keys($this->stored()));
+    }
+
+    public function testCreateRowsStoresEachRowOnItsOwn(): void
+    {
+        $created = $this->storage->createRows([['title' => 'Fourth'], ['title' => 'Fifth']]);
+
+        self::assertCount(2, $created);
+        $stored = $this->stored();
+        $titles = [];
+        foreach ($created as $row) {
+            $key = $row['__META']['storage_key'] ?? null;
+            self::assertNotNull($key);
+            self::assertArrayHasKey($key, $stored);
+            self::assertArrayNotHasKey(0, $stored[$key], 'a created row holds only its own fields');
+            $titles[] = $stored[$key]['title'] ?? null;
+        }
+        self::assertSame(['Fourth', 'Fifth'], $titles);
     }
 }

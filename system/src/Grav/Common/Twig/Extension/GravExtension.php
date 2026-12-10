@@ -46,6 +46,7 @@ use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
 use Throwable;
 use Traversable;
 use Grav\Common\Twig\Sandbox\GravSecurityPolicy;
+use Grav\Common\Twig\Sandbox\PageWriteGuard;
 use Grav\Common\Twig\Sandbox\SandboxConfig;
 use Symfony\Component\VarDumper\Cloner\VarCloner;
 use Symfony\Component\VarDumper\Dumper\CliDumper;
@@ -109,6 +110,14 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
         return [
             'grav' => $this->grav,
         ];
+    }
+
+    /**
+     * @return array{}
+     */
+    public function getSandboxSignatureEntries(): array
+    {
+        return [];
     }
 
     /**
@@ -2071,6 +2080,12 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      */
     public function themeVarGuarded($context, bool $isSandboxed, $var, $default = null, $page = null, $exists = false)
     {
+        // Content names a page of its own choosing: it reads that page's header
+        // only where it could read `page.header` (see PageWriteGuard::mayRead()).
+        if ($isSandboxed && $page instanceof PageInterface && !PageWriteGuard::mayRead($page)) {
+            return $exists ? false : $this->themeConfig($isSandboxed)->get('theme.' . $var, $default);
+        }
+
         $page ??= $context['page'] ?? Grav::instance()['page'] ?? null;
 
         // Try to find var in the page headers

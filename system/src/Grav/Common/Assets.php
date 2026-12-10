@@ -573,45 +573,96 @@ class Assets extends PropertyObject
      */
     public function render($type, $group = 'head', $attributes = [])
     {
+        $assets = 'assets_' . $type;
+        $list = $this->$assets;
+        if (empty($list)) {
+            return '';
+        }
+
+        $pipeline_assets = [];
+        $before_assets = [];
+        $after_assets = [];
+
+        foreach ($list as $key => $asset) {
+            if ($asset->getProperty('group') !== $group) {
+                continue;
+            }
+
+            $position = $asset->getProperty('position');
+            if ($position === 'pipeline') {
+                $assetType = strtolower((string)$asset->getType());
+                if ($assetType === 'jsmodule') {
+                    $assetType = 'js_module';
+                }
+
+                if ($asset->getRemote() && $this->{$assetType . '_pipeline_include_externals'} === false) {
+                    if ($this->{$assetType . '_pipeline_before_excludes'}) {
+                        $asset->setPosition('after');
+                        $after_assets[$key] = $asset;
+                    } else {
+                        $asset->setPosition('before');
+                        $before_assets[$key] = $asset;
+                    }
+                    continue;
+                }
+
+                $pipeline_assets[$key] = $asset;
+            } elseif ($position === 'before') {
+                $before_assets[$key] = $asset;
+            } elseif ($position === 'after') {
+                $after_assets[$key] = $asset;
+            }
+        }
+
+        if (empty($pipeline_assets) && empty($before_assets) && empty($after_assets)) {
+            return '';
+        }
+
+        if (count($pipeline_assets) > 1) {
+            $pipeline_assets = $this->sortAssets($pipeline_assets);
+        }
+        if (count($before_assets) > 1) {
+            $before_assets = $this->sortAssets($before_assets);
+        }
+        if (count($after_assets) > 1) {
+            $after_assets = $this->sortAssets($after_assets);
+        }
+
         $before_output = '';
         $pipeline_output = '';
         $after_output = '';
 
-        $assets = 'assets_' . $type;
         $pipeline_enabled = $type . '_pipeline';
         $render_pipeline = 'render' . ucfirst($type);
 
-        $group_assets = $this->filterAssets($this->$assets, 'group', $group);
-        $pipeline_assets = $this->filterAssets($group_assets, 'position', 'pipeline', true);
-        $before_assets = $this->filterAssets($group_assets, 'position', 'before', true);
-        $after_assets = $this->filterAssets($group_assets, 'position', 'after', true);
-
         // Pipeline
-        if ($this->{$pipeline_enabled} ?? false) {
-            $options = array_merge($this->pipeline_options, ['timestamp' => $this->timestamp]);
+        if (!empty($pipeline_assets)) {
+            if ($this->{$pipeline_enabled} ?? false) {
+                $options = array_merge($this->pipeline_options, ['timestamp' => $this->timestamp]);
 
-            $grouped_pipeline_assets = $this->splitPipelineAssetsByAttribute($pipeline_assets, 'loading');
+                $grouped_pipeline_assets = $this->splitPipelineAssetsByAttribute($pipeline_assets, 'loading');
 
-            foreach ($grouped_pipeline_assets as $pipeline_group) {
-                if (empty($pipeline_group['assets'])) {
-                    continue;
+                foreach ($grouped_pipeline_assets as $pipeline_group) {
+                    if (empty($pipeline_group['assets'])) {
+                        continue;
+                    }
+
+                    $group_attributes = array_merge($attributes, $pipeline_group['attributes']);
+
+                    $pipeline = new Pipeline($options);
+                    $result = $pipeline->$render_pipeline($pipeline_group['assets'], $group, $group_attributes);
+
+                    if ($result === false) {
+                        // No assets to render
+                        continue;
+                    }
+
+                    $pipeline_output .= $result;
                 }
-
-                $group_attributes = array_merge($attributes, $pipeline_group['attributes']);
-
-                $pipeline = new Pipeline($options);
-                $result = $pipeline->$render_pipeline($pipeline_group['assets'], $group, $group_attributes);
-
-                if ($result === false) {
-                    // No assets to render
-                    continue;
+            } else {
+                foreach ($pipeline_assets as $asset) {
+                    $pipeline_output .= $asset->render();
                 }
-
-                $pipeline_output .= $result;
-            }
-        } else {
-            foreach ($pipeline_assets as $asset) {
-                $pipeline_output .= $asset->render();
             }
         }
 

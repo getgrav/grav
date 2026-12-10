@@ -38,6 +38,24 @@ final class ContentIncludeExtension extends AbstractExtension implements NodeVis
         return [$this];
     }
 
+    /**
+     * @return array{}
+     */
+    public function getSandboxSignatureEntries(): array
+    {
+        return [];
+    }
+
+    public function shouldTraverse(Node $node, Environment $env): bool
+    {
+        if (!$node instanceof ModuleNode) {
+            return true;
+        }
+
+        return $env instanceof TwigEnvironment
+            && GravSourcePolicy::isSandboxedName($node->getSourceContext()?->getName() ?? '');
+    }
+
     public function enterNode(Node $node, Environment $env): Node
     {
         if ($node instanceof ModuleNode) {

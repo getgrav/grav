@@ -50,7 +50,7 @@ class PagesChangeCheckTest extends \PHPUnit\Framework\TestCase
         $this->grav['language']->init();
 
         // An in-memory cache that honours lifetimes, so the check interval can be tested.
-        $this->cache = new class($this->grav) extends Cache {
+        $this->cache = new class($this->grav) extends \TestCache {
             /** @var array<string, array{0: mixed, 1: int|null}> */
             public $store = [];
 
@@ -411,6 +411,9 @@ class PagesChangeCheckTest extends \PHPUnit\Framework\TestCase
         $pages->unlock($lock);
     }
 
+    /**
+     * @group slow
+     */
     public function testLockOfAnEndedProcessIsFree(): void
     {
         $pages = $this->newPages(0.3);

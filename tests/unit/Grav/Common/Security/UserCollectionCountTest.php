@@ -1,7 +1,6 @@
 <?php
 
 use Codeception\Util\Fixtures;
-use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Common\User\DataUser\User;
 use Grav\Common\User\DataUser\UserCollection;
@@ -47,7 +46,7 @@ class UserCollectionCountTest extends \PHPUnit\Framework\TestCase
         $schemes->setValue($locator, $this->savedSchemes);
         $locator->clearCache();
 
-        Folder::delete($this->root);
+        TestFolder::delete($this->root);
         parent::tearDown();
     }
 

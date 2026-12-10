@@ -8,6 +8,8 @@ use Grav\Common\Config\Env;
  *
  * defines.php defines constants, so each scenario runs in a child PHP process
  * started in a throwaway Grav root that holds the .env.
+ *
+ * @group slow
  */
 class EnvBootstrapTest extends \PHPUnit\Framework\TestCase
 {
