@@ -139,7 +139,7 @@ class SimpleStorage extends AbstractFilesystemStorage
 
         $list = [];
         foreach ($rows as $key => $row) {
-            $list[$key] = $this->saveRow('@@', $rows);
+            $list[$key] = $this->saveRow('@@', $row);
         }
 
         if ($list) {
