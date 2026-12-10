@@ -7,6 +7,9 @@
     * `admin.list`, `admin.edit` and `admin.configure` are now the one spelling for directory views; a blueprint that only has the older `admin.views.*` keys gets them copied over, and the old keys stay for code that reads them. Settings a plugin registers with a directory and the site's `user/config/flex/<type>.yaml` count as written too, so they replace the derived defaults instead of merging into them
 1. [](#improved)
     * Flex errors about a directory (missing blueprint, YAML errors, bad object, collection, index or storage class, bad config) now name the flex type and the blueprint file
+1. [](#bugfix)
+    * The old `admin.flex-object.*` grants now keep working for a directory with a generated `flex.<type>` group when the account is a Flex user, and an explicit `flex.<type>.<action>: false` also wins for accounts that are not Flex users
+    * The list columns a short-form blueprint gets by default no longer pick password, 2FA secret or `security@` fields
 
 # v2.2.42
 ## 12/09/2026

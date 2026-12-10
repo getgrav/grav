@@ -8,6 +8,19 @@ use Grav\Framework\Flex\FlexDirectory;
 use Grav\Framework\Flex\FlexDirectoryConfig;
 
 /**
+ * A real Flex account whose groups are handed in, so authorize() runs against real group objects.
+ */
+class FlexDirectoryConfigStubUserObject extends \Grav\Common\Flex\Types\Users\UserObject
+{
+    public ?\Grav\Common\Flex\Types\UserGroups\UserGroupCollection $stubGroups = null;
+
+    protected function getGroups()
+    {
+        return $this->stubGroups;
+    }
+}
+
+/**
  * The short-form blueprint normaliser: derived defaults fill only what a blueprint leaves out.
  */
 class FlexDirectoryConfigTest extends \PHPUnit\Framework\TestCase
@@ -134,6 +147,28 @@ class FlexDirectoryConfigTest extends \PHPUnit\Framework\TestCase
         self::assertSame(['enabled' => null, 'name' => ['link' => 'edit'], 'email' => null, 'size' => null], $config['admin']['list']['fields']);
         self::assertSame(['name'], $config['data']['search']['fields']);
         self::assertSame('Items', $config['admin']['menu']['list']['title']);
+    }
+
+    public function testDefaultColumnsLeaveOutSecretAndGuardedFields(): void
+    {
+        $config = FlexDirectoryConfig::normalize('vault', [
+            'form' => ['fields' => [
+                'pin' => ['type' => 'password'],
+                'otp' => ['type' => '2fa_secret'],
+                'tax_id' => ['type' => 'text', 'security@' => 'admin.super'],
+                'name' => ['type' => 'text'],
+                'email' => ['type' => 'email'],
+            ]],
+        ]);
+
+        self::assertSame(['name', 'email'], array_keys($config['admin']['list']['fields']));
+        self::assertContains('2fa_secret', FlexDirectoryConfig::NON_LIST_TYPES);
+
+        // A column the blueprint asks for by name is the author's choice and stays.
+        $config = FlexDirectoryConfig::normalize('vault', [
+            'form' => ['fields' => ['tax_id' => ['type' => 'text', 'security@' => 'admin.super', 'list' => true], 'name' => ['type' => 'text']]],
+        ]);
+        self::assertSame(['tax_id'], array_keys($config['admin']['list']['fields']));
     }
 
     public function testNestedFieldsInTabsAndSectionsUseTheirDataNames(): void
@@ -319,17 +354,59 @@ class FlexDirectoryConfigTest extends \PHPUnit\Framework\TestCase
         file_put_contents($short, "title: Books\ntype: flex-objects\nform:\n  fields:\n    title: { type: text, list: link }\n");
         $books = new FlexDirectory('books', $short, ['enabled' => true]);
 
-        // Flex accounts know unset (null) from denied (false).
-        $make = function (array $rules) {
-            $user = $this->createMock(\Grav\Common\Flex\Types\Users\UserObject::class);
-            $user->method('authorize')->willReturnCallback(static fn (string $action, ?string $scope = null): ?bool => $rules[$action] ?? null);
+        // Real accounts: authorize() answers false for a denied and for an unset rule alike.
+        $legacy = ['admin' => ['flex-object' => ['delete' => true]]];
+        self::assertTrue($books->isAuthorized('delete', 'admin', $this->flexUser($legacy)));
+        self::assertFalse($books->isAuthorized('delete', 'admin', $this->flexUser($legacy + ['flex' => ['books' => ['delete' => false]]])));
+        self::assertTrue($books->isAuthorized('delete', 'admin', $this->flexUser($legacy + ['flex' => ['books' => ['delete' => true]]])));
 
-            return $user;
-        };
+        // The legacy grant needs the rule to be unset in the groups too: a group that denies it wins.
+        $grouped = $this->flexUser($legacy, ['denied' => ['flex' => ['books' => ['delete' => false]]], 'plain' => ['site' => ['login' => true]]]);
+        self::assertFalse($books->isAuthorized('delete', 'admin', $grouped));
+        $grouped = $this->flexUser($legacy, ['plain' => ['site' => ['login' => true]]]);
+        self::assertTrue($books->isAuthorized('delete', 'admin', $grouped));
+        // The legacy grant itself can come from a group.
+        $grouped = $this->flexUser([], ['legacy' => $legacy]);
+        self::assertTrue($books->isAuthorized('delete', 'admin', $grouped));
+    }
 
-        self::assertTrue($books->isAuthorized('delete', 'admin', $make(['admin.flex-object.delete' => true])));
-        self::assertFalse($books->isAuthorized('delete', 'admin', $make(['admin.flex-object.delete' => true, 'flex.books.delete' => false])));
-        self::assertTrue($books->isAuthorized('delete', 'admin', $make(['admin.flex-object.delete' => true, 'flex.books.delete' => true])));
+    public function testExplicitDenyBeatsTheLegacyFallbackForDataAccounts(): void
+    {
+        $grav = Fixtures::get('grav');
+        /** @var Grav $grav */
+        $grav = $grav();
+
+        $this->root = 'tests/_output/flex-deny-data-' . bin2hex(random_bytes(4));
+        mkdir(GRAV_ROOT . "/{$this->root}", 0777, true);
+        $short = GRAV_ROOT . "/{$this->root}/books.yaml";
+        file_put_contents($short, "title: Books\ntype: flex-objects\nform:\n  fields:\n    title: { type: text, list: link }\n");
+        $books = new FlexDirectory('books', $short, ['enabled' => true]);
+
+        $config = $grav['config'];
+        $config->set('groups.denier', ['access' => ['flex' => ['books' => ['delete' => false]]]]);
+        try {
+            $make = static function (array $access, array $groups = []) use ($grav): \Grav\Common\User\Interfaces\UserInterface {
+                $user = new \Grav\Common\User\DataUser\User(['username' => 'data', 'state' => 'enabled', 'access' => $access, 'groups' => $groups]);
+                $user->set('authenticated', true);
+                $user->set('authorized', true);
+                $grav['user'] = $user;
+
+                return $user;
+            };
+            $legacy = ['admin' => ['flex-object' => ['delete' => true]]];
+
+            // Data accounts are asked in their own scope, so the active user's record is what gets checked.
+            $make($legacy);
+            self::assertTrue($books->isAuthorized('delete', 'admin'));
+            $make($legacy + ['flex' => ['books' => ['delete' => false]]]);
+            self::assertFalse($books->isAuthorized('delete', 'admin'));
+            $make($legacy, ['denier']);
+            self::assertFalse($books->isAuthorized('delete', 'admin'));
+            $make($legacy + ['flex' => ['books' => ['delete' => true]]], ['denier']);
+            self::assertTrue($books->isAuthorized('delete', 'admin'));
+        } finally {
+            $config->set('groups.denier', null);
+        }
     }
 
     public function testPluginDefaultsAndSiteOverridesCountAsExplicit(): void
@@ -365,18 +442,49 @@ class FlexDirectoryConfigTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
-     * A user who holds exactly the given permissions.
+     * A real Flex account with real group objects, no mocked authorize().
+     *
+     * @param array $access
+     * @param array<string,array> $groupAccess Group name => access map.
+     */
+    private function flexUser(array $access, array $groupAccess = []): \Grav\Common\Flex\Types\Users\UserObject
+    {
+        $grav = Fixtures::get('grav');
+        /** @var Grav $grav */
+        $grav = $grav();
+
+        $flex = new \Grav\Framework\Flex\Flex([], ['object' => $grav['config']->get('system.flex', [])]);
+        $flex->addDirectoryType('user-accounts', 'blueprints://flex/user-accounts.yaml', ['enabled' => true]);
+        $flex->addDirectoryType('user-groups', 'blueprints://flex/user-groups.yaml', ['enabled' => true]);
+        $groups = $flex->getDirectory('user-groups');
+        $objects = [];
+        foreach ($groupAccess as $name => $map) {
+            $objects[$name] = $groups->createObject(['groupname' => $name, 'access' => $map], $name);
+        }
+
+        $user = new FlexDirectoryConfigStubUserObject(
+            ['username' => 'flexer', 'state' => 'enabled', 'access' => $access],
+            'flexer',
+            $flex->getDirectory('user-accounts')
+        );
+        $user->stubGroups = $groups->createCollection($objects);
+
+        return $user;
+    }
+
+    /**
+     * A real Flex account who holds exactly the given permissions.
      *
      * @param string[] $granted
      */
     private function userWith(array $granted): \Grav\Common\User\Interfaces\UserInterface
     {
-        $user = $this->createMock(\Grav\Common\User\Interfaces\UserInterface::class);
-        $user->method('authorize')->willReturnCallback(
-            static fn (string $action, ?string $scope = null): bool => in_array($action, $granted, true)
-        );
+        $access = [];
+        foreach ($granted as $rule) {
+            \Grav\Common\Utils::setDotNotation($access, $rule, true);
+        }
 
-        return $user;
+        return $this->flexUser($access);
     }
 
     public function testErrorsNameTheTypeAndBlueprint(): void

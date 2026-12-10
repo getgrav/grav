@@ -930,6 +930,44 @@ class UserObject extends FlexObject implements UserInterface, Countable
     }
 
     /**
+     * What the account's own ACL says about a rule, without the super-admin fallback that authorize() ends with.
+     *
+     * Returns true or false when the account or one of its groups spells the rule out, null when nobody does.
+     * authorize() answers false for both a denied and an unset rule, so this is how a caller tells them apart.
+     * It asks the same questions authorize() asks, in the same order and with the same scope handling, but it
+     * does not look at the account state or the session: those decide the answer of authorize() itself.
+     *
+     * @param string $action
+     * @param string|null $scope
+     * @return bool|null
+     */
+    public function authorizeExplicit(string $action, ?string $scope = null): ?bool
+    {
+        if ($scope === 'test') {
+            $scope = null;
+        }
+
+        $authorizeCallable = static::$authorizeCallable;
+        if ($authorizeCallable instanceof Closure) {
+            $callable = $authorizeCallable->bindTo($this, $this);
+            $authorized = $callable($action, $scope);
+            if (is_bool($authorized)) {
+                return $authorized;
+            }
+        }
+
+        $access = $this->getAccess();
+        $authorized = $access->authorize($action, $scope);
+        if (is_bool($authorized)) {
+            return $authorized;
+        }
+
+        $authorized = $this->getGroups()->authorize($action, $scope, $access->authorize('admin.super') !== false);
+
+        return is_bool($authorized) ? $authorized : null;
+    }
+
+    /**
      * Whether this account holds super-admin access, through its own access map or
      * through any of its groups. Read straight from the ACL, not through
      * authorize(), so it answers for an account loaded from storage whatever its

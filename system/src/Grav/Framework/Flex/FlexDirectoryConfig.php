@@ -41,7 +41,7 @@ final class FlexDirectoryConfig
     public const SEARCH_TYPES = ['text', 'email', 'url', 'tel', 'textarea', 'markdown', 'editor'];
 
     /** Field types left out of the default list columns: hidden, secret, long or structured values. */
-    public const NON_LIST_TYPES = ['hidden', 'password', 'textarea', 'markdown', 'editor', 'list', 'array', 'elements', 'frontmatter', 'key-value', 'ignore'];
+    public const NON_LIST_TYPES = ['hidden', 'password', '2fa_secret', 'textarea', 'markdown', 'editor', 'list', 'array', 'elements', 'frontmatter', 'key-value', 'ignore'];
 
     /**
      * Expand a blueprint into its full `config` array.
@@ -293,7 +293,8 @@ final class FlexDirectoryConfig
 
         if (!$hinted) {
             foreach ($fields as $name => $field) {
-                if (in_array($field['type'], static::NON_LIST_TYPES, true)) {
+                // A field guarded with `security@` is not for every user, so it is never a default column.
+                if (in_array($field['type'], static::NON_LIST_TYPES, true) || array_key_exists('security@', $field)) {
                     continue;
                 }
                 $columns[$name] = null;
