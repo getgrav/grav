@@ -2512,7 +2512,7 @@ class Pages
         // read where the files and folders are unchanged: the parsed header of each page file whose time and
         // size are the same, and the listing of each folder whose time is the same. Every page is still built
         // and every page event still fires; only the file reads and folder listings are skipped.
-        $state_file = $this->getScanFile('scan-' . md5(json_encode($pages_dirs) . $this->active_lang . (CompiledMarkdownFile::$nativeYaml ? '-native' : '')));
+        $state_file = $this->getScanFile('scan-' . md5(json_encode($pages_dirs) . $this->active_lang . (CompiledMarkdownFile::$nativeYaml ? '-native' : '') . GRAV_VERSION));
         $state = $state_file ? ($this->readScanFile($state_file) ?? []) : [];
         $scanning = CompiledMarkdownFile::beginScan((array)($state['headers'] ?? []), (array)($state['files'] ?? []));
         $reuse = $scanning && $state_file;

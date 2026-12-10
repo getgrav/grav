@@ -295,4 +295,116 @@ class PerformanceOptimizationsTest extends \PHPUnit\Framework\TestCase
             @rmdir($root);
         }
     }
+
+    public function testCompiledConfigMergeEqualsReplacementExactness(): void
+    {
+        $ref = new \ReflectionMethod(\Grav\Common\Config\CompiledConfig::class, 'mergeEqualsReplacement');
+
+        self::assertTrue($ref->invoke(null, ['a' => 1, 'b' => 2], ['a' => 1, 'b' => 2]));
+        self::assertTrue($ref->invoke(null, [], ['a' => 1]));
+        self::assertTrue($ref->invoke(null, ['a' => 1, 'b' => 2], ['a' => 10, 'b' => 20, 'c' => 30]));
+        self::assertTrue($ref->invoke(null, ['a' => ['x' => 1]], ['a' => ['x' => 2, 'y' => 3]]));
+
+        // Missing key in replacement -> blueprint needed to decide merge vs replace
+        self::assertFalse($ref->invoke(null, ['a' => 1, 'b' => 2], ['a' => 10]));
+        // Nested missing key -> blueprint needed
+        self::assertFalse($ref->invoke(null, ['a' => ['x' => 1, 'y' => 2]], ['a' => ['x' => 10]]));
+        // Different key order -> blueprint needed to preserve exact === key ordering
+        self::assertFalse($ref->invoke(null, ['a' => 1, 'b' => 2], ['b' => 20, 'a' => 10]));
+
+        // Blueprint::setUseCompiledCache(false) loads identical data without writing cache/compiled/files
+        $bpPath = sys_get_temp_dir() . '/grav-bp-nocache-' . bin2hex(random_bytes(4)) . '.yaml';
+        file_put_contents($bpPath, "form:\n  fields:\n    title:\n      type: text\n");
+        $compiledPath = CACHE_DIR . 'compiled/files/' . md5($bpPath) . '.yaml.php';
+        @unlink($compiledPath);
+        try {
+            $bp = (new \Grav\Common\Data\Blueprint($bpPath))->setUseCompiledCache(false);
+            $bp->load();
+            self::assertSame('text', $bp->get('form/fields/title/type'));
+            self::assertFileDoesNotExist($compiledPath);
+        } finally {
+            @unlink($bpPath);
+            @unlink($compiledPath);
+        }
+    }
+
+    public function testCompiledFileEncodeCompiledMatchesVarExport(): void
+    {
+        $file = \Grav\Common\File\CompiledYamlFile::instance(sys_get_temp_dir() . '/grav-enc-test.yaml');
+        $ref = new \ReflectionMethod($file, 'encodeCompiled');
+
+        $payload = [
+            'str' => "hello 'world' \\ slash\nline2\r\t",
+            'nul' => "a\0b",
+            'int' => 42,
+            'neg' => -7,
+            'float' => 3.5,
+            'bool_t' => true,
+            'bool_f' => false,
+            'nil' => null,
+            'nested' => [0 => 'zero', 'k\'\\' => ['deep' => true]],
+        ];
+
+        $php = 'return ' . $ref->invoke($file, $payload) . ';';
+        $decoded = eval($php);
+        $file->free();
+
+        self::assertSame($payload, $decoded);
+    }
+
+    public function testCacheClearStandardPreservesScanCacheWhileAllRemovesIt(): void
+    {
+        $grav = \Grav\Common\Grav::instance();
+        /** @var \RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator $locator */
+        $locator = $grav['locator'];
+        $pagesDir = $locator->findResource('cache://compiled/pages', true, true);
+        if (!is_dir($pagesDir)) {
+            mkdir($pagesDir, 0777, true);
+        }
+
+        $scanFile = $pagesDir . '/scan-unit-test-preserve.ser';
+        $checkFile = $pagesDir . '/check-unit-test-preserve.ser';
+        $indexFile = $pagesDir . '/index-unit-test-preserve.sqlite';
+        file_put_contents($scanFile, 'scan-data');
+        file_put_contents($checkFile, 'check-data');
+        file_put_contents($indexFile, 'index-data');
+
+        try {
+            \Grav\Common\Cache::clearCache('standard');
+            self::assertFileExists($scanFile, 'Standard cache clear must preserve scan-*.ser');
+            self::assertFileDoesNotExist($checkFile, 'Standard cache clear must remove check-*.ser');
+            self::assertFileDoesNotExist($indexFile, 'Standard cache clear must remove index-*.sqlite');
+
+            \Grav\Common\Cache::clearCache('all');
+            self::assertFileDoesNotExist($scanFile, 'All cache clear must remove scan-*.ser');
+        } finally {
+            @unlink($scanFile);
+            @unlink($checkFile);
+            @unlink($indexFile);
+        }
+    }
+
+    public function testCompiledMarkdownFileSinglePassDecodeEdgeCases(): void
+    {
+        $path = sys_get_temp_dir() . '/grav-md-singlepass-' . bin2hex(random_bytes(4)) . '.md';
+        try {
+            // BOM + CRLF + tab-indented nested YAML + multiple blank lines after closing ---
+            file_put_contents($path, "\xef\xbb\xbf---\r\ntitle: Hello\r\nmeta:\r\n\tkey: val\r\n---\r\n\r\nBody\r\nLine2");
+            $file = \Grav\Common\File\CompiledMarkdownFile::instance($path);
+            self::assertSame(['title' => 'Hello', 'meta' => ['key' => 'val']], $file->header());
+            self::assertSame("Body\nLine2", $file->markdown());
+            $file->free();
+
+            // No frontmatter preserves leading whitespace in markdown
+            file_put_contents($path, "  just markdown\r\nline 2");
+            $file = \Grav\Common\File\CompiledMarkdownFile::instance($path);
+            self::assertSame([], $file->header());
+            self::assertSame('', $file->frontmatter());
+            self::assertSame("  just markdown\nline 2", $file->markdown());
+            $file->free();
+        } finally {
+            @unlink($path);
+            @unlink(CACHE_DIR . 'compiled/files/' . md5($path) . '.md.php');
+        }
+    }
 }
