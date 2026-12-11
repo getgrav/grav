@@ -260,8 +260,16 @@ class SelfupgradeCommand extends GpmCommand
                 $io->newLine();
             }
 
+            // The upgrade is done by now: a temporary folder that can't be removed (an open file,
+            // or a VirtualBox shared folder's stale paths) is reported, not failed on (#4457).
             if ($this->tmp && is_dir($this->tmp)) {
-                Folder::delete($this->tmp);
+                try {
+                    Folder::delete($this->tmp);
+                } catch (\Throwable $e) {
+                    $io->writeln("  |- <yellow>Could not remove the temporary folder {$this->tmp}, delete it by hand:</yellow>");
+                    $io->writeln('  |  ' . $e->getMessage());
+                    $this->logUpgrade('warning', 'Could not remove the temporary folder: ' . $e->getMessage());
+                }
             }
 
             return $error;

@@ -282,8 +282,13 @@ class ZipArchiver extends Archiver
         // another process rewrites in between -- a scheduler job saving its state, a search index --
         // fails the whole archive with "Unexpected length of data". Such writes are brief, so build
         // the archive again rather than lose the backup.
+        //
+        // libzip doesn't say which file failed, so the error names the files that changed, went
+        // or can't be read (on Windows, any file another handle holds a lock on, #4455).
         $attempts = 3;
         for ($attempt = 1; ; $attempt++) {
+            $started = time();
+            $added = [];
             $zip = new ZipArchive();
             $result = $zip->open($this->archive_file, ZipArchive::CREATE);
             if ($result !== true) {
@@ -323,6 +328,7 @@ class ZipArchiver extends Archiver
                     $zip->addEmptyDir($relativePath);
                 } else {
                     $zip->addFile($filePath, $relativePath);
+                    $added[$relativePath] = $filePath;
                 }
 
                 $status && $status([
@@ -339,17 +345,79 @@ class ZipArchiver extends Archiver
             if (null === $error) {
                 break;
             }
+
+            // libzip doesn't say which file failed, so look for it.
+            $problems = $this->findProblemFiles($added, $started);
+            $culprits = $problems ? 'Files that changed or could not be read: ' . $this->describeProblemFiles($problems) : 'A file probably changed while it was being archived';
             if ($attempt >= $attempts) {
-                throw new RuntimeException('ZipArchiver: ' . $this->archive_file . ' could not be written: ' . $error . '. A file probably changed while it was being archived.');
+                throw new RuntimeException('ZipArchiver: ' . $this->archive_file . ' could not be written: ' . $error . '. ' . $culprits . '.');
             }
 
             $status && $status([
                 'type' => 'message',
-                'message' => 'A file changed while it was being archived (' . $error . '), trying again...'
+                'message' => 'The archive could not be written (' . $error . '). ' . $culprits . '. Trying again...'
             ]);
         }
 
         return $this;
+    }
+
+    /**
+     * Which of the files added to a failed archive are why close() failed: gone, unreadable (on
+     * Windows, locked by another handle), or changed since the attempt started.
+     *
+     * @param array<string,string> $files Paths, keyed by their name in the archive
+     * @param int $since When the attempt started
+     * @return array<string,string> 'missing', 'unreadable' or 'changed', keyed by name in the archive
+     */
+    protected function findProblemFiles(array $files, int $since): array
+    {
+        $problems = [];
+        foreach ($files as $relativePath => $path) {
+            clearstatcache(true, $path);
+            if (!is_file($path)) {
+                $problems[$relativePath] = 'missing';
+                continue;
+            }
+
+            // Read the way libzip does: a locked file on Windows opens, but the read fails.
+            $readable = false;
+            try {
+                $handle = @fopen($path, 'rb');
+                if ($handle !== false) {
+                    $readable = @fread($handle, 1) !== false;
+                    fclose($handle);
+                }
+            } catch (\Throwable) {
+                $readable = false;
+            }
+
+            if (!$readable) {
+                $problems[$relativePath] = 'unreadable';
+            } elseif ((int) @filemtime($path) >= $since) {
+                $problems[$relativePath] = 'changed';
+            }
+        }
+
+        return $problems;
+    }
+
+    /**
+     * @param array<string,string> $problems As returned by findProblemFiles()
+     * @return string
+     */
+    protected function describeProblemFiles(array $problems): string
+    {
+        $labels = ['missing' => 'deleted', 'unreadable' => 'cannot be read', 'changed' => 'changed'];
+        $names = [];
+        foreach (array_slice($problems, 0, 10, true) as $relativePath => $problem) {
+            $names[] = $relativePath . ' (' . ($labels[$problem] ?? $problem) . ')';
+        }
+        if (count($problems) > 10) {
+            $names[] = 'and ' . (count($problems) - 10) . ' more';
+        }
+
+        return implode(', ', $names);
     }
 
     /**

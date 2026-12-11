@@ -65,6 +65,9 @@ class Scheduler
 
     /** @var string */
     private $status_path;
+
+    /** @var string|null Folder of the lock that keeps catch-up runs from overlapping */
+    private $run_lock_path;
     
     // Modern features (backward compatible - disabled by default)
     /** @var JobQueue|null */
@@ -117,7 +120,16 @@ class Scheduler
         if (!file_exists($this->status_path)) {
             Folder::create($this->status_path);
         }
-        
+
+        // Not in user/data with the rest of the state: the lock is held for the whole run, and on
+        // Windows a held lock is mandatory, so the backup a run makes could not read the file and
+        // failed every time (#4455). tmp/ is left out of backups. Beside tmp://scheduler rather
+        // than in it, where a job with the id "run" keeps its own run.lock.
+        $this->run_lock_path = $locator->findResource('tmp://', true, true) ?: null;
+        if ($this->run_lock_path && !file_exists($this->run_lock_path)) {
+            Folder::create($this->run_lock_path);
+        }
+
         // Initialize modern features (always enabled now)
         $this->modernConfig = $grav['config']->get('scheduler.modern', []);
         // Always initialize modern features - they're now part of core
@@ -361,7 +373,11 @@ class Scheduler
      */
     private function acquireRunLock()
     {
-        $handle = @fopen($this->status_path . '/run.lock', 'c');
+        if (!$this->run_lock_path) {
+            return null;
+        }
+
+        $handle = @fopen($this->run_lock_path . '/scheduler-run.lock', 'c');
         if (!$handle) {
             return null;
         }
@@ -1700,11 +1716,22 @@ class Scheduler
 
             $this->run(null, false, $mode);
 
+            // Report a failed job, as a forced run above and the admin's Run button do. A plain
+            // success: true hid a backup that failed every time behind an HTTP 200 (#4455).
+            $failed = [];
+            foreach ($this->jobs_run as $job) {
+                if (!$job->isSuccessful()) {
+                    $failed[] = $job->getId();
+                }
+            }
+
             return [
-                'success' => true,
-                'message' => $messages[$mode],
+                'success' => !$failed,
+                'message' => $failed ? $messages[$mode] . ', ' . count($failed) . ' failed: ' . implode(', ', $failed) : $messages[$mode],
                 'mode' => $mode,
                 'jobs_run' => count($this->jobs_run),
+                'jobs_failed' => count($failed),
+                'failed_jobs' => $failed,
                 'timestamp' => date('c'),
             ];
         }
