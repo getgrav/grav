@@ -2,6 +2,7 @@
 ## 12/11/2026
 
 1. [](#bugfix)
+    * Scheduled backups work on Windows again: the scheduler's run lock moved from `user/data/scheduler/` to `tmp/`, since on Windows a held lock kept the backup from reading it and every attempt failed. A backup that can't be written now names the files that changed or couldn't be read, and the scheduler webhook reports a failed job instead of `success: true` [#4455](https://github.com/getgrav/grav/issues/4455)
     * On a VirtualBox shared folder, the rename check no longer prints a warning or leaves a new scratch folder in `tmp/` each run, and a temporary folder that can't be removed after an install or upgrade is logged instead of failing the command [#4457](https://github.com/getgrav/grav/issues/4457)
 
 # v2.2.43

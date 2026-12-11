@@ -22,7 +22,7 @@ class SchedulerCatchUpTest extends \Codeception\Test\Unit
         $grav();
 
         $this->root = sys_get_temp_dir() . '/grav-scheduler-catchup-' . bin2hex(random_bytes(4));
-        Folder::create($this->root);
+        Folder::create($this->root . '/tmp');
     }
 
     protected function _after(): void
@@ -71,7 +71,7 @@ class SchedulerCatchUpTest extends \Codeception\Test\Unit
         $this->state('missed-job', time() - 7200);
 
         // Another catch-up run still holds the lock, its long job not yet recorded.
-        $held = fopen($this->root . '/run.lock', 'c');
+        $held = fopen($this->root . '/tmp/scheduler-run.lock', 'c');
         flock($held, LOCK_EX);
 
         $result = $scheduler->processWebhookTrigger('lab-token');
@@ -139,6 +139,7 @@ class SchedulerCatchUpTest extends \Codeception\Test\Unit
             $property->setValue($scheduler, $value);
         };
         $set('status_path', $this->root);
+        $set('run_lock_path', $this->root . '/tmp');
         $set('initialized', true);
         $set('saved_jobs', [true]);
         $set('modernConfig', []);
