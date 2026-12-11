@@ -758,7 +758,11 @@ class InstallCommand extends GpmCommand
 
         Installer::install($this->file, $this->destination, ['install_path' => $package->install_path, 'theme' => $type === 'themes', 'is_update' => $is_update]);
         $error_code = Installer::lastErrorCode();
-        Folder::delete($this->tmp);
+        // A temporary folder that can't be removed must not fail the install (#4457).
+        try {
+            Folder::delete($this->tmp);
+        } catch (\Throwable) {
+        }
 
         if ($error_code) {
             $io->write("\x0D");

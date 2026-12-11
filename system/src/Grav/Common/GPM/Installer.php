@@ -118,7 +118,7 @@ class Installer
         if (!$extracted) {
             $extracted = self::unZip($zip, $tmp);
             if (!$extracted) {
-                Folder::delete($tmp);
+                self::removeTemp($tmp);
                 return false;
             }
         }
@@ -159,7 +159,7 @@ class Installer
             self::sophisticatedInstall($extracted, $install_path, $options['ignores'], $keepExtracted);
         }
 
-        Folder::delete($tmp);
+        self::removeTemp($tmp);
 
         if (isset($options['is_update']) && $options['is_update'] === true) {
             $method = 'postUpdate';
@@ -584,6 +584,30 @@ class Installer
                 @unlink($flag);
             }
             clearstatcache(true);
+        }
+    }
+
+    /**
+     * Delete a temporary folder under tmp/. A folder that can't be removed (an open file, or a
+     * VirtualBox shared folder's stale paths) is logged and left, and never fails the install
+     * that used it (#4457).
+     *
+     * @param string $dir
+     * @return bool
+     */
+    private static function removeTemp(string $dir): bool
+    {
+        try {
+            Folder::delete($dir);
+
+            return true;
+        } catch (\Throwable $e) {
+            try {
+                Grav::instance()['log']->warning('GPM: could not remove temporary folder: ' . $e->getMessage());
+            } catch (\Throwable) {
+            }
+
+            return false;
         }
     }
 

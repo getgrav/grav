@@ -1,3 +1,9 @@
+# v2.2.44
+## 12/11/2026
+
+1. [](#bugfix)
+    * On a VirtualBox shared folder, the rename check no longer prints a warning or leaves a new scratch folder in `tmp/` each run, and a temporary folder that can't be removed after an install or upgrade is logged instead of failing the command [#4457](https://github.com/getgrav/grav/issues/4457)
+
 # v2.2.43
 ## 12/10/2026
 

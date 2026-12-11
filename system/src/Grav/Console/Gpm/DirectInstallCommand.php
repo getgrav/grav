@@ -149,8 +149,8 @@ class DirectInstallCommand extends GpmCommand
             if (!$extracted) {
                 $io->write("\x0D");
                 $io->writeln('  |- Extracting package...    <red>failed</red>');
-                Folder::delete($tmp_source);
-                Folder::delete($tmp_zip);
+                $this->removeTemp($tmp_source);
+                $this->removeTemp($tmp_zip);
 
                 return 1;
             }
@@ -164,8 +164,8 @@ class DirectInstallCommand extends GpmCommand
             if (!$type) {
                 $io->writeln("  '- <red>ERROR: Not a valid Grav package</red>");
                 $io->newLine();
-                Folder::delete($tmp_source);
-                Folder::delete($tmp_zip);
+                $this->removeTemp($tmp_source);
+                $this->removeTemp($tmp_zip);
 
                 return 1;
             }
@@ -194,8 +194,8 @@ class DirectInstallCommand extends GpmCommand
                     if (!$answer) {
                         $io->writeln('exiting...');
                         $io->newLine();
-                        Folder::delete($tmp_source);
-                        Folder::delete($tmp_zip);
+                        $this->removeTemp($tmp_source);
+                        $this->removeTemp($tmp_zip);
 
                         return 1;
                     }
@@ -210,8 +210,8 @@ class DirectInstallCommand extends GpmCommand
                     $io->writeln('  |- Checking destination...  <yellow>symbolic link</yellow>');
                     $io->writeln("  '- <red>ERROR: symlinks found...</red> <yellow>" . GRAV_ROOT . '</yellow>');
                     $io->newLine();
-                    Folder::delete($tmp_source);
-                    Folder::delete($tmp_zip);
+                    $this->removeTemp($tmp_source);
+                    $this->removeTemp($tmp_zip);
 
                     return 1;
                 }
@@ -228,8 +228,8 @@ class DirectInstallCommand extends GpmCommand
                 if (!$name) {
                     $io->writeln('<red>ERROR: Name could not be determined.</red> Please specify with --name|-n');
                     $io->newLine();
-                    Folder::delete($tmp_source);
-                    Folder::delete($tmp_zip);
+                    $this->removeTemp($tmp_source);
+                    $this->removeTemp($tmp_zip);
 
                     return 1;
                 }
@@ -245,8 +245,8 @@ class DirectInstallCommand extends GpmCommand
                     $io->writeln('  |- Checking destination...  <yellow>symbolic link</yellow>');
                     $io->writeln("  '- <red>ERROR: symlink found...</red>  <yellow>" . GRAV_ROOT . DS . $install_path . '</yellow>');
                     $io->newLine();
-                    Folder::delete($tmp_source);
-                    Folder::delete($tmp_zip);
+                    $this->removeTemp($tmp_source);
+                    $this->removeTemp($tmp_zip);
 
                     return 1;
                 }
@@ -271,7 +271,7 @@ class DirectInstallCommand extends GpmCommand
                 $this->clearCache();
             }
 
-            Folder::delete($tmp_source);
+            $this->removeTemp($tmp_source);
 
             $io->write("\x0D");
 
@@ -285,14 +285,29 @@ class DirectInstallCommand extends GpmCommand
             }
         } else {
             $io->writeln("  '- <red>ERROR: ZIP package could not be found</red>");
-            Folder::delete($tmp_zip);
+            $this->removeTemp($tmp_zip);
 
             return 1;
         }
 
-        Folder::delete($tmp_zip);
+        $this->removeTemp($tmp_zip);
 
         return 0;
+    }
+
+    /**
+     * A temporary folder that can't be removed (an open file, or a VirtualBox shared folder's
+     * stale paths) must not fail the install that used it (#4457).
+     *
+     * @param string $dir
+     * @return void
+     */
+    private function removeTemp(string $dir): void
+    {
+        try {
+            Folder::delete($dir);
+        } catch (\Throwable) {
+        }
     }
 
     /**

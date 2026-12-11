@@ -33,6 +33,8 @@ abstract class Folder
     private static array $renamesReliable = [];
     /** @var bool|null */
     private static ?bool $renamesReliableOverride = null;
+    /** Left in the rename check's folder when renames there can't be trusted. */
+    private const RENAMES_UNRELIABLE_MARKER = '.grav-renames-unreliable';
 
     /**
      * Recursively find the last modified time under given path.
@@ -570,8 +572,25 @@ abstract class Folder
             return true;
         }
         $key = (string) $stat['dev'];
+        if (isset(self::$renamesReliable[$key])) {
+            return self::$renamesReliable[$key];
+        }
 
-        return self::$renamesReliable[$key] ??= self::probeRenames(self::renameProbeBase($dir, $stat['dev']));
+        // A filesystem found unreliable is remembered beside the check, so later requests and CLI
+        // runs neither check again nor leave another scratch folder behind. Only that answer is
+        // kept: if it ever outlives the filesystem, folders are copied instead of renamed.
+        $base = self::renameProbeBase($dir, $stat['dev']);
+        $marker = $base . '/' . self::RENAMES_UNRELIABLE_MARKER;
+        if (is_file($marker)) {
+            return self::$renamesReliable[$key] = false;
+        }
+
+        $reliable = self::probeRenames($base);
+        if (!$reliable) {
+            @file_put_contents($marker, date('c') . "\n");
+        }
+
+        return self::$renamesReliable[$key] = $reliable;
     }
 
     /**
@@ -614,6 +633,19 @@ abstract class Folder
      */
     private static function probeRenames(string $base): bool
     {
+        // Where the check reproduces the stale paths, its folder can't be removed right away.
+        // Clear what earlier checks left, except folders under an hour old that another process
+        // may still be using.
+        foreach (glob($base . '/.grav-rename-check-*', GLOB_ONLYDIR | GLOB_NOSORT) ?: [] as $old) {
+            $mtime = @filemtime($old);
+            if ($mtime !== false && $mtime < time() - 3600) {
+                try {
+                    self::delete($old);
+                } catch (\Throwable) {
+                }
+            }
+        }
+
         $probe = $base . '/.grav-rename-check-' . uniqid('', false);
         try {
             if (!@mkdir($probe . '/a/sub', 0775, true) || !@mkdir($probe . '/b/sub', 0775, true)
@@ -831,8 +863,9 @@ abstract class Folder
 
         $success = true;
 
-        // Go through all items in filesystem and recursively remove everything.
-        $files = scandir($folder, SCANDIR_SORT_NONE);
+        // Go through all items in filesystem and recursively remove everything. A folder that
+        // can't be listed is reported by the rmdir below, not with a warning of its own (#4457).
+        $files = @scandir($folder, SCANDIR_SORT_NONE);
         $files = $files ? array_diff($files, ['.', '..']) : [];
         foreach ($files as $file) {
             $path = "{$folder}/{$file}";
@@ -884,7 +917,11 @@ abstract class Folder
             $message .= ' (' . trim($reason) . ')';
         }
 
-        $owner = self::ownershipHint($path);
+        // Ownership only explains a refused permission. Other errors ("Text file busy" from a
+        // VirtualBox shared folder, which shows every file as root's) would get a false hint (#4457).
+        $owner = null === $reason || preg_match('/permission denied|operation not permitted/i', $reason)
+            ? self::ownershipHint($path)
+            : '';
         if ('' !== $owner) {
             $message .= ' ' . $owner;
         }
