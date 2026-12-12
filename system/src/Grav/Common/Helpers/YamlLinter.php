@@ -226,6 +226,7 @@ class YamlLinter
     protected static function lintFile(string $filepath, array &$lint_errors, ?callable $callback = null, bool $strict = false): void
     {
         $relativePath = str_replace(GRAV_ROOT, '', $filepath);
+        $yaml = null;
         try {
             $yaml = static::extractYaml($filepath);
             if ($strict) {
@@ -237,10 +238,30 @@ class YamlLinter
                 $callback($relativePath, true, null);
             }
         } catch (Exception $e) {
-            $lint_errors[$relativePath] = $e->getMessage();
-            if ($callback) {
-                $callback($relativePath, false, $e->getMessage());
+            $message = $e->getMessage();
+            // Grav still loads a file that only the lenient parser reads (see YamlFallback), but it is an error.
+            if (!$strict && is_string($yaml) && static::lenientParses($yaml)) {
+                $message .= ' (Grav loads it with the lenient YAML parser for now)';
             }
+            $lint_errors[$relativePath] = $message;
+            if ($callback) {
+                $callback($relativePath, false, $message);
+            }
+        }
+    }
+
+    /**
+     * @param string $yaml
+     * @return bool
+     */
+    protected static function lenientParses(string $yaml): bool
+    {
+        try {
+            (new CompatYaml())->parse($yaml);
+
+            return true;
+        } catch (\Throwable) {
+            return false;
         }
     }
 

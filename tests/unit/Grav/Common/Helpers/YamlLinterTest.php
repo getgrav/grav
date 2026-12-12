@@ -42,6 +42,19 @@ class YamlLinterTest extends \PHPUnit\Framework\TestCase
         $file = $this->root . '/themes/fluid/blueprints.yaml';
         self::assertSame([$file], array_keys($errors));
         self::assertStringContainsString('at line 6', $errors[$file]);
+        // Still an error, but Grav loads it with the lenient parser (YamlFallback).
+        self::assertStringContainsString('Grav loads it with the lenient YAML parser', $errors[$file]);
+    }
+
+    public function testOnlyMentionsTheLenientParserWhenItReadsTheFile(): void
+    {
+        $this->write('themes/broken/blueprints.yaml', "name: Broken\nitems: [one, two\n");
+
+        $errors = YamlLinter::lintPackages($this->root . '/themes');
+
+        $file = $this->root . '/themes/broken/blueprints.yaml';
+        self::assertSame([$file], array_keys($errors));
+        self::assertStringNotContainsString('lenient', $errors[$file]);
     }
 
     public function testChecksPackageFilesAndSkipsBundledDependencies(): void

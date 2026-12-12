@@ -3,6 +3,7 @@
 
 1. [](#bugfix)
     * `bin/grav yamllinter` and the Admin2 Reports page also check the YAML files every plugin and theme ships with (`blueprints.yaml`, its default config, `languages.yaml`, `languages/*.yaml` and `blueprints/`), so a theme that drops out of the admin because its `blueprints.yaml` doesn't parse is reported with the file and line. The `--strict` help text now says it uses the lenient compatibility parser [#4460](https://github.com/getgrav/grav/issues/4460)
+    * A plugin or theme YAML file that fails the strict YAML check but loads with the lenient parser (an unquoted `: ` in a value, a duplicate key) loads again instead of dropping the theme or plugin out of the admin as it did since 2.2.43; Grav logs a warning once, lists the file in `cache/compiled/yaml-fallback.json` for Admin2's dashboard, and `yamllinter` notes that it is loaded with the lenient parser [#4460](https://github.com/getgrav/grav/issues/4460)
 
 # v2.2.44
 ## 12/11/2026
