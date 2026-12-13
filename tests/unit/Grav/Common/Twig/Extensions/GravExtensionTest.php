@@ -92,6 +92,18 @@ class GravExtensionTest extends \PHPUnit\Framework\TestCase
 
     public function testAbsoluteUrlFilter(): void
     {
+        $base = Grav::instance()['uri']->base();
+
+        self::assertSame(
+            '<a href="' . $base . '/blog/post">post</a> <img src=\'' . $base . '/user/a.png\'>',
+            $this->twig_ext->absoluteUrlFilter('<a href="/blog/post">post</a> <img src=\'/user/a.png\'>')
+        );
+
+        $urls = ['https://getgrav.org', 'ftp://example.com/a', 'mailto:devs@getgrav.org', 'tel:+123', '#top', '//cdn.example.com/a.js', 'data:image/gif;base64,R0lGOD'];
+        foreach ($urls as $url) {
+            $html = '<a href="' . $url . '">link</a>';
+            self::assertSame($html, $this->twig_ext->absoluteUrlFilter($html));
+        }
     }
 
     public function testMarkdownFilter(): void
