@@ -11,6 +11,7 @@ namespace Grav\Common\Config;
 
 use Grav\Common\Data\Blueprint;
 use Grav\Common\Data\BlueprintSchema;
+use Grav\Common\File\YamlFallback;
 use Grav\Common\Grav;
 use Grav\Framework\File\Formatter\YamlFormatter;
 use RocketTheme\Toolbox\File\YamlFile;
@@ -145,7 +146,9 @@ class CompiledConfig extends CompiledBase
             && YamlFormatter::hasBooleanLikeKey((string)$file->raw())) {
             $file->settings(['native' => false]);
         }
-        $content = (array)$file->content();
+        // The first load runs with the compatibility parser on. Config::reload() runs with strict
+        // YAML, where a file only the compatibility parser accepts must still load.
+        $content = YamlFallback::content($file);
         $file->free();
 
         if ($this->scopedBlueprints && !$this->withDefaults) {

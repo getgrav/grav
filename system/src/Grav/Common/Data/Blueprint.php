@@ -11,6 +11,7 @@ namespace Grav\Common\Data;
 
 use Grav\Common\Config\Config;
 use Grav\Common\File\CompiledYamlFile;
+use Grav\Common\File\YamlFallback;
 use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Common\Security;
@@ -799,7 +800,7 @@ class Blueprint extends BlueprintForm
             && YamlFormatter::hasBooleanLikeKey((string)$file->raw())) {
             $file->settings(['native' => false]);
         }
-        $content = (array)$file->content();
+        $content = YamlFallback::content($file);
         $file->free();
 
         return $content;

@@ -10,6 +10,7 @@
 namespace Grav\Common\Config;
 
 use Grav\Common\File\CompiledYamlFile;
+use Grav\Common\File\YamlFallback;
 use Grav\Common\Utils;
 use Grav\Framework\File\Formatter\YamlFormatter;
 use RocketTheme\Toolbox\File\YamlFile;
@@ -202,7 +203,7 @@ class CompiledLanguages extends CompiledBase
                     if (function_exists('yaml_parse') && YamlFormatter::hasBooleanLikeKey((string)$file->raw())) {
                         $file->settings(['native' => false]);
                     }
-                    $data =Utils::arrayMergeRecursiveUnique($data, [$code => $file->content()]);
+                    $data =Utils::arrayMergeRecursiveUnique($data, [$code => YamlFallback::content($file)]);
                     $file->free();
                 }
             }

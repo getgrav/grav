@@ -389,7 +389,7 @@ class Validation
      */
     protected static function filterCommaList(mixed $value, array $params, array $field)
     {
-        return is_array($value) ? $value : preg_split('/\s*,\s*/', (string) $value, -1, PREG_SPLIT_NO_EMPTY);
+        return is_array($value) ? $value : preg_split('/\s*,\s*/', trim((string) $value), -1, PREG_SPLIT_NO_EMPTY);
     }
 
     /**
@@ -539,7 +539,7 @@ class Validation
      */
     protected static function filterLines(mixed $value, array $params, array $field)
     {
-        return is_array($value) ? $value : preg_split('/\s*[\r\n]+\s*/', (string) $value, -1, PREG_SPLIT_NO_EMPTY);
+        return is_array($value) ? $value : preg_split('/\s*[\r\n]+\s*/', trim((string) $value), -1, PREG_SPLIT_NO_EMPTY);
     }
 
     /**
@@ -957,7 +957,7 @@ class Validation
      */
     public static function typeColor(mixed $value, array $params, array $field)
     {
-        return (bool)preg_match('/^\#[0-9a-fA-F]{3}[0-9a-fA-F]{3}?$/u', (string) $value);
+        return (bool)preg_match('/^\#(?:[0-9a-fA-F]{3}){1,2}$/u', (string) $value);
     }
 
     /**
@@ -1049,7 +1049,9 @@ class Validation
             return false !== Utils::strtotime($value);
         }
 
-        $dateFromFormat = DateTime::createFromFormat($params['format'], $value);
+        // The `!` resets the parts which are missing in the format. Without it they are taken from the
+        // current date, and on the 31st `2026-02` becomes the 31st of February, which is in March.
+        $dateFromFormat = DateTime::createFromFormat('!' . $params['format'], $value);
 
         return $dateFromFormat && $value === date($params['format'], $dateFromFormat->getTimestamp());
     }
@@ -1443,7 +1445,8 @@ class Validation
      */
     public static function validatePattern(mixed $value, $params)
     {
-        return (bool) preg_match("`^{$params}$`u", (string) $value);
+        // The group keeps the anchors for all alternatives of a pattern like `foo|bar`.
+        return (bool) preg_match("`^(?:{$params})$`u", (string) $value);
     }
 
     // Internal types
@@ -1571,6 +1574,7 @@ class Validation
      */
     public static function validateJson(mixed $value, mixed $params)
     {
-        return (bool) (@json_decode((string) $value));
+        // A posted array (`field[]=…`) is not a JSON document, and casting it would raise a warning.
+        return is_scalar($value) && json_validate((string) $value);
     }
 }

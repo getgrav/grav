@@ -11,6 +11,7 @@ namespace Grav\Common\File;
 
 use Grav\Framework\File\Formatter\YamlFormatter;
 use RocketTheme\Toolbox\File\YamlFile;
+use Symfony\Component\Yaml\Exception\ParseException;
 
 /**
  * Class CompiledYamlFile
@@ -48,22 +49,35 @@ class CompiledYamlFile extends YamlFile
      * libyaml reads those keys as booleans. Configuration, blueprints and languages then get the same keys with
      * or without the yaml extension. See YamlFormatter::hasBooleanLikeKey().
      *
+     * With strict YAML (`system.strict_mode.yaml_compat` off), a file the strict parser rejects is read with the
+     * compatibility parser and listed for the admin, see YamlFallback. It fails as before when that parser
+     * rejects it too.
+     *
      * @param string $var
      * @return array
      */
     protected function decode($var)
     {
-        if (function_exists('yaml_parse') && $this->setting('native', true)
-            && YamlFormatter::hasBooleanLikeKey((string)$var)) {
-            $settings = $this->settings;
-            $this->settings = ['native' => false] + $settings;
-            try {
-                return parent::decode($var);
-            } finally {
-                $this->settings = $settings;
+        try {
+            if (function_exists('yaml_parse') && $this->setting('native', true)
+                && YamlFormatter::hasBooleanLikeKey((string)$var)) {
+                $settings = $this->settings;
+                $this->settings = ['native' => false] + $settings;
+                try {
+                    return parent::decode($var);
+                } finally {
+                    $this->settings = $settings;
+                }
             }
-        }
 
-        return parent::decode($var);
+            return parent::decode($var);
+        } catch (ParseException $e) {
+            // With `compat` on, the toolbox has already tried the compatibility parser.
+            if ($this->setting('compat', true)) {
+                throw $e;
+            }
+
+            return YamlFallback::decode((string)$this->filename, (string)$var, $e);
+        }
     }
 }

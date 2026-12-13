@@ -43,7 +43,7 @@ class YamlLinterCommand extends GravCommand
                 'strict',
                 's',
                 InputOption::VALUE_NONE,
-                'Use the stricter Compat YAML parser that matches runtime behavior'
+                'Use the lenient Compat YAML parser, which also accepts YAML that Grav only reads when system.strict_mode.yaml_compat is on'
             )
             ->setDescription('Checks various files for YAML errors')
             ->setHelp('Checks various files for YAML errors');
@@ -72,7 +72,7 @@ class YamlLinterCommand extends GravCommand
         } : null;
 
         if ($strict) {
-            $io->note('Using strict Compat YAML parser (matches runtime behavior)');
+            $io->note('Using the lenient Compat YAML parser: files it accepts can still fail to load when system.strict_mode.yaml_compat is off');
         }
 
         $error = 0;
@@ -116,6 +116,15 @@ class YamlLinterCommand extends GravCommand
             $errors = YamlLinter::lintBlueprints($callback, $strict);
 
             $this->displayResult($errors, $io, 'No YAML Linting issues with blueprints', $verbose, $checked);
+            if (!empty($errors)) {
+                $error = 1;
+            }
+
+            $io->section('Plugins and Themes');
+            $checked = 0;
+            $errors = YamlLinter::lintExtensions($callback, $strict);
+
+            $this->displayResult($errors, $io, 'No YAML Linting issues with plugins and themes', $verbose, $checked);
             if (!empty($errors)) {
                 $error = 1;
             }

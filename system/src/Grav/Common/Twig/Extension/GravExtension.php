@@ -939,9 +939,12 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
 
         // Strip HTML tags and decode entities
         $cleanText = html_entity_decode(strip_tags($text), ENT_QUOTES, 'UTF-8');
+        // The patterns below use the `u` modifier, which fails on a single invalid
+        // UTF-8 byte; replace such bytes so the rest of the text is still counted.
+        $cleanText = mb_scrub($cleanText, 'UTF-8');
 
         // Remove extra whitespace and normalize
-        $cleanText = trim(preg_replace('/\s+/', ' ', $cleanText));
+        $cleanText = trim(preg_replace('/\s+/u', ' ', $cleanText) ?? '');
 
         if (empty($cleanText)) {
             return 0;
@@ -973,7 +976,7 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
 
                 // Filter out pure punctuation
                 $words = array_filter($words, function($word) {
-                    return preg_match('/\w/', $word);
+                    return preg_match('/[\p{L}\p{N}]/u', $word);
                 });
 
                 return count($words);
@@ -1133,7 +1136,8 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
     public function absoluteUrlFilter($string)
     {
         $url    = $this->grav['uri']->base();
-        $string = preg_replace('/((?:href|src) *= *[\'"](?!(http|ftp)))/i', "$1$url", $string);
+        // Only root-relative URLs: `mailto:`, `#anchor`, `//host` and others are complete without the host.
+        $string = preg_replace('/((?:href|src) *= *[\'"])(?=\/(?!\/))/i', "$1$url", $string);
 
         return $string;
     }
@@ -1556,7 +1560,8 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
     public function arrayIntersectFunc($array1, $array2)
     {
         if ($array1 instanceof Collection && $array2 instanceof Collection) {
-            return $array1->intersect($array2)->toArray();
+            // Intersect a copy: the collection passed in from the template stays as it was.
+            return $array1->copy()->intersect($array2)->toArray();
         }
 
         return array_intersect($array1, $array2);

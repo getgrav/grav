@@ -79,4 +79,27 @@ class ValidationDatetimeTest extends \PHPUnit\Framework\TestCase
 
         self::assertSame([], Validation::validate(1773765000, $field));
     }
+
+    /**
+     * The result must not depend on the current day: on the 29th to the 31st, months with
+     * fewer days were refused.
+     */
+    public function testEveryMonthIsAccepted(): void
+    {
+        for ($month = 1; $month <= 12; $month++) {
+            self::assertTrue(Validation::typeMonth(sprintf('2026-%02d', $month), [], []), "month {$month}");
+        }
+
+        self::assertFalse(Validation::typeMonth('2026-13', [], []));
+        self::assertFalse(Validation::typeMonth('2026-2', [], []));
+    }
+
+    public function testDateAndTimeFormatsStillCheckTheirValue(): void
+    {
+        self::assertTrue(Validation::typeDate('2026-02-28', [], []));
+        self::assertFalse(Validation::typeDate('2026-02-31', [], []));
+        self::assertTrue(Validation::typeTime('23:59', [], []));
+        self::assertFalse(Validation::typeTime('24:30', [], []));
+        self::assertTrue(Validation::typeDatetime('17.03.2026 16:30', ['format' => 'd.m.Y H:i'], []));
+    }
 }
