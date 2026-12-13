@@ -54,6 +54,18 @@ class GravExtensionTest extends \PHPUnit\Framework\TestCase
         self::assertTrue($this->twig_ext->containsFilter('So, I found this new cms, called grav, and it\'s pretty awesome guys', 'grav'));
     }
 
+    public function testWordCountFilter(): void
+    {
+        self::assertSame(3, $this->twig_ext->wordCountFilter('Hello <em>big</em> world'));
+        self::assertSame(3, $this->twig_ext->wordCountFilter('Привет, большой мир!'));
+        self::assertSame(3, $this->twig_ext->wordCountFilter('Γειά σου Κόσμε'));
+        self::assertSame(2, $this->twig_ext->wordCountFilter('مرحبا بالعالم'));
+        self::assertSame(2, $this->twig_ext->wordCountFilter('one&nbsp;two'));
+        self::assertSame(2, $this->twig_ext->wordCountFilter('2026 — été'));
+        self::assertSame(0, $this->twig_ext->wordCountFilter('— … !'));
+        self::assertSame(0, $this->twig_ext->wordCountFilter(''));
+    }
+
     public function testNicetimeFilter(): void
     {
         $now = time();

@@ -941,7 +941,7 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
         $cleanText = html_entity_decode(strip_tags($text), ENT_QUOTES, 'UTF-8');
 
         // Remove extra whitespace and normalize
-        $cleanText = trim(preg_replace('/\s+/', ' ', $cleanText));
+        $cleanText = trim(preg_replace('/\s+/u', ' ', $cleanText) ?? '');
 
         if (empty($cleanText)) {
             return 0;
@@ -973,7 +973,7 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
 
                 // Filter out pure punctuation
                 $words = array_filter($words, function($word) {
-                    return preg_match('/\w/', $word);
+                    return preg_match('/[\p{L}\p{N}]/u', $word);
                 });
 
                 return count($words);
