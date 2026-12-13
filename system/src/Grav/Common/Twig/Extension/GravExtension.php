@@ -1133,7 +1133,8 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
     public function absoluteUrlFilter($string)
     {
         $url    = $this->grav['uri']->base();
-        $string = preg_replace('/((?:href|src) *= *[\'"](?!(http|ftp)))/i', "$1$url", $string);
+        // Only root-relative URLs: `mailto:`, `#anchor`, `//host` and others are complete without the host.
+        $string = preg_replace('/((?:href|src) *= *[\'"])(?=\/(?!\/))/i', "$1$url", $string);
 
         return $string;
     }
