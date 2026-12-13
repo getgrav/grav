@@ -145,10 +145,8 @@ class Collection extends Iterator implements PageCollectionInterface
      */
     public function intersect(PageCollectionInterface $collection)
     {
-        $array1 = $this->items;
-        $array2 = $collection->toArray();
-
-        $this->items = array_uintersect($array1, $array2, fn($val1, $val2) => strcmp((string) $val1['slug'], (string) $val2['slug']));
+        // The items are keyed by the path of the page. Slugs are only unique within a folder.
+        $this->items = array_intersect_key($this->items, $collection->toArray());
 
         return $this;
     }
