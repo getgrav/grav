@@ -957,7 +957,7 @@ class Validation
      */
     public static function typeColor(mixed $value, array $params, array $field)
     {
-        return (bool)preg_match('/^\#[0-9a-fA-F]{3}[0-9a-fA-F]{3}?$/u', (string) $value);
+        return (bool)preg_match('/^\#(?:[0-9a-fA-F]{3}){1,2}$/u', (string) $value);
     }
 
     /**
@@ -1443,7 +1443,8 @@ class Validation
      */
     public static function validatePattern(mixed $value, $params)
     {
-        return (bool) preg_match("`^{$params}$`u", (string) $value);
+        // The group keeps the anchors for all alternatives of a pattern like `foo|bar`.
+        return (bool) preg_match("`^(?:{$params})$`u", (string) $value);
     }
 
     // Internal types
@@ -1571,6 +1572,6 @@ class Validation
      */
     public static function validateJson(mixed $value, mixed $params)
     {
-        return (bool) (@json_decode((string) $value));
+        return json_validate((string) $value);
     }
 }
