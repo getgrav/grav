@@ -1049,7 +1049,9 @@ class Validation
             return false !== Utils::strtotime($value);
         }
 
-        $dateFromFormat = DateTime::createFromFormat($params['format'], $value);
+        // The `!` resets the parts which are missing in the format. Without it they are taken from the
+        // current date, and on the 31st `2026-02` becomes the 31st of February, which is in March.
+        $dateFromFormat = DateTime::createFromFormat('!' . $params['format'], $value);
 
         return $dateFromFormat && $value === date($params['format'], $dateFromFormat->getTimestamp());
     }
