@@ -38,5 +38,7 @@ class ValidationRulesTest extends \PHPUnit\Framework\TestCase
         foreach (['', '{', '[1,]', "{'a': 1}", 'abc'] as $json) {
             self::assertFalse(Validation::validateJson($json, true), $json);
         }
+
+        self::assertFalse(Validation::validateJson(['[]'], true));
     }
 }

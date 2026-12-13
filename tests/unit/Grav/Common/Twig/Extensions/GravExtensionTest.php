@@ -64,6 +64,7 @@ class GravExtensionTest extends \PHPUnit\Framework\TestCase
         self::assertSame(2, $this->twig_ext->wordCountFilter('2026 — été'));
         self::assertSame(0, $this->twig_ext->wordCountFilter('— … !'));
         self::assertSame(0, $this->twig_ext->wordCountFilter(''));
+        self::assertSame(3, $this->twig_ext->wordCountFilter("caf\xE9 au lait"));
     }
 
     public function testNicetimeFilter(): void

@@ -51,4 +51,13 @@ class CollectionIntersectTest extends \PHPUnit\Framework\TestCase
         self::assertSame([], $this->collection(['/a/x'])->intersect($this->collection(['/b/x']))->toArray());
         self::assertSame([], $this->collection([])->intersect($this->collection(['/a']))->toArray());
     }
+
+    public function testTwigArrayIntersectLeavesTheFirstCollectionAsItWas(): void
+    {
+        $first = $this->collection(['/a', '/b']);
+        $result = (new \Grav\Common\Twig\Extension\GravExtension())->arrayIntersectFunc($first, $this->collection(['/b']));
+
+        self::assertSame(['/b'], array_keys($result));
+        self::assertSame(['/a', '/b'], array_keys($first->toArray()));
+    }
 }

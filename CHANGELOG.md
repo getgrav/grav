@@ -3,6 +3,12 @@
 
 1. [](#bugfix)
     * `bin/grav yamllinter` and the Admin2 Reports page also check the YAML files every plugin and theme ships with (`blueprints.yaml`, its default config, `languages.yaml`, `languages/*.yaml` and `blueprints/`), so a theme that drops out of the admin because its `blueprints.yaml` doesn't parse is reported with the file and line. The `--strict` help text now says it uses the lenient compatibility parser [#4460](https://github.com/getgrav/grav/issues/4460)
+    * A `month` field no longer refuses February, April, June, September and November on the 29th to 31st of a month [#4461](https://github.com/getgrav/grav/pull/4461)
+    * `type: color` accepts short colors like `#fff`, a `pattern` with alternatives must match the whole value as it does in the browser, and the `json` rule accepts `[]`, `0`, `false` and `null` [#4462](https://github.com/getgrav/grav/pull/4462)
+    * `commalist` and `lines` values no longer keep a space before the first item or after the last one [#4463](https://github.com/getgrav/grav/pull/4463)
+    * `Collection::intersect()` and `array_intersect()` on two collections compare pages by path instead of slug, so `blog/intro` and `docs/intro` aren't treated as the same page, and the Twig function no longer changes the first collection [#4464](https://github.com/getgrav/grav/pull/4464)
+    * The `wordcount` filter counts words in Cyrillic, Greek, Arabic, Hindi, Thai and other non-Latin scripts instead of returning 0 [#4465](https://github.com/getgrav/grav/pull/4465)
+    * The `absolute_url` filter only adds the host to root-relative links, leaving `mailto:`, `tel:`, `#anchor`, `//host`, `data:` and relative links as they are instead of breaking them [#4466](https://github.com/getgrav/grav/pull/4466)
     * A plugin or theme YAML file that fails the strict YAML check but loads with the lenient parser (an unquoted `: ` in a value, a duplicate key) loads again instead of dropping the theme or plugin out of the admin as it did since 2.2.43; Grav logs a warning once, lists the file in `cache/compiled/yaml-fallback.json` for Admin2's dashboard, and `yamllinter` notes that it is loaded with the lenient parser [#4460](https://github.com/getgrav/grav/issues/4460)
 
 # v2.2.44

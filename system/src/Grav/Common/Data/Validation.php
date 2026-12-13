@@ -1574,6 +1574,7 @@ class Validation
      */
     public static function validateJson(mixed $value, mixed $params)
     {
-        return json_validate((string) $value);
+        // A posted array (`field[]=…`) is not a JSON document, and casting it would raise a warning.
+        return is_scalar($value) && json_validate((string) $value);
     }
 }
