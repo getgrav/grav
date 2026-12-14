@@ -617,6 +617,63 @@ YAML;
         self::assertSame(['title' => 'Widget bleu clair', 'body' => 'Un widget'], $this->stored('products', 'widget')['_translations']['fr']);
     }
 
+    public function testARefreshedBaseNeverWritesTheOverlayItWasRefreshedTo(): void
+    {
+        foreach ([false, true] as $keepMissing) {
+            $this->rows('products', ['refresh' . (int)$keepMissing => [
+                'title' => 'Blue Widget',
+                'price' => 19,
+                '_translations' => ['fr' => ['title' => 'v1'], 'de' => ['title' => 'Blaues Widget']],
+            ]]);
+            $key = 'refresh' . (int)$keepMissing;
+            $file = $this->root . "/data/products/{$key}/item.json";
+            $directory = $this->directory();
+            $base = $this->base($directory, $key);
+
+            // Another request changes the French title: the base refreshes and holds it.
+            $fr = $this->base($this->directory(), $key)->getTranslation('fr');
+            $fr->update(['title' => 'v2']);
+            $fr->save();
+            touch($file, time() + 5);
+            clearstatcache();
+            $directory->getStorage()->getMetaData([$key], true);
+            self::assertTrue($base->refresh($keepMissing));
+            self::assertSame('v2', $base->getTranslationOverlay('fr')['title']);
+
+            // Another request changes it again and removes German, then the refreshed base saves a shared field.
+            $other = $this->base($this->directory(), $key);
+            $fr = $other->getTranslation('fr');
+            $fr->update(['title' => 'v3']);
+            $fr->save();
+            $other->removeTranslation('de');
+            $base->update(['price' => 30]);
+            $base->save();
+
+            $row = $this->stored('products', $key);
+            self::assertSame(30, $row['price']);
+            self::assertSame(['fr' => ['title' => 'v3']], $row['_translations'], 'keepMissing ' . var_export($keepMissing, true) . ': the stored overlay is kept, German is not brought back');
+        }
+    }
+
+    public function testARefreshWithKeepMissingNeverBringsBackARemovedTranslation(): void
+    {
+        $directory = $this->directory();
+        $base = $this->base($directory, 'widget');
+
+        // Another request removes every translation, so the stored row has no overlay at all.
+        $other = $this->base($this->directory(), 'widget');
+        $other->removeTranslation('de');
+        $other->removeTranslation('fr');
+        touch($this->root . '/data/products/widget/item.json', time() + 5);
+        clearstatcache();
+        $directory->getStorage()->getMetaData(['widget'], true);
+
+        self::assertTrue($base->refresh(true));
+        self::assertSame([], $base->getTranslationOverlay(), 'the overlay is the stored one');
+        $base->save();
+        self::assertArrayNotHasKey('_translations', $this->stored('products', 'widget'));
+    }
+
     public function testRemoveAndDelete(): void
     {
         $directory = $this->directory();

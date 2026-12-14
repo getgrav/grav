@@ -154,6 +154,20 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
 
         $this->filterElements($elements);
 
+        $this->loadElements($elements, $key);
+    }
+
+    /**
+     * Take the object's elements, as read from the storage or given to the constructor, and remember the translation
+     * overlay they hold as the stored one (see {@see FlexTranslateTrait::mergeStoredTranslationOverlay()}). The
+     * constructor and {@see refresh()} both load through here.
+     *
+     * @param array $elements
+     * @param string|null $key
+     * @return void
+     */
+    private function loadElements(array $elements, $key): void
+    {
         $this->objectConstruct($elements, $key);
         $this->rememberStoredTranslationOverlay();
     }
@@ -251,13 +265,18 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
             foreach (array_keys($elements + $this->getArrayElements()) as $property) {
                 $this->unsetObjectProperty((string)$property);
             }
-            $this->objectConstruct($elements, $newKey);
+            $this->loadElements($elements, $newKey);
 
             if ($current) {
-                // Inject back elements which are missing in the filesystem.
+                // Inject back elements which are missing in the filesystem. The translation overlay is not one of
+                // them: it is stored data only (a translation removed in the storage stays removed).
                 $data = $this->getBlueprint()->flattenData($current);
                 foreach ($data as $property => $value) {
-                    if (!str_contains((string) $property, '.')) {
+                    $property = (string)$property;
+                    if ($property === FlexTranslateConfig::KEY || str_starts_with($property, FlexTranslateConfig::KEY . '.')) {
+                        continue;
+                    }
+                    if (!str_contains($property, '.')) {
                         $this->defProperty($property, $value);
                     } else {
                         $this->defNestedProperty($property, $value);
