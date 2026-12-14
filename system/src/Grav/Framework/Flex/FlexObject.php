@@ -28,6 +28,7 @@ use Grav\Framework\Flex\Interfaces\FlexCollectionInterface;
 use Grav\Framework\Flex\Interfaces\FlexIndexInterface;
 use Grav\Framework\Flex\Traits\FlexRelatedDirectoryTrait;
 use Grav\Framework\Flex\Traits\FlexRelationshipsTrait;
+use Grav\Framework\Flex\Traits\FlexTranslateTrait;
 use Grav\Framework\Object\Access\NestedArrayAccessTrait;
 use Grav\Framework\Object\Access\NestedPropertyTrait;
 use Grav\Framework\Object\Access\OverloadedPropertyTrait;
@@ -42,6 +43,7 @@ use Twig\Error\LoaderError;
 use Twig\Error\SyntaxError;
 use Twig\Template;
 use Twig\TemplateWrapper;
+use function array_key_exists;
 use function get_class;
 use function in_array;
 use function is_array;
@@ -66,6 +68,7 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
     use FlexAuthorizeTrait;
     use FlexRelatedDirectoryTrait;
     use FlexRelationshipsTrait;
+    use FlexTranslateTrait;
     /** @var FlexFormInterface[] */
     private $_forms = [];
     /** @var Blueprint[] */
@@ -208,6 +211,11 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
      */
     public function refresh(bool $keepMissing = false): bool
     {
+        if ($this->isTranslation()) {
+            // Refresh the base and resolve the language again: the stored row is the base data.
+            return $this->refreshTranslation();
+        }
+
         $key = $this->getStorageKey();
         if ('' === $key) {
             return false;
@@ -278,7 +286,10 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
      */
     public function getCacheKey(): string
     {
-        return $this->hasKey() ? $this->getTypePrefix() . $this->getFlexType() . '.' . $this->getKey() : '';
+        $key = $this->hasKey() ? $this->getTypePrefix() . $this->getFlexType() . '.' . $this->getKey() : '';
+
+        // A translated instance shows other values than its base: it gets a cache key (and rendered output) of its own.
+        return $key !== '' && $this->isTranslation() ? $key . '.' . $this->getLanguage() : $key;
     }
 
     /**
@@ -666,6 +677,12 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
      */
     public function prepareStorage(): array
     {
+        if ($this->isTranslation()) {
+            // A translated instance is stored as its base: the stored base row with this language's values in its
+            // overlay. Its own elements (shared fields included) are never written as the base data.
+            return $this->buildTranslationBase()->prepareStorage();
+        }
+
         return ['__META' => $this->getMetaData()] + $this->getElements();
     }
 
@@ -678,6 +695,11 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
         // Where the object is stored is not the submitter's to choose: the storage key follows from the key field
         // or from the storage itself, as in PageObject::update() and UserObject::update().
         unset($data['storage_key'], $data['__META']);
+
+        // The translation overlay is written through translated instances only, never replaced as a whole value.
+        if (array_key_exists(FlexTranslateConfig::KEY, $data) && $this->guardsTranslationOverlay()) {
+            unset($data[FlexTranslateConfig::KEY]);
+        }
 
         if ($data) {
             // Get currently stored data.
@@ -703,6 +725,10 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
             // Finally update the object.
             $flattenData = $blueprint->flattenData($data);
             foreach ($flattenData as $key => $value) {
+                if (!$this->acceptsTranslatedUpdate((string)$key)) {
+                    // A translated instance takes translatable fields only: shared fields are edited in the source language.
+                    continue;
+                }
                 if ($value === null) {
                     $this->unsetNestedProperty($key);
                 } else {
@@ -763,6 +789,11 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
      */
     public function save()
     {
+        if ($this->isTranslation()) {
+            // Saves the base object, with this language's changed values in its overlay.
+            return $this->saveTranslation();
+        }
+
         $this->triggerEvent('onBeforeSave');
 
         $storage = $this->getFlexDirectory()->getStorage();
@@ -918,6 +949,10 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
      */
     public function delete()
     {
+        if ($this->isTranslation()) {
+            throw new RuntimeException(sprintf('Flex: a translated %s object can not be deleted: delete its base object, or remove the translation with removeTranslation()', $this->getFlexType()));
+        }
+
         if (!$this->exists()) {
             return $this;
         }
@@ -1233,12 +1268,19 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
      */
     protected function doSerialize(): array
     {
-        return [
+        $serialized = [
             'type' => $this->getFlexType(),
             'key' => $this->getKey(),
             'elements' => $this->getElements(),
             'storage' => $this->getMetaData()
         ];
+
+        $translation = $this->serializeTranslation();
+        if (null !== $translation) {
+            $serialized['translation'] = $translation;
+        }
+
+        return $serialized;
     }
 
     /**
@@ -1265,6 +1307,7 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
         $this->setMetaData($serialized['storage']);
         $this->setKey($serialized['key']);
         $this->setElements($serialized['elements']);
+        $this->unserializeTranslation($serialized['translation'] ?? null);
     }
 
     /**

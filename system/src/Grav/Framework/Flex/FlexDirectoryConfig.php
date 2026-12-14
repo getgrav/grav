@@ -27,8 +27,8 @@ use function is_string;
  * The rule is "fill only what is missing": every key a blueprint spells out is
  * kept as written, so full-form blueprints come out unchanged apart from the
  * defaults they never declared. The short form adds a few optional top-level
- * keys (`icon`, `label`, `export`) and field hints (`list`, `search`, `filter`,
- * `index`) on the fields in `form.fields`. Fields of `type: relation` add their
+ * keys (`icon`, `label`, `export`, `translate`) and field hints (`list`, `search`,
+ * `filter`, `index`, `translate`) on the fields in `form.fields`. Fields of `type: relation` add their
  * `config.relationships` entries and, with `index: true` fields, the index fields
  * of the storage.
  *
@@ -111,13 +111,15 @@ final class FlexDirectoryConfig
      * Expand a blueprint into its full `config` array.
      *
      * @param string $type Flex type (directory name).
-     * @param array $blueprint The whole blueprint: `title`, `description`, `icon`, `label`, `export`, `config`
-     *                         and `form.fields` are read, everything else is ignored.
+     * @param array $blueprint The whole blueprint: `title`, `description`, `icon`, `label`, `export`, `translate`,
+     *                         `config` and `form.fields` are read, everything else is ignored.
      * @param bool|null $derivePermissions Whether to add the generated `flex.<type>` group; null decides from the
      *                                     blueprint with {@see derivesPermissions()}.
+     * @param string|null $defaultLanguage The site's default language: the source language of translatable content
+     *                                     when the blueprint's `translate.source` doesn't name one.
      * @return array The `config` array with every missing default filled in.
      */
-    public static function normalize(string $type, array $blueprint, ?bool $derivePermissions = null): array
+    public static function normalize(string $type, array $blueprint, ?bool $derivePermissions = null, ?string $defaultLanguage = null): array
     {
         $config = is_array($blueprint['config'] ?? null) ? $blueprint['config'] : [];
         $derivePermissions ??= static::derivesPermissions($blueprint);
@@ -257,6 +259,20 @@ final class FlexDirectoryConfig
 
         $config['admin'] = $admin;
 
+        // Translatable content: the fields with `translate: true` and the language of the base data.
+        // `config.data.translate.source` (blueprint, plugin defaults or site config) wins over the top-level
+        // `translate.source`, which wins over the site's default language.
+        if (!isset($config['data']['translate']['fields'])) {
+            $explicit = is_array($config['data']['translate'] ?? null) ? $config['data']['translate'] : [];
+            $top = is_array($blueprint['translate'] ?? null) ? $blueprint['translate'] : [];
+            $translate = static::deriveTranslate($fields, $config['data']['storage'], array_filter($explicit) + $top, $defaultLanguage);
+            if ($translate) {
+                $config['data']['translate'] = $translate + $explicit;
+            }
+        } elseif (is_array($config['data']['translate']) && empty($config['data']['translate']['source']) && $defaultLanguage) {
+            $config['data']['translate']['source'] = $defaultLanguage;
+        }
+
         // A queryable storage (a database) works out which values it keeps from the fields, so it gets them in its
         // options, as the rest of the config ended up. Options the config spells out win.
         $storage = $config['data']['storage'];
@@ -273,6 +289,49 @@ final class FlexDirectoryConfig
         }
 
         return $config;
+    }
+
+    /**
+     * `data.translate` of a directory with translatable content: `{ source, fields, refused }`, where `fields` lists
+     * the fields with `translate: true` that can hold one value per language, and `refused` the ones that can't,
+     * with the reason (`type`, `index` or `key`). Empty when no field asks to be translated.
+     *
+     * @param array<string,array> $fields Flattened data fields, see {@see flattenFields()}.
+     * @param mixed $storage The resolved `data.storage`.
+     * @param mixed $translate The blueprint's top-level `translate` block.
+     * @param string|null $defaultLanguage
+     * @return array
+     */
+    public static function deriveTranslate(array $fields, $storage, $translate, ?string $defaultLanguage = null): array
+    {
+        $keyField = is_array($storage) && is_string($storage['options']['key'] ?? null) ? $storage['options']['key'] : null;
+
+        $list = [];
+        $refused = [];
+        foreach ($fields as $name => $field) {
+            if (($field['translate'] ?? false) !== true) {
+                continue;
+            }
+
+            $name = (string)$name;
+            if (in_array($field['type'] ?? 'text', FlexTranslateConfig::REFUSED_TYPES, true)) {
+                $refused[$name] = 'type';
+            } elseif (($field['index'] ?? false) === true) {
+                $refused[$name] = 'index';
+            } elseif ($name === $keyField || $name === FlexTranslateConfig::KEY) {
+                $refused[$name] = 'key';
+            } else {
+                $list[] = $name;
+            }
+        }
+
+        if (!$list && !$refused) {
+            return [];
+        }
+
+        $source = is_array($translate) && is_string($translate['source'] ?? null) && $translate['source'] !== '' ? $translate['source'] : $defaultLanguage;
+
+        return ['source' => $source, 'fields' => $list, 'refused' => $refused];
     }
 
     /**
