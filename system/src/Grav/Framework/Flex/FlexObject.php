@@ -753,7 +753,7 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
                 // A translated instance is checked only on the values it writes, see checkTranslatedUpdate().
                 $this->checkTranslatedUpdate($e, $data);
             }
-            $data = $blueprint->filter($data, true, true);
+            $data = $blueprint->filter($this->withClearedTranslatedValues($data), true, true);
 
             // Finally update the object.
             $flattenData = $blueprint->flattenData($data);

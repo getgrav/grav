@@ -541,6 +541,46 @@ YAML;
         $base->update(['summary' => 'Changed']);
     }
 
+    public function testClearingARequiredTranslatableFieldNeverStoresAFilteredValue(): void
+    {
+        // A required field's filter turns an empty value into one of its type (a datetime into now, a number into 0,
+        // a list into ['']). Clearing it in a translation removes the language's value instead.
+        $config = $this->grav['config'];
+        $format = $config->get('system.pages.dateformat.default');
+        $config->set('system.pages.dateformat.default', 'Y-m-d H:i');
+        try {
+            $this->rows('events', ['launch' => [
+                'title' => 'Launch',
+                'starts' => '2026-05-01 09:00',
+                'seats' => 10,
+                'tags' => ['a'],
+                'header' => ['note' => 'Note'],
+                '_translations' => ['fr' => ['title' => 'Lancement', 'starts' => '2026-05-02 10:00', 'seats' => 12, 'tags' => ['b'], 'header' => ['note' => 'Remarque']]],
+            ]]);
+            $fields = "    title: { type: text, translate: true }\n"
+                . "    starts: { type: datetime, translate: true, validate: { required: true } }\n"
+                . "    seats: { type: number, translate: true, validate: { required: true } }\n"
+                . "    tags: { type: text, translate: true, validate: { type: list, required: true } }\n"
+                . "    header.note: { type: number, translate: true, validate: { required: true } }\n";
+            $directory = $this->directory('events', $fields);
+
+            $fr = $this->base($directory, 'launch')->getTranslation('fr');
+            $fr->update(['starts' => '', 'seats' => '', 'tags' => '', 'header' => ['note' => '']]);
+            $fr->save();
+
+            self::assertSame(['fr' => ['title' => 'Lancement']], $this->stored('events', 'launch')['_translations']);
+            self::assertSame('2026-05-01 09:00', $fr->getProperty('starts'), 'the cleared field falls back');
+            self::assertSame(10, $fr->getProperty('seats'));
+
+            // A field the update doesn't name is left as it is.
+            $fr->update(['title' => 'Lancement 2']);
+            $fr->save();
+            self::assertSame(['fr' => ['title' => 'Lancement 2']], $this->stored('events', 'launch')['_translations']);
+        } finally {
+            $config->set('system.pages.dateformat.default', $format);
+        }
+    }
+
     public function testExplicitValuesAreStoredEvenWhenEqualToTheFallback(): void
     {
         $fr = $this->base($this->directory(), 'widget')->getTranslation('fr');

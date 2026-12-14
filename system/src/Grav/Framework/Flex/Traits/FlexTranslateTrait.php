@@ -656,6 +656,49 @@ trait FlexTranslateTrait
     }
 
     /**
+     * Update data for a translated instance before the blueprint filters it: an empty value of a translatable field
+     * clears the language's own value (the field falls back), so it becomes null. A required field's filter would
+     * otherwise turn it into a value of its type (a datetime into now, a number into 0, a list into `['']`), stored
+     * as a translation. A base object gets its data back as it is.
+     *
+     * @param array $data The update data, nested or with dotted keys.
+     * @return array
+     */
+    protected function withClearedTranslatedValues(array $data): array
+    {
+        if (null === $this->_translationLanguage) {
+            return $data;
+        }
+
+        foreach ($this->getFlexDirectory()->getTranslateConfig()->getFields() as $path) {
+            self::clearIfEmpty($data, $path);
+        }
+
+        return $data;
+    }
+
+    /**
+     * @param array $data
+     * @param string $path
+     * @return void
+     */
+    private static function clearIfEmpty(array &$data, string $path): void
+    {
+        if (array_key_exists($path, $data)) {
+            if (FlexTranslateConfig::isEmpty($data[$path])) {
+                $data[$path] = null;
+            }
+
+            return;
+        }
+
+        $parts = explode('.', $path, 2);
+        if (isset($parts[1]) && is_array($data[$parts[0]] ?? null)) {
+            self::clearIfEmpty($data[$parts[0]], $parts[1]);
+        }
+    }
+
+    /**
      * @param array $overlay
      * @return void
      */
