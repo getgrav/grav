@@ -637,6 +637,24 @@ YAML;
         self::assertSame('Widget bleu', $directory->withContentLanguage('fr', static fn(FlexDirectory $d) => $d->getObject('widget'))->getProperty('title'));
     }
 
+    public function testAFrontendFormInAnotherLanguageSavesThatLanguage(): void
+    {
+        $directory = $this->directory();
+        $this->grav['language']->setActive('fr');
+
+        // The form edits the object as the page shows it: its translatable fields go to French, shared fields are
+        // edited in the source language (as in the API and Admin2), so a price sent with it is left alone.
+        $form = \Grav\Framework\Flex\FlexForm::instance(['directory' => $directory, 'key' => 'gadget']);
+        self::assertTrue($form->getObject()->isTranslation());
+        $form->submit(['title' => 'Gadget FR', 'body' => 'A gadget', 'price' => 99]);
+        self::assertSame([], $form->getErrors(), (string)$form->getError());
+
+        $row = $this->stored('products', 'gadget');
+        self::assertSame('Gadget', $row['title']);
+        self::assertSame(5, $row['price']);
+        self::assertSame(['fr' => ['title' => 'Gadget FR']], $row['_translations']);
+    }
+
     public function testCollectionsFilterSearchAndSortOnResolvedValues(): void
     {
         $directory = $this->directory();

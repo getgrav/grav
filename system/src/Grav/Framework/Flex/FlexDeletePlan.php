@@ -364,7 +364,9 @@ final class FlexDeletePlan
             foreach ($collection as $key => $object) {
                 $id = $list[(string)$key] ?? null;
                 if (null !== $id && $object instanceof FlexObjectInterface) {
-                    $objects[$id] = $object;
+                    // A frontend request in another language loads translated objects, which never write shared
+                    // fields (relations) and can't be deleted: the plan writes the base objects.
+                    $objects[$id] = $object instanceof FlexObject ? $object->getTranslationBase() : $object;
                 }
             }
         }
