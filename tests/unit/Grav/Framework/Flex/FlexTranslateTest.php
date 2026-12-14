@@ -235,6 +235,32 @@ YAML;
         self::assertNotNull($this->base($directory, 'gadget')->getTranslation('fr', true));
     }
 
+    public function testLoadingInALanguageFollowsTheSiteFallbackSetting(): void
+    {
+        // fr would fall back to de, but the site doesn't fall back: a field fr hasn't translated shows the source.
+        $this->languages(['en', 'fr', 'de'], false, ['fr' => ['de']]);
+        $directory = $this->directory();
+        $this->grav['language']->setActive('fr');
+
+        $widget = $directory->getObject('widget');
+        self::assertTrue($widget->isTranslation());
+        self::assertSame('Widget bleu', $widget->getProperty('title'));
+        self::assertSame('A widget', $widget->getProperty('body'), 'no de value in between');
+
+        // An object without French values still loads in French, with the source values, so it can be translated.
+        $gadget = $directory->getObject('gadget');
+        self::assertTrue($gadget->isTranslation());
+        self::assertSame('fr', $gadget->getLanguage());
+        self::assertSame('Gadget', $gadget->getProperty('title'));
+
+        // The same values as the database storage indexes for fr.
+        $config = $directory->getTranslateConfig();
+        $base = $this->base($directory, 'widget');
+        self::assertSame($config->resolveValues($this->stored('products', 'widget'), 'fr'), ['title' => $widget->getProperty('title'), 'body' => $widget->getProperty('body'), 'header.subtitle' => $widget->getNestedProperty('header.subtitle')]);
+        self::assertSame('A widget', $base->withLanguage('fr')->getProperty('body'));
+        self::assertSame($base, $base->withLanguage('en'));
+    }
+
     public function testEmptyValuesAreNotTranslations(): void
     {
         $this->rows('products', ['blank' => ['title' => 'Blank', 'body' => 'Body', '_translations' => ['fr' => ['title' => '', 'body' => null]]]]);

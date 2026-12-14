@@ -130,6 +130,31 @@ trait FlexTranslateTrait
     }
 
     /**
+     * The object in a language, always: like {@see getTranslation()} with the site's fallback setting, but a language
+     * without values of its own still gives a translated instance (showing the source values), so it can be read and
+     * translated in that language. The source language gives the base object; a directory that isn't translatable
+     * gives the object itself. This is how objects load in a content language, and the values match the ones the
+     * database storage keeps per language.
+     *
+     * @param string $languageCode
+     * @return static
+     */
+    public function withLanguage(string $languageCode)
+    {
+        $config = $this->getFlexDirectory()->getTranslateConfig();
+        if (!$config->isEnabled()) {
+            return $this;
+        }
+
+        $base = $this->getTranslationBase();
+        if ($languageCode === '' || $languageCode === $config->getSource()) {
+            return $base;
+        }
+
+        return $base->createTranslation($languageCode, null);
+    }
+
+    /**
      * Languages the object has content in: the source language first, then every supported language with values
      * of its own. Empty when the directory isn't translatable.
      *

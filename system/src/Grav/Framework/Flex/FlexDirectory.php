@@ -1425,7 +1425,7 @@ class FlexDirectory implements FlexDirectoryInterface
             return $cached[1];
         }
 
-        $translated = $object->getTranslation($lang, true) ?? $object;
+        $translated = $object->withLanguage($lang);
         $this->translatedObjects[$lang][$storageKey] = [$object, $translated];
 
         return $translated;
