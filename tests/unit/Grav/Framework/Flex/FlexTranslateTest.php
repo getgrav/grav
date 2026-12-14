@@ -864,6 +864,62 @@ YAML;
         self::assertSame(['fr' => ['title' => 'Gadget FR']], $row['_translations']);
     }
 
+    public function testAFrontendFormInAnotherLanguageIsCheckedOnTheValuesItWrites(): void
+    {
+        $config = $this->grav['config'];
+        $format = $config->get('system.pages.dateformat.default');
+        $config->set('system.pages.dateformat.default', 'Y-m-d H:i');
+        try {
+            $this->rows('books', ['hobbit' => [
+                'title' => 'The Hobbit',
+                'starts' => '2026-05-01 09:00',
+                '_translations' => ['fr' => ['title' => 'Le Hobbit', 'starts' => '2026-05-02 10:00']],
+            ]]);
+            $fields = "    title: { type: text, translate: true, validate: { required: true, max: 20 } }\n"
+                . "    starts: { type: datetime, translate: true, validate: { required: true } }\n"
+                . "    isbn: { type: text, validate: { required: true } }\n";
+            $directory = $this->directory('books', $fields);
+            $this->grav['language']->setActive('fr');
+
+            // Clearing required translatable fields removes the French values (they fall back), and the empty
+            // required shared field (data from before it was required) is not the translation's to fix.
+            $form = \Grav\Framework\Flex\FlexForm::instance(['directory' => $directory, 'key' => 'hobbit']);
+            self::assertTrue($form->getObject()->isTranslation());
+            $form->submit(['title' => '', 'starts' => '', 'isbn' => '']);
+            self::assertSame([], $form->getErrors(), (string)$form->getError());
+            self::assertArrayNotHasKey('_translations', $this->stored('books', 'hobbit'));
+
+            // A value it writes is still checked.
+            $form = \Grav\Framework\Flex\FlexForm::instance(['directory' => $this->directory('books', $fields), 'key' => 'hobbit']);
+            $form->submit(['title' => str_repeat('x', 30), 'starts' => '', 'isbn' => '']);
+            self::assertArrayHasKey('title', $form->getErrors());
+            self::assertArrayNotHasKey('isbn', $form->getErrors());
+            self::assertArrayNotHasKey('_translations', $this->stored('books', 'hobbit'));
+        } finally {
+            $config->set('system.pages.dateformat.default', $format);
+        }
+    }
+
+    public function testATranslationLeavesMediaToTheSourceLanguage(): void
+    {
+        // Media is shared by every language, like any shared field: a translated instance takes no file changes,
+        // so it never holds a file list (or files to write) that its save() would not store.
+        $this->rows('products', ['photo' => ['title' => 'Photo', 'image' => ['a.txt' => ['name' => 'a.txt', 'type' => 'text/plain']]]]);
+        file_put_contents($this->root . '/data/products/photo/a.txt', 'a');
+        $directory = $this->directory('products', self::FIELDS . "    image: { type: file, destination: 'self@' }\n");
+
+        $fr = $this->base($directory, 'photo')->getTranslation('fr');
+        $before = $fr->getProperty('image');
+        $fr->update(['title' => 'Photo FR'], ['image' => ['a.txt' => null]]);
+        self::assertSame($before, $fr->getProperty('image'));
+        $fr->save();
+
+        self::assertFileExists($this->root . '/data/products/photo/a.txt');
+        $row = $this->stored('products', 'photo');
+        self::assertSame(['fr' => ['title' => 'Photo FR']], $row['_translations']);
+        self::assertSame(['a.txt' => ['name' => 'a.txt', 'type' => 'text/plain']], $row['image']);
+    }
+
     public function testCollectionsFilterSearchAndSortOnResolvedValues(): void
     {
         $directory = $this->directory();

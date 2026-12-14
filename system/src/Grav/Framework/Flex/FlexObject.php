@@ -770,7 +770,9 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
             }
         }
 
-        if ($files && method_exists($this, 'setUpdatedMedia')) {
+        // Media is shared by every language: a translated instance takes no file changes, as it takes no shared
+        // fields, so it never holds files its save() doesn't write. Files are changed in the source language.
+        if ($files && !$this->isTranslation() && method_exists($this, 'setUpdatedMedia')) {
             $this->setUpdatedMedia($files);
         }
 

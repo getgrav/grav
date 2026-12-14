@@ -638,12 +638,16 @@ trait FlexTranslateTrait
      * field falls back), and shared fields are edited in the source language, so a shared field that fails a rule (a
      * required one left empty before it became required) is not the translation's to fix.
      *
+     * Used by {@see \Grav\Framework\Flex\FlexObject::update()} and by {@see \Grav\Framework\Flex\FlexForm}, which
+     * validates a form's data before the update.
+     *
      * @param ValidationException $e
      * @param array $data The update data, nested.
      * @return void
      * @throws ValidationException
+     * @internal
      */
-    protected function checkTranslatedUpdate(ValidationException $e, array $data): void
+    public function checkTranslatedUpdate(ValidationException $e, array $data): void
     {
         $messages = $e->getMessages();
         if (null === $this->_translationLanguage || !$messages) {
@@ -668,10 +672,14 @@ trait FlexTranslateTrait
      * otherwise turn it into a value of its type (a datetime into now, a number into 0, a list into `['']`), stored
      * as a translation. A base object gets its data back as it is.
      *
+     * Used by {@see \Grav\Framework\Flex\FlexObject::update()} and by {@see \Grav\Framework\Flex\FlexForm}, which
+     * filters a form's data before the update.
+     *
      * @param array $data The update data, nested or with dotted keys.
      * @return array
+     * @internal
      */
-    protected function withClearedTranslatedValues(array $data): array
+    public function withClearedTranslatedValues(array $data): array
     {
         if (null === $this->_translationLanguage) {
             return $data;
