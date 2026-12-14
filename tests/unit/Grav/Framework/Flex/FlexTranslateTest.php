@@ -460,6 +460,35 @@ YAML;
         self::assertSame('Blue Widget', $row['title']);
     }
 
+    public function testATranslationIsCheckedOnlyOnTheValuesItWrites(): void
+    {
+        $this->rows('books', ['hobbit' => ['title' => 'The Hobbit', 'summary' => 'A story', '_translations' => ['fr' => ['title' => 'Le Hobbit', 'summary' => 'Une histoire']]]]);
+        $fields = "    title: { type: text, translate: true, validate: { required: true, max: 20 } }\n    summary: { type: text, translate: true }\n    isbn: { type: text, validate: { required: true } }\n";
+        $directory = $this->directory('books', $fields);
+
+        // Clearing a required translatable field removes the French value: the field falls back to the source. The
+        // empty required shared field (data from before it was required) is not the translation's to fix.
+        $fr = $this->base($directory, 'hobbit')->getTranslation('fr');
+        $fr->update(['title' => '']);
+        $fr->save();
+        self::assertSame(['fr' => ['summary' => 'Une histoire']], $this->stored('books', 'hobbit')['_translations']);
+
+        // A value it writes is still checked.
+        $fr = $this->base($this->directory('books', $fields), 'hobbit')->getTranslation('fr');
+        try {
+            $fr->update(['title' => str_repeat('x', 30)]);
+            self::fail('a too long title is refused');
+        } catch (\Grav\Common\Data\ValidationException $e) {
+            self::assertArrayHasKey('title', $e->getMessages());
+            self::assertArrayNotHasKey('isbn', $e->getMessages());
+        }
+
+        // The base object is checked as before.
+        $base = $this->base($this->directory('books', $fields), 'hobbit');
+        $this->expectException(\Grav\Common\Data\ValidationException::class);
+        $base->update(['summary' => 'Changed']);
+    }
+
     public function testExplicitValuesAreStoredEvenWhenEqualToTheFallback(): void
     {
         $fr = $this->base($this->directory(), 'widget')->getTranslation('fr');

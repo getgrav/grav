@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Grav\Framework\Flex\Traits;
 
+use Grav\Common\Data\ValidationException;
 use Grav\Common\Grav;
 use Grav\Framework\Flex\FlexTranslateConfig;
 use InvalidArgumentException;
@@ -578,6 +579,38 @@ trait FlexTranslateTrait
         }
 
         return false;
+    }
+
+    /**
+     * After the blueprint refused update data: a base object rethrows the refusal as it is. A translated instance is
+     * refused only for values it writes: a non-empty value of a translatable field. Clearing a required field removes
+     * the language's own value (the field falls back), and shared fields are edited in the source language, so a
+     * shared field that fails a rule (a required one left empty before it became required) is not the
+     * translation's to fix.
+     *
+     * @param ValidationException $e
+     * @param array $data The update data, nested.
+     * @return void
+     * @throws ValidationException
+     */
+    protected function checkTranslatedUpdate(ValidationException $e, array $data): void
+    {
+        $messages = $e->getMessages();
+        if (null === $this->_translationLanguage || !$messages) {
+            throw $e;
+        }
+
+        $config = $this->getFlexDirectory()->getTranslateConfig();
+        foreach (array_keys($messages) as $name) {
+            $name = (string)$name;
+            if (!$config->isField($name) || FlexTranslateConfig::isEmpty(FlexTranslateConfig::getPath($data, $name))) {
+                unset($messages[$name]);
+            }
+        }
+
+        if ($messages) {
+            throw (new ValidationException('', 400))->setMessages($messages);
+        }
     }
 
     /**

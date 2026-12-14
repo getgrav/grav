@@ -13,6 +13,7 @@ use ArrayAccess;
 use Exception;
 use Grav\Common\Data\Blueprint;
 use Grav\Common\Data\Data;
+use Grav\Common\Data\ValidationException;
 use Grav\Common\Debugger;
 use Grav\Common\Grav;
 use Grav\Common\Inflector;
@@ -726,7 +727,12 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
             $test = $blueprint->mergeData($elements, $data);
 
             // Validate and filter elements and throw an error if any issues were found.
-            $blueprint->validate($test + ['storage_key' => $this->getStorageKey(), 'timestamp' => $this->getTimestamp()], ['xss_check' => false]);
+            try {
+                $blueprint->validate($test + ['storage_key' => $this->getStorageKey(), 'timestamp' => $this->getTimestamp()], ['xss_check' => false]);
+            } catch (ValidationException $e) {
+                // A translated instance is checked only on the values it writes, see checkTranslatedUpdate().
+                $this->checkTranslatedUpdate($e, $data);
+            }
             $data = $blueprint->filter($data, true, true);
 
             // Finally update the object.
