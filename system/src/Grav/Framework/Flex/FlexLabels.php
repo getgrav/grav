@@ -114,11 +114,12 @@ final class FlexLabels
      * @param string $key
      * @param string $fallback
      * @param string[]|null $languages
+     * @param Language|null $language The language service to ask, when the caller holds one (Grav's own by default).
      * @return string
      */
-    public static function resolve(string $key, string $fallback, ?array $languages = null): string
+    public static function resolve(string $key, string $fallback, ?array $languages = null, ?Language $language = null): string
     {
-        $language = static::language();
+        $language ??= static::language();
         if (null === $language) {
             return $fallback;
         }
