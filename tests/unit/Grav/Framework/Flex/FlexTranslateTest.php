@@ -541,6 +541,37 @@ YAML;
         $base->update(['summary' => 'Changed']);
     }
 
+    public function testATranslatedListIsCheckedOnItsItems(): void
+    {
+        $this->rows('offices', ['hq' => ['title' => 'HQ', 'contacts' => [['name' => 'Ann', 'email' => 'ann@example.com']]]]);
+        $fields = "    title: { type: text, translate: true }\n"
+            // `array: true` as flex-objects and the form plugins set it for a list: its items validate as `contacts.*.name`.
+            . "    contacts:\n      type: list\n      array: true\n      translate: true\n      fields:\n"
+            . "        .name: { type: text, validate: { max: 10 } }\n"
+            . "        .email: { type: email }\n";
+
+        $fr = $this->base($this->directory('offices', $fields), 'hq')->getTranslation('fr');
+        try {
+            $fr->update(['contacts' => [['name' => str_repeat('x', 20), 'email' => 'not-an-email']]]);
+            self::fail('invalid list items are refused');
+        } catch (\Grav\Common\Data\ValidationException $e) {
+            self::assertNotEmpty($e->getMessages());
+            foreach (array_keys($e->getMessages()) as $name) {
+                self::assertStringStartsWith('contacts.', (string)$name);
+            }
+        }
+        self::assertArrayNotHasKey('_translations', $this->stored('offices', 'hq'));
+
+        // Clearing the whole list removes the language's value, and valid items are stored.
+        $fr = $this->base($this->directory('offices', $fields), 'hq')->getTranslation('fr');
+        $fr->update(['contacts' => [['name' => 'Anne', 'email' => 'anne@example.com']]]);
+        $fr->save();
+        self::assertSame([['name' => 'Anne', 'email' => 'anne@example.com']], $this->stored('offices', 'hq')['_translations']['fr']['contacts']);
+        $fr->update(['contacts' => []]);
+        $fr->save();
+        self::assertArrayNotHasKey('_translations', $this->stored('offices', 'hq'));
+    }
+
     public function testClearingARequiredTranslatableFieldNeverStoresAFilteredValue(): void
     {
         // A required field's filter turns an empty value into one of its type (a datetime into now, a number into 0,

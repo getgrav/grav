@@ -610,25 +610,33 @@ trait FlexTranslateTrait
      */
     protected function acceptsTranslatedUpdate(string $path): bool
     {
-        if (null === $this->_translationLanguage) {
-            return true;
-        }
+        return null === $this->_translationLanguage || null !== $this->getTranslatedFieldOf($path);
+    }
 
+    /**
+     * The translatable field a path belongs to: the field itself, or one it is inside of (`contacts.*.email` and
+     * `contacts.0.email` belong to `contacts`).
+     *
+     * @param string $path
+     * @return string|null Null for a path of a shared field.
+     */
+    private function getTranslatedFieldOf(string $path): ?string
+    {
         foreach ($this->getFlexDirectory()->getTranslateConfig()->getFields() as $field) {
             if ($path === $field || str_starts_with($path, $field . '.')) {
-                return true;
+                return $field;
             }
         }
 
-        return false;
+        return null;
     }
 
     /**
      * After the blueprint refused update data: a base object rethrows the refusal as it is. A translated instance is
-     * refused only for values it writes: a non-empty value of a translatable field. Clearing a required field removes
-     * the language's own value (the field falls back), and shared fields are edited in the source language, so a
-     * shared field that fails a rule (a required one left empty before it became required) is not the
-     * translation's to fix.
+     * refused only for values it writes: a non-empty value of a translatable field, including the items and sub-fields
+     * of a translatable list (`contacts.*.email`). Clearing a required field removes the language's own value (the
+     * field falls back), and shared fields are edited in the source language, so a shared field that fails a rule (a
+     * required one left empty before it became required) is not the translation's to fix.
      *
      * @param ValidationException $e
      * @param array $data The update data, nested.
@@ -642,10 +650,9 @@ trait FlexTranslateTrait
             throw $e;
         }
 
-        $config = $this->getFlexDirectory()->getTranslateConfig();
         foreach (array_keys($messages) as $name) {
-            $name = (string)$name;
-            if (!$config->isField($name) || FlexTranslateConfig::isEmpty(FlexTranslateConfig::getPath($data, $name))) {
+            $field = $this->getTranslatedFieldOf((string)$name);
+            if (null === $field || FlexTranslateConfig::isEmpty(FlexTranslateConfig::getPath($data, $field))) {
                 unset($messages[$name]);
             }
         }
