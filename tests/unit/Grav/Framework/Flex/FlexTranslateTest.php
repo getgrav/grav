@@ -283,6 +283,16 @@ YAML;
         self::assertSame(['en', 'fr', 'de'], $widget->getLanguages());
         self::assertSame(['en'], $gadget->getLanguages());
         self::assertSame(['fr' => 'partial', 'de' => 'complete'], $widget->getTranslation('fr')->getTranslationStatus(), 'a translated instance reports its base');
+
+        // An object with no source values in its translatable fields and no translations is missing, not complete.
+        $this->rows('products', ['empty' => ['title' => '', 'price' => 1], 'only' => ['title' => '', '_translations' => ['fr' => ['title' => 'Seul']]]]);
+        $directory = $this->directory();
+        self::assertSame(['fr' => 'missing', 'de' => 'missing'], $this->base($directory, 'empty')->getTranslationStatus());
+        self::assertSame(['fr' => 'complete', 'de' => 'missing'], $this->base($directory, 'only')->getTranslationStatus());
+
+        // The status over some fields only (the ones a caller may read): de is complete in title and body.
+        self::assertSame(['fr' => 'complete', 'de' => 'complete'], $widget->getTranslationStatus(['title']));
+        self::assertSame(['fr' => 'missing', 'de' => 'complete'], $widget->getTranslationStatus(['body', 'nope']));
     }
 
     public function testSavingATranslationWritesOnlyChangedTranslatableFields(): void

@@ -315,21 +315,23 @@ final class FlexTranslateConfig
     }
 
     /**
-     * Translation status of every language other than the source: `complete` when every translatable field that has
-     * a source value has an own value, `missing` when there are no own values, `partial` otherwise. Empty when the
-     * directory isn't translatable.
+     * Translation status of every language other than the source: `missing` when there are no own values,
+     * `complete` when every translatable field that has a source value has an own value, `partial` otherwise. Empty
+     * when the directory isn't translatable.
      *
      * @param array $data
+     * @param string[]|null $fields Only these translatable fields (the ones a caller may read); null for all.
      * @return array<string,string>
      */
-    public function getStatus(array $data): array
+    public function getStatus(array $data, ?array $fields = null): array
     {
         if (!$this->enabled) {
             return [];
         }
 
+        $fields = null === $fields ? $this->fields : array_values(array_intersect($this->fields, $fields));
         $required = [];
-        foreach ($this->fields as $path) {
+        foreach ($fields as $path) {
             if (!self::isEmpty(self::getPath($data, $path))) {
                 $required[] = $path;
             }
@@ -337,8 +339,8 @@ final class FlexTranslateConfig
 
         $status = [];
         foreach ($this->getTargetLanguages() as $lang) {
-            $own = $this->getOwnValues($data, $lang);
-            if (!$own && $required) {
+            $own = array_intersect_key($this->getOwnValues($data, $lang), array_flip($fields));
+            if (!$own) {
                 $status[$lang] = self::MISSING;
             } elseif (array_diff($required, array_keys($own))) {
                 $status[$lang] = self::PARTIAL;

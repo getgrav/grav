@@ -192,11 +192,12 @@ trait FlexTranslateTrait
      * `[lang => 'complete'|'partial'|'missing']` for every supported language other than the source, see
      * {@see FlexTranslateConfig::getStatus()}. Empty when the directory isn't translatable.
      *
+     * @param string[]|null $fields Only these translatable fields (the ones a caller may read); null for all.
      * @return array<string,string>
      */
-    public function getTranslationStatus(): array
+    public function getTranslationStatus(?array $fields = null): array
     {
-        return $this->getFlexDirectory()->getTranslateConfig()->getStatus($this->getTranslationBase()->getElements());
+        return $this->getFlexDirectory()->getTranslateConfig()->getStatus($this->getTranslationBase()->getElements(), $fields);
     }
 
     /**
