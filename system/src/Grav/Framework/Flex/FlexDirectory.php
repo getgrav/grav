@@ -42,6 +42,7 @@ use function call_user_func_array;
 use function count;
 use function in_array;
 use function is_array;
+use function is_string;
 use Grav\Common\Flex\Types\Generic\GenericObject;
 use Grav\Common\Flex\Types\Generic\GenericCollection;
 use Grav\Common\Flex\Types\Generic\GenericIndex;
@@ -151,19 +152,60 @@ class FlexDirectory implements FlexDirectoryInterface
     }
 
     /**
+     * The title in the active site language: the `FLEX_<TYPE>.TITLE` translation when the site has one, else the
+     * blueprint's `title`. A title written as a language key is returned as it is.
+     *
      * @return string
      */
     public function getTitle(): string
     {
-        return $this->getBlueprintInternal()->get('title', ucfirst($this->getFlexType()));
+        return $this->getTranslatedTitle();
     }
 
     /**
+     * The description in the active site language: the `FLEX_<TYPE>.DESCRIPTION` translation when the site has one,
+     * else the blueprint's `description`. A description written as a language key is returned as it is.
+     *
      * @return string
      */
     public function getDescription(): string
     {
-        return $this->getBlueprintInternal()->get('description', '');
+        return $this->getTranslatedDescription();
+    }
+
+    /**
+     * The title in the given languages (the active site language and its fallbacks when null), see
+     * {@see FlexLabels}. A title written as a language key is returned as it is, for the caller to translate.
+     *
+     * @param string[]|null $languages
+     * @return string
+     * @since 2.2.46
+     */
+    public function getTranslatedTitle(?array $languages = null): string
+    {
+        $title = $this->getBlueprintInternal()->get('title', ucfirst($this->getFlexType()));
+        if (!is_string($title) || $title === '' || FlexLabels::isKey($title)) {
+            return $title;
+        }
+
+        return FlexLabels::resolve(FlexLabels::titleKey($this->type), $title, $languages);
+    }
+
+    /**
+     * The description in the given languages, the same way as {@see getTranslatedTitle()}.
+     *
+     * @param string[]|null $languages
+     * @return string
+     * @since 2.2.46
+     */
+    public function getTranslatedDescription(?array $languages = null): string
+    {
+        $description = $this->getBlueprintInternal()->get('description', '');
+        if (!is_string($description) || $description === '' || FlexLabels::isKey($description)) {
+            return $description;
+        }
+
+        return FlexLabels::resolve(FlexLabels::descriptionKey($this->type), $description, $languages);
     }
 
     /**
