@@ -347,9 +347,29 @@ trait FlexTranslateTrait
 
         $this->takeSavedBase($stored);
         $this->_original = null;
-        $this->snapshotTranslation();
+        // Show what the language resolves to now: a cleared value falls back, shared fields are the stored ones.
+        $this->resolveTranslationFrom($stored);
 
         return $this;
+    }
+
+    /**
+     * Resolve this translated instance again from a base object: its translatable fields along the language's
+     * chain, its shared fields and metadata from the base.
+     *
+     * @param static $base
+     * @return void
+     */
+    private function resolveTranslationFrom($base): void
+    {
+        $config = $this->getFlexDirectory()->getTranslateConfig();
+        $elements = $config->resolve($base->getElements(), (string)$this->_translationLanguage, $this->_translationFallback);
+        foreach (array_keys($elements + $this->getArrayElements()) as $property) {
+            $this->unsetObjectProperty((string)$property);
+        }
+        $this->objectConstruct($elements, $base->hasKey() ? $base->getKey() : $this->getKey());
+        $this->setMetaData($base->getMetaData());
+        $this->snapshotTranslation();
     }
 
     /**
@@ -523,15 +543,7 @@ trait FlexTranslateTrait
             return false;
         }
 
-        $config = $this->getFlexDirectory()->getTranslateConfig();
-        $elements = $config->resolve($base->getElements(), (string)$this->_translationLanguage, $this->_translationFallback);
-        foreach (array_keys($elements + $this->getArrayElements()) as $property) {
-            $this->unsetObjectProperty((string)$property);
-        }
-        $this->objectConstruct($elements, $base->hasKey() ? $base->getKey() : $this->getKey());
-        $this->setMetaData($base->getMetaData());
-        $this->_translationForced = [];
-        $this->snapshotTranslation();
+        $this->resolveTranslationFrom($base);
 
         return true;
     }

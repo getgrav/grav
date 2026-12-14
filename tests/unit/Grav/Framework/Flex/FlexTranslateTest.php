@@ -458,6 +458,22 @@ YAML;
         self::assertArrayNotHasKey('fr', $row['_translations'], 'a language left with no values is removed');
         self::assertArrayHasKey('de', $row['_translations']);
         self::assertSame('Blue Widget', $row['title']);
+
+        // The saved instance shows what the language resolves to now: the cleared field falls back to the source,
+        // and a shared field changed in the storage meanwhile is current too.
+        self::assertSame('Blue Widget', $fr->getProperty('title'));
+        $other = $this->base($this->directory(), 'widget');
+        $other->update(['price' => 25]);
+        $other->save();
+        $fr->update(['body' => 'Un widget']);
+        $fr->save();
+        self::assertSame('Un widget', $fr->getProperty('body'));
+        self::assertSame(25, $fr->getProperty('price'));
+        self::assertSame('Blue Widget', $fr->getProperty('title'));
+
+        // Saving again writes nothing it didn't change.
+        $fr->save();
+        self::assertSame(['body' => 'Un widget'], $this->stored('products', 'widget')['_translations']['fr']);
     }
 
     public function testATranslationIsCheckedOnlyOnTheValuesItWrites(): void
