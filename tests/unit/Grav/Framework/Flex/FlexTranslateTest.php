@@ -570,6 +570,25 @@ YAML;
         self::assertSame('Widget bleu', $row['_translations']['fr']['title']);
     }
 
+    public function testUpdateNeverWritesTheOverlayThroughDottedKeys(): void
+    {
+        $base = $this->base($this->directory(), 'widget');
+        $base->update(['title' => 'Red Widget', '_translations.fr' => null, '_translations.de.title' => 'Hacked', '_translations.xx.price' => 1]);
+        $base->save();
+
+        $row = $this->stored('products', 'widget');
+        self::assertSame('Red Widget', $row['title']);
+        self::assertSame(['fr', 'de'], array_keys($row['_translations']));
+        self::assertSame('Widget bleu', $row['_translations']['fr']['title']);
+        self::assertSame('Blaues Widget', $row['_translations']['de']['title']);
+
+        // A translated instance takes translatable fields only, never a path into the overlay.
+        $fr = $this->base($this->directory(), 'widget')->getTranslation('fr');
+        $fr->update(['_translations.de' => null, '_translations' => ['de' => null]]);
+        $fr->save();
+        self::assertSame('Blaues Widget', $this->stored('products', 'widget')['_translations']['de']['title']);
+    }
+
     public function testCacheKeyPerLanguage(): void
     {
         $base = $this->base($this->directory(), 'widget');

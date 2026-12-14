@@ -697,9 +697,15 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
         // or from the storage itself, as in PageObject::update() and UserObject::update().
         unset($data['storage_key'], $data['__META']);
 
-        // The translation overlay is written through translated instances only, never replaced as a whole value.
-        if (array_key_exists(FlexTranslateConfig::KEY, $data) && $this->guardsTranslationOverlay()) {
-            unset($data[FlexTranslateConfig::KEY]);
+        // The translation overlay is written through translated instances only: neither the whole value nor a dotted
+        // path into it (`_translations.fr`, which update() would set as a nested property) is taken from the data.
+        if ($data && $this->guardsTranslationOverlay()) {
+            foreach (array_keys($data) as $name) {
+                $name = (string)$name;
+                if ($name === FlexTranslateConfig::KEY || str_starts_with($name, FlexTranslateConfig::KEY . '.')) {
+                    unset($data[$name]);
+                }
+            }
         }
 
         if ($data) {
