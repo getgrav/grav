@@ -58,6 +58,10 @@ class FlexLabelsTest extends \PHPUnit\Framework\TestCase
         self::assertSame('TITLE', FlexLabels::fieldPart('title'));
         self::assertSame('HEADER__AUTHOR', FlexLabels::fieldPart('header.author'));
         self::assertNotSame(FlexLabels::fieldPart('meta.label'), FlexLabels::fieldPart('meta_label'));
+        // A key segment holds only A-Z, 0-9 and `_`, as the Translations section takes keys.
+        self::assertSame('FIRST_NAME', FlexLabels::fieldPart('first-name'));
+        self::assertSame('SEO_META__OG_TITLE', FlexLabels::fieldPart('seo-meta.og title'));
+        self::assertMatchesRegularExpression('/^[A-Z][A-Z0-9_]*(?:\\.[A-Z0-9_]+)+$/', FlexLabels::fieldKey('contacts', 'first-name', 'label'));
     }
 
     public function testOptionPart(): void

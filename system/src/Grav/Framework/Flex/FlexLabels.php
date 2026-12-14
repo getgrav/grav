@@ -44,11 +44,12 @@ final class FlexLabels
 
     /**
      * A dotted field name as one key segment: dots become `__`, then uppercase (`header.author` gives
-     * `HEADER__AUTHOR`), so a nested field never collides with a sibling key.
+     * `HEADER__AUTHOR`), so a nested field never collides with a sibling key. Any other character outside `A-Z0-9_`
+     * becomes `_` (`first-name` gives `FIRST_NAME`), as language keys hold only those.
      */
     public static function fieldPart(string $name): string
     {
-        return strtoupper(str_replace('.', '__', $name));
+        return (string)preg_replace('/[^A-Z0-9_]/', '_', strtoupper(str_replace('.', '__', $name)));
     }
 
     /**
