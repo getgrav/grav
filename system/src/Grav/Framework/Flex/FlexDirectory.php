@@ -1895,6 +1895,17 @@ class FlexDirectory implements FlexDirectoryInterface
             $options['index_relations'] = $this->getRelationFields();
         }
 
+        // What a storage may need from its directory, read when the storage asks: `translate_config` returns the
+        // directory's FlexTranslateConfig and `content_language` the language objects load in (see
+        // getContentLanguage()), so a storage that keeps values per language follows the directory without looking
+        // it up. Storages that don't know these options ignore them. The directory is held weakly: a storage that
+        // outlives it gets the answers of a directory that isn't translatable.
+        if (is_array($options)) {
+            $directory = \WeakReference::create($this);
+            $options['translate_config'] ??= static fn (): FlexTranslateConfig => $directory->get()?->getTranslateConfig() ?? FlexTranslateConfig::disabled();
+            $options['content_language'] ??= static fn (): string => $directory->get()?->getContentLanguage() ?? '';
+        }
+
         if (!is_a($className, FlexStorageInterface::class, true)) {
             throw new \RuntimeException(sprintf('Flex: Bad storage class %s in %s: it must implement FlexStorageInterface', $className, $this->describe()));
         }

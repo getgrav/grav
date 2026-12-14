@@ -684,6 +684,31 @@ YAML;
         self::assertSame('', $pages->getContentLanguage());
     }
 
+    public function testTheStorageGetsTheTranslationSettingsAndLanguageAsOptions(): void
+    {
+        $directory = $this->directory();
+        $file = $this->root . '/products.yaml';
+        file_put_contents($file, str_replace('Grav\\Framework\\Flex\\Storage\\FolderStorage', 'FlexTranslateTestStorage', (string)file_get_contents($file)));
+        $directory = new FlexDirectory('products', $file, ['enabled' => true]);
+
+        $storage = $directory->getStorage();
+        self::assertInstanceOf(FlexTranslateTestStorage::class, $storage);
+        $options = $storage->options;
+        self::assertIsCallable($options['translate_config'] ?? null);
+        self::assertIsCallable($options['content_language'] ?? null);
+        self::assertSame($directory->getTranslateConfig(), $options['translate_config'](), 'the directory\'s own settings');
+        self::assertSame('en', $options['content_language']());
+        $directory->setContentLanguage('fr');
+        self::assertSame('fr', $options['content_language'](), 'read when asked, so a later language change is seen');
+        self::assertArrayNotHasKey('translate_config', (array)$directory->getConfig('data.storage.options'), 'the configuration is not changed');
+
+        // A directory that is gone leaves the storage untranslated instead of keeping the directory in memory.
+        unset($directory, $storage);
+        gc_collect_cycles();
+        self::assertFalse($options['translate_config']()->isEnabled());
+        self::assertSame('', $options['content_language']());
+    }
+
     public function testPureHelpers(): void
     {
         $config = FlexTranslateConfig::create(['title', 'meta.alt'], 'en', ['en', 'fr'], true, ['fr' => ['fr', 'en']]);
@@ -702,5 +727,20 @@ YAML;
         self::assertSame(['fr' => 'missing'], $config->getStatus($data));
         self::assertSame(['fr', 'en'], $config->getChain('fr', false));
         self::assertSame(['de', 'en'], $config->getChain('de'), 'an unsupported language falls back to the source');
+    }
+}
+
+/**
+ * A folder storage that keeps the options its directory created it with.
+ */
+class FlexTranslateTestStorage extends \Grav\Framework\Flex\Storage\FolderStorage
+{
+    /** @var array */
+    public $options;
+
+    public function __construct(array $options)
+    {
+        $this->options = $options;
+        parent::__construct($options);
     }
 }
