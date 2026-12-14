@@ -700,7 +700,8 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
 
         // The translation overlay is written through translated instances only: neither the whole value nor a dotted
         // path into it (`_translations.fr`, which update() would set as a nested property) is taken from the data.
-        if ($data && $this->guardsTranslationOverlay()) {
+        // The key is reserved in every directory, so this needs no look at the directory or the object.
+        if ($data) {
             foreach (array_keys($data) as $name) {
                 $name = (string)$name;
                 if ($name === FlexTranslateConfig::KEY || str_starts_with($name, FlexTranslateConfig::KEY . '.')) {

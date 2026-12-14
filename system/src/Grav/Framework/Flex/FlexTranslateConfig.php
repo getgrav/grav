@@ -36,7 +36,7 @@ use function is_string;
  *
  * @since 2.2.46
  */
-final class FlexTranslateConfig
+class FlexTranslateConfig
 {
     /** The reserved key holding the overlay in a stored row. */
     public const KEY = '_translations';

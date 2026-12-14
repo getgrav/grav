@@ -656,18 +656,6 @@ trait FlexTranslateTrait
     }
 
     /**
-     * Whether update data has to lose its `_translations` key: the overlay is only written through translations.
-     *
-     * @return bool
-     */
-    protected function guardsTranslationOverlay(): bool
-    {
-        return null !== $this->_translationLanguage
-            || (bool)$this->getFlexDirectory()->getTranslateConfig()->getFields()
-            || $this->hasProperty(FlexTranslateConfig::KEY);
-    }
-
-    /**
      * @param array $overlay
      * @return void
      */
