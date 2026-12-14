@@ -42,7 +42,11 @@ use function is_string;
  * In a directory that isn't translatable every method gives a "not translated" answer and objects behave as before.
  *
  * Used by {@see \Grav\Framework\Flex\FlexObject}. Pages translate themselves (one file per language) and override all
- * of these methods with their own.
+ * of these methods with their own. FlexObject has these methods without declaring
+ * {@see \Grav\Framework\Flex\Interfaces\FlexTranslateInterface}: that interface (the `flex-translate` feature) stands
+ * for page-style translations, which {@see \Grav\Framework\Flex\FlexDirectory::getTranslateConfig()} leaves out and
+ * the classic Admin's taxonomy field reads through a page index (`withTranslated()`). Check
+ * {@see \Grav\Framework\Flex\FlexDirectory::isTranslatable()} for content translated this way.
  *
  * @since 2.2.46
  */
