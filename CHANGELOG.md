@@ -1,3 +1,9 @@
+# v2.2.46
+## 12/14/2026
+
+1. [](#new)
+    * Flex collection labels can be translated without touching the blueprint: the title, description, field labels, help, placeholders, option labels and list column labels each have a language key (`FLEX_BOOKS.TITLE`, `FLEX_BOOKS.FIELDS.TITLE.LABEL`), and a translation of that key replaces the blueprint text. `FlexDirectory::getTitle()` and `getDescription()` return the active language's text, so frontend templates show the translated title with no change. `FlexLabels` derives the keys, and labels already written as language keys work as before
+
 # v2.2.45
 ## 12/13/2026
 
