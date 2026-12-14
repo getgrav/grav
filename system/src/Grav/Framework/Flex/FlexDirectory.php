@@ -1510,6 +1510,15 @@ class FlexDirectory implements FlexDirectoryInterface
         // The index and the objects share a cache namespace, rendered output has one of its own.
         $this->getCache('index')->clear();
         $this->getCache('render')->clear();
+        // Objects in memory are dropped too, also while the reload is deferred: an object the storage wrote in the
+        // same second has the timestamp of the one held here, so the timestamp check would not catch it. A memory
+        // object cache is not the index cache's namespace, so it is cleared on its own.
+        $objectCache = $this->getCache('object');
+        if ($objectCache instanceof MemoryCache) {
+            $objectCache->clear();
+        }
+        $this->objects = [];
+        $this->translatedObjects = [];
         if ($this->indexReloadDeferred) {
             // Many writes in a row (a delete plan): the index is rebuilt on its next use, or once when the
             // deferral ends, instead of after every write.
@@ -1527,8 +1536,6 @@ class FlexDirectory implements FlexDirectoryInterface
         }
 
         $this->indexes = [];
-        $this->objects = [];
-        $this->translatedObjects = [];
     }
 
     /**

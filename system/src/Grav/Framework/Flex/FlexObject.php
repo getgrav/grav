@@ -154,6 +154,7 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
         $this->filterElements($elements);
 
         $this->objectConstruct($elements, $key);
+        $this->rememberStoredTranslationOverlay();
     }
 
     /**
@@ -803,6 +804,10 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
             $storageKey = '@@' . spl_object_id($this);
         }
 
+        if ($this->needsStoredTranslationOverlay()) {
+            $this->mergeStoredTranslationOverlay($storage->readRows([$storageKey => null])[$storageKey] ?? null);
+        }
+
         $row = $this->prepareStorage();
 
         // A new object must not replace an existing one: being allowed to create is not being allowed to update.
@@ -823,6 +828,7 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
         $result = $storage->replaceRows([$storageKey => $row]);
 
         $this->storageWritten($result);
+        $this->rememberStoredTranslationOverlay();
 
         // FIXME: For some reason locator caching isn't cleared for the file, investigate!
         $locator = Grav::instance()['locator'];
@@ -867,20 +873,34 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
             return;
         }
 
+        $storage = $directory->getStorage();
         $rows = [];
+        $overlays = [];
         foreach ($objects as $object) {
             $object->triggerEvent('onBeforeSave');
-            $rows[$object->getStorageKey()] = $object->prepareStorage();
+            if ($object->needsStoredTranslationOverlay()) {
+                $overlays[$object->getStorageKey()] = null;
+            }
+        }
+        // One read for the stored overlays, see mergeStoredTranslationOverlay().
+        $stored = $overlays ? $storage->readRows($overlays) : [];
+        foreach ($objects as $object) {
+            $storageKey = $object->getStorageKey();
+            if (array_key_exists($storageKey, $overlays)) {
+                $object->mergeStoredTranslationOverlay($stored[$storageKey] ?? null);
+            }
+            $rows[$storageKey] = $object->prepareStorage();
         }
 
         // The storage writes row by row: when it fails part way, the rows before are stored. So the index and the
         // caches are rebuilt whatever happens from here on.
         try {
-            $result = $directory->getStorage()->replaceRows($rows);
+            $result = $storage->replaceRows($rows);
 
             foreach ($objects as $object) {
                 $storageKey = $object->getStorageKey();
                 $object->storageWritten(array_key_exists($storageKey, $result) ? [$storageKey => $result[$storageKey]] : []);
+                $object->rememberStoredTranslationOverlay();
             }
 
             Grav::instance()['locator']->clearCache();
@@ -1308,6 +1328,7 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
         $this->setKey($serialized['key']);
         $this->setElements($serialized['elements']);
         $this->unserializeTranslation($serialized['translation'] ?? null);
+        $this->rememberStoredTranslationOverlay();
     }
 
     /**

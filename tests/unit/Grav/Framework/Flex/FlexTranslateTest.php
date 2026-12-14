@@ -300,6 +300,154 @@ YAML;
         self::assertSame('Klein', $row['_translations']['de']['header']['subtitle'], 'other languages stay');
     }
 
+    public function testSavingTheBaseAfterItsTranslationKeepsTheTranslation(): void
+    {
+        $directory = $this->directory();
+        $base = $this->base($directory, 'widget');
+        $fr = $base->getTranslation('fr');
+
+        $fr->update(['title' => 'Le widget bleu']);
+        $fr->save();
+
+        // The base the translation came from holds the saved overlay.
+        self::assertSame($base, $fr->getTranslationBase(), 'the translation keeps its base');
+        self::assertSame('Le widget bleu', $base->getTranslationOverlay('fr')['title']);
+        self::assertSame('Le widget bleu', $base->getTranslation('fr')->getProperty('title'));
+        self::assertSame($this->stored('products', 'widget')['_translations'], $base->getTranslationOverlay());
+
+        // Any instance of the key loaded later in the request holds it too.
+        $again = $this->base($directory, 'widget');
+        self::assertSame('Le widget bleu', $again->getTranslationOverlay('fr')['title'], 'no stale base in the directory caches');
+
+        // Saving the base afterwards keeps the translation.
+        $base->update(['price' => 25]);
+        $base->save();
+
+        $row = $this->stored('products', 'widget');
+        self::assertSame(25, $row['price']);
+        self::assertSame('Le widget bleu', $row['_translations']['fr']['title'], 'the French translation survives the base save');
+        self::assertSame('Blaues Widget', $row['_translations']['de']['title']);
+    }
+
+    public function testATranslationSavedAfterItsBaseKeepsTheBaseChanges(): void
+    {
+        $directory = $this->directory();
+        $base = $this->base($directory, 'widget');
+        $fr = $base->getTranslation('fr');
+
+        // The base is saved while its French instance is open, then the translation is saved.
+        $base->update(['price' => 30, 'title' => 'Big Blue Widget']);
+        $base->save();
+        $fr->update(['body' => 'Un widget']);
+        $fr->save();
+
+        $row = $this->stored('products', 'widget');
+        self::assertSame(30, $row['price'], 'the translation reads the stored base again');
+        self::assertSame('Big Blue Widget', $row['title']);
+        self::assertSame(['title' => 'Widget bleu', 'body' => 'Un widget'], $row['_translations']['fr']);
+        self::assertSame(30, $base->getProperty('price'));
+        self::assertSame('Un widget', $base->getTranslationOverlay('fr')['body']);
+
+        // And the base can be saved once more without losing either.
+        $base->update(['price' => 31]);
+        $base->save();
+        $row = $this->stored('products', 'widget');
+        self::assertSame(31, $row['price']);
+        self::assertSame('Un widget', $row['_translations']['fr']['body']);
+    }
+
+    public function testNoStaleBaseStaysInTheDirectoryCaches(): void
+    {
+        $directory = $this->directory();
+        $base = $this->base($directory, 'widget');
+
+        // A translated instance that doesn't hold this base (one that came from a cache) is saved in the same second.
+        $flex = $this->grav['flex'];
+        $types = new ReflectionProperty($flex, 'types');
+        $before = $types->getValue($flex);
+        $flex->addDirectory($directory);
+        try {
+            $fr = unserialize(serialize($base->getTranslation('fr')));
+        } finally {
+            $types->setValue($flex, $before);
+        }
+        $fr->update(['title' => 'Widget bleu ciel']);
+        $fr->save();
+
+        $again = $this->base($directory, 'widget');
+        self::assertNotSame($base, $again, 'the object cache dropped the base it held');
+        self::assertSame('Widget bleu ciel', $again->getTranslationOverlay('fr')['title']);
+        self::assertSame('Widget bleu ciel', $directory->withContentLanguage('fr', static fn(FlexDirectory $d) => $d->getObject('widget'))->getProperty('title'));
+    }
+
+    public function testAStaleBaseNeverDropsATranslationSavedElsewhere(): void
+    {
+        $stale = $this->base($this->directory(), 'widget');
+
+        // Another instance (another directory, as in another request) saves a translation and removes one.
+        $other = $this->base($this->directory(), 'widget');
+        $fr = $other->getTranslation('fr');
+        $fr->update(['title' => 'Widget bleu nuit']);
+        $fr->save();
+        $other->removeTranslation('de');
+
+        // The stale base edits a shared field: the overlay it holds in memory is out of date, and is not written.
+        $stale->update(['price' => 40]);
+        $stale->save();
+
+        $row = $this->stored('products', 'widget');
+        self::assertSame(40, $row['price']);
+        self::assertSame(['fr' => ['title' => 'Widget bleu nuit']], $row['_translations'], 'the stored overlay is kept: the French value stays, German stays removed');
+        self::assertSame(['fr' => ['title' => 'Widget bleu nuit']], $stale->getTranslationOverlay(), 'the saved base holds what was written');
+
+        // The same through a batch save.
+        $fr = $other->getTranslation('fr');
+        $fr->update(['body' => 'Un widget']);
+        $fr->save();
+        $stale->update(['price' => 41]);
+        $stale->getFlexDirectory()->saveObjects([$stale]);
+        $row = $this->stored('products', 'widget');
+        self::assertSame(41, $row['price']);
+        self::assertSame(['title' => 'Widget bleu nuit', 'body' => 'Un widget'], $row['_translations']['fr']);
+    }
+
+    public function testAnOverlayChangedOnTheBaseIsWrittenForTheLanguagesItChanged(): void
+    {
+        // Code that edits the overlay of a base object itself (the prune command) writes the languages it changed,
+        // and keeps every other language as stored.
+        $base = $this->base($this->directory(), 'widget');
+
+        $other = $this->base($this->directory(), 'widget')->getTranslation('fr');
+        $other->update(['body' => 'Un widget']);
+        $other->save();
+
+        $overlay = $base->getTranslationOverlay();
+        unset($overlay['de']['header']);
+        $base->setNestedProperty('_translations', $overlay);
+        $base->save();
+
+        $row = $this->stored('products', 'widget');
+        self::assertSame(['title' => 'Blaues Widget', 'body' => 'Ein Widget'], $row['_translations']['de'], 'the changed language is written');
+        self::assertSame(['title' => 'Widget bleu', 'body' => 'Un widget'], $row['_translations']['fr'], 'the language it did not change stays as stored');
+
+        // Removing every value of a language on the base removes the language.
+        $overlay = $base->getTranslationOverlay();
+        unset($overlay['de']);
+        $base->setNestedProperty('_translations', $overlay);
+        $base->save();
+        self::assertSame(['fr'], array_keys($this->stored('products', 'widget')['_translations']));
+    }
+
+    public function testACopyKeepsItsOverlay(): void
+    {
+        $base = $this->base($this->directory(), 'widget');
+        $data = ['title' => 'Blue Widget copy', 'price' => 19, '_translations' => $base->getProperty('_translations')];
+        $copy = $base->getFlexDirectory()->createObject($data, 'widget-copy');
+        $copy->create('widget-copy');
+
+        self::assertSame($this->stored('products', 'widget')['_translations'], $this->stored('products', 'widget-copy')['_translations']);
+    }
+
     public function testEmptyValuesRemoveATranslation(): void
     {
         $fr = $this->base($this->directory(), 'widget')->getTranslation('fr');

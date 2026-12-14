@@ -34,6 +34,10 @@ use function is_string;
  * - `update()` on it ignores shared fields, `delete()` on it throws, and `refresh()` refreshes the base and resolves
  *   again.
  *
+ * After a translation is saved or removed, the base object it came from holds the stored overlay. A base object never
+ * writes an overlay it holds only because it was loaded earlier: its `save()` writes the overlay as it is stored now,
+ * except for the languages code changed on that object itself (see {@see mergeStoredTranslationOverlay()}).
+ *
  * In a directory that isn't translatable every method gives a "not translated" answer and objects behave as before.
  *
  * Used by {@see \Grav\Framework\Flex\FlexObject}. Pages translate themselves (one file per language) and override all
@@ -53,6 +57,8 @@ trait FlexTranslateTrait
     private $_translationResolved = [];
     /** @var array<string,true> Paths set with setTranslatedValues(), stored even when equal to the resolved value. */
     private $_translationForced = [];
+    /** @var array<string,array>|null Overlay of a base object as it was read from or last written to the storage. */
+    private $_translationStoredOverlay;
 
     /**
      * Whether the object has values of its own in a language (or, with fallback, in one of the languages it falls
@@ -295,12 +301,7 @@ trait FlexTranslateTrait
         $stored->setTranslationOverlay($overlay);
         $stored->save();
 
-        $base = $this->getTranslationBase();
-        $base->setTranslationOverlay($overlay);
-        $base->setMetaData($stored->getMetaData());
-        if ($base !== $this) {
-            $this->setMetaData($stored->getMetaData());
-        }
+        $this->takeSavedBase($stored);
 
         return true;
     }
@@ -343,12 +344,117 @@ trait FlexTranslateTrait
         $stored = $this->buildTranslationBase();
         $stored->save();
 
-        $this->setMetaData($stored->getMetaData());
-        $this->_translationBase = $stored;
+        $this->takeSavedBase($stored);
         $this->_original = null;
         $this->snapshotTranslation();
 
         return $this;
+    }
+
+    /**
+     * After a translation was saved or removed through `$stored` (the base read again from the storage): the base
+     * object this instance came from takes the stored overlay and metadata, so reading or saving it afterwards
+     * doesn't work on the overlay it held before. Its shared fields stay as they are: the translation never changed
+     * them, and the base may hold edits of its own that aren't saved yet.
+     *
+     * @param static $stored
+     * @return void
+     */
+    private function takeSavedBase($stored): void
+    {
+        $meta = $stored->getMetaData();
+        $overlay = $stored->getTranslationOverlay();
+
+        $base = null === $this->_translationLanguage ? $this : $this->_translationBase;
+        if (null === $base) {
+            // An unserialized translation has no base in memory: the saved one is its base from now on.
+            $this->_translationBase = $base = $stored;
+        } elseif ($base !== $stored) {
+            $base->setTranslationOverlay($overlay);
+            $base->_translationStoredOverlay = $overlay;
+            $base->setMetaData($meta);
+        }
+        if ($base !== $this) {
+            $this->setMetaData($meta);
+        }
+    }
+
+    /**
+     * Whether saving this object has to read the stored overlay first, see {@see mergeStoredTranslationOverlay()}:
+     * a base object that is stored, in a directory with translatable fields or with an overlay in its data. A new
+     * object or a copy saved under a new key writes its own overlay.
+     *
+     * @return bool
+     */
+    protected function needsStoredTranslationOverlay(): bool
+    {
+        if (null !== $this->_translationLanguage) {
+            return false;
+        }
+
+        return ($this->_translationStoredOverlay
+                || $this->hasProperty(FlexTranslateConfig::KEY)
+                || $this->getFlexDirectory()->getTranslateConfig()->getFields())
+            && $this->exists();
+    }
+
+    /**
+     * Before a base object is written: take the overlay as it is stored now, so a base loaded before a translation
+     * was saved (in this request or another one) never writes its old copy over it. Base edits don't change the
+     * overlay (`update()` drops `_translations`, translations are saved through translated instances), so the
+     * stored overlay is the current one. The one exception is code that changes the overlay on the base object
+     * itself (the prune command): every language it changed since the object was loaded is written as the object
+     * holds it, every other language as stored.
+     *
+     * @param array|null $row The object's stored row; null or a row with `__ERROR` (it can't be read) leaves the
+     *                        object's own overlay as it is.
+     * @return void
+     */
+    protected function mergeStoredTranslationOverlay(?array $row): void
+    {
+        if (null === $row || isset($row['__ERROR'])) {
+            return;
+        }
+
+        $current = self::overlayOf($this->getElements());
+        $loaded = $this->_translationStoredOverlay ?? $current;
+        $overlay = self::overlayOf($row);
+        foreach (array_keys($current + $loaded) as $lang) {
+            $value = $current[$lang] ?? [];
+            if ($value === ($loaded[$lang] ?? [])) {
+                continue;
+            }
+            if ($value) {
+                $overlay[$lang] = $value;
+            } else {
+                unset($overlay[$lang]);
+            }
+        }
+
+        $this->setTranslationOverlay($overlay);
+    }
+
+    /**
+     * Remember the overlay as stored: after the object was read from the storage or written to it.
+     *
+     * @return void
+     */
+    protected function rememberStoredTranslationOverlay(): void
+    {
+        if (null === $this->_translationLanguage) {
+            $this->_translationStoredOverlay = self::overlayOf($this->getElements());
+        }
+    }
+
+    /**
+     * @param array $data
+     * @return array<string,array>
+     */
+    private static function overlayOf(array $data): array
+    {
+        $overlay = is_array($data[FlexTranslateConfig::KEY] ?? null) ? $data[FlexTranslateConfig::KEY] : [];
+
+        return array_filter($overlay, 'is_array');
     }
 
     /**
