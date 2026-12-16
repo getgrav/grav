@@ -1,3 +1,11 @@
+# v2.2.46
+## 12/16/2026
+
+1. [](#bugfix)
+    * On Apache with PHP-FPM or FastCGI, the `Authorization` header now reaches PHP, so `Authorization: Bearer` sign-in works for the API plugin and MCP connectors instead of arriving with no credentials. The upgrade adds the two lines to an existing `.htaccess` unless it already passes the header on; nginx, Caddy and Apache with mod_php pass it already [#4469](https://github.com/getgrav/grav/issues/4469)
+    * Twig in page content no longer prints an unpublished page, or one with access rules, through `yaml_encode`, `json_encode` and the other serializing filters, and `theme_var()`, `header_var()` and `body_class()` skip such a page when content sets it as `page` or reaches it as a parent. Thanks [@thisALL](https://github.com/thisALL), [@GPLaider](https://github.com/GPLaider)
+    * A pre-compressed response larger than 2 MB, such as a big gzipped API or Sync response, keeps its `Content-Encoding: gzip` header when it is streamed, so clients no longer receive gzip bytes they can't decode [#4467](https://github.com/getgrav/grav/issues/4467)
+
 # v2.2.45
 ## 12/13/2026
 

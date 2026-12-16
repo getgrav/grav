@@ -51,6 +51,8 @@ class PageReadGuardTest extends TestCase
             'collection'       => ["{% for p in page.collection({items: {'@root.children': true}, filter: {published: false}}) %}{{ p.header.note }}{% endfor %}"],
             'theme_var'        => ["{{ theme_var('note', null, page.find('/blog')) }}"],
             'header_var'       => ["{{ header_var('note', [page.find('/blog')]) }}"],
+            'theme_var on a page set as page'  => ["{% set page = page.find('/blog') %}{{ theme_var('note') }}"],
+            'header_var on a page set as page' => ["{% set page = page.find('/blog') %}{{ header_var('note') }}"],
         ];
     }
 
@@ -105,6 +107,70 @@ class PageReadGuardTest extends TestCase
         self::assertSame('Marker', $this->process($this->page('/about'), $content));
 
         $this->grav['config']->set('plugins.login.parent_acl', true);
+        $this->assertNotRead($this->process($this->page('/about'), $content));
+    }
+
+    public static function serializeProvider(): array
+    {
+        return [
+            'yaml_encode'         => ["{{ page.find('/blog')|yaml_encode }}"],
+            'yaml_encode listing' => ["{% for p in page.parent.children %}{{ p|yaml_encode }}{% endfor %}"],
+            'yaml_encode parent'  => ["{{ page.find('/blog/post-one').parent|yaml_encode }}"],
+        ];
+    }
+
+    /**
+     * @dataProvider serializeProvider
+     */
+    public function testSerializedPagesFollowTheSameRule(string $content): void
+    {
+        $blog = $this->blog();
+        $blog->header()->note = 'Marker';
+
+        self::assertStringContainsString('Marker', $this->process($this->page('/about'), $content));
+
+        $blog->published(false);
+        $output = $this->process($this->page('/about'), $content);
+        self::assertStringNotContainsString('Marker', $output);
+        self::assertStringNotContainsString('Lorem ipsum', $output);
+
+        $blog->published(true);
+        $blog->header()->access = ['site.login' => true];
+        $output = $this->process($this->page('/about'), $content);
+        self::assertStringNotContainsString('Marker', $output);
+        self::assertStringNotContainsString('Lorem ipsum', $output);
+    }
+
+    public function testThePageBeingRenderedSerializesItself(): void
+    {
+        $blog = $this->blog();
+        $blog->header()->note = 'Marker';
+        $blog->published(false);
+
+        self::assertStringContainsString('Marker', $this->process($blog, '{{ page|yaml_encode }}'));
+    }
+
+    public function testHeaderVarsAreNotInheritedFromAParentContentMayNotRead(): void
+    {
+        $blog = $this->blog();
+        $blog->header()->note = 'Marker';
+        $content = "{{ theme_var('note', null, page.find('/blog/post-one')) }}|{% set page = page.find('/blog/post-one') %}{{ header_var('note') }}";
+
+        self::assertSame('Marker|Marker', $this->process($this->page('/about'), $content));
+
+        $blog->header()->access = ['site.login' => true];
+        $this->assertNotRead($this->process($this->page('/about'), $content));
+    }
+
+    public function testBodyClassFollowsTheSameRule(): void
+    {
+        $blog = $this->blog();
+        $blog->header()->body_classes = 'Marker';
+        $content = "{% set page = page.find('/blog') %}{{ body_class('x') }}";
+
+        self::assertSame('Marker', $this->process($this->page('/about'), $content));
+
+        $blog->published(false);
         $this->assertNotRead($this->process($this->page('/about'), $content));
     }
 

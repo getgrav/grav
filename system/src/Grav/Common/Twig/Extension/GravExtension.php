@@ -343,6 +343,10 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      *    props; yaml_encode routes through its redacting toArray) while refusing
      *    a raw Config/Data or any other non-allow-listed object.
      *
+     * A page is an allow-listed class, and serializing one prints its header
+     * and body, so it passes only where content could read `page.header` and
+     * `page.content` (see PageWriteGuard::mayRead()).
+     *
      * No-op outside a sandboxed render, so trusted theme/plugin/modular Twig is
      * unaffected.
      *
@@ -423,6 +427,13 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
         if (!$allowed) {
             throw new SecurityNotAllowedFilterError(
                 sprintf('Filter "%s" is not allowed on a "%s" object inside sandboxed content.', $filter, $var::class),
+                $filter
+            );
+        }
+
+        if ($var instanceof PageInterface && !PageWriteGuard::mayRead($var)) {
+            throw new SecurityNotAllowedFilterError(
+                sprintf('Filter "%s" is not allowed on a page that is unpublished or has access rules inside sandboxed content.', $filter),
                 $filter
             );
         }
@@ -2085,18 +2096,19 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      */
     public function themeVarGuarded($context, bool $isSandboxed, $var, $default = null, $page = null, $exists = false)
     {
-        // Content names a page of its own choosing: it reads that page's header
-        // only where it could read `page.header` (see PageWriteGuard::mayRead()).
-        if ($isSandboxed && $page instanceof PageInterface && !PageWriteGuard::mayRead($page)) {
-            return $exists ? false : $this->themeConfig($isSandboxed)->get('theme.' . $var, $default);
-        }
-
         $page ??= $context['page'] ?? Grav::instance()['page'] ?? null;
 
         // Try to find var in the page headers
         if ($page instanceof PageInterface && $page->exists()) {
             // Loop over pages and look for header vars
-            while ($page && !$page->root()) {
+            for (; $page && !$page->root(); $page = $page->parent()) {
+                // Content reads a header only where it could read `page.header`
+                // (see PageWriteGuard::mayRead()): the page it passes, the one it
+                // set as `page` and every parent on the way up.
+                if ($isSandboxed && !PageWriteGuard::mayRead($page)) {
+                    continue;
+                }
+
                 // Read plain header data only: an `(array)` cast of any other
                 // object would also list its protected and private properties.
                 $header = $page->header();
@@ -2116,7 +2128,6 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
 
                     return $value;
                 }
-                $page = $page->parent();
             }
         }
 
@@ -2198,8 +2209,10 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      */
     public function bodyClassGuarded($context, bool $isSandboxed, $classes)
     {
-
-        $header = $context['page']->header();
+        // As in themeVarGuarded(): content reads the header of the page it set
+        // as `page` only where it could read `page.header`.
+        $page = $context['page'] ?? null;
+        $header = $page instanceof PageInterface && (!$isSandboxed || PageWriteGuard::mayRead($page)) ? $page->header() : null;
         $body_classes = $header->body_classes ?? '';
         $config = $this->themeConfig($isSandboxed);
 
