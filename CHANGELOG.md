@@ -1,3 +1,9 @@
+# v2.2.46
+## 12/15/2026
+
+1. [](#bugfix)
+    * A pre-compressed response larger than 2 MB, such as a big gzipped API or Sync response, keeps its `Content-Encoding: gzip` header when it is streamed, so clients no longer receive gzip bytes they can't decode [#4467](https://github.com/getgrav/grav/issues/4467)
+
 # v2.2.45
 ## 12/13/2026
 
