@@ -3,7 +3,16 @@
 class HtaccessTypeMapTest extends \PHPUnit\Framework\TestCase
 {
     private const UPDATE = '/system/src/Grav/Installer/updates/2.2.35_2026-11-24_0.php';
+    /** Later updates that also change `.htaccess`, run after this one as an upgrade from 2.2.34 does. */
+    private const LATER = ['/system/src/Grav/Installer/updates/2.2.46_2026-12-16_0.php'];
     private const BLOCK = "<IfModule mod_mime.c>\n    RemoveHandler .var\n</IfModule>\n";
+
+    private function runLaterUpdates(string $file): void
+    {
+        foreach (self::LATER as $later) {
+            (require GRAV_ROOT . $later)['postflight']($file);
+        }
+    }
 
     /**
      * Debian and Ubuntu Apache ship `AddHandler type-map var`, so both shipped
@@ -24,6 +33,7 @@ class HtaccessTypeMapTest extends \PHPUnit\Framework\TestCase
         try {
             copy(GRAV_ROOT . '/tests/fake/htaccess-2.2.34.txt', $file);
             $update['postflight']($file);
+            $this->runLaterUpdates($file);
             self::assertSame(file_get_contents(GRAV_ROOT . '/.htaccess'), file_get_contents($file));
 
             $update['postflight']($file);
@@ -41,6 +51,7 @@ class HtaccessTypeMapTest extends \PHPUnit\Framework\TestCase
         try {
             file_put_contents($file, str_replace("\n", "\r\n", (string) file_get_contents(GRAV_ROOT . '/tests/fake/htaccess-2.2.34.txt')));
             $update['postflight']($file);
+            $this->runLaterUpdates($file);
             $new = (string) file_get_contents($file);
             self::assertSame(str_replace("\n", "\r\n", (string) file_get_contents(GRAV_ROOT . '/.htaccess')), $new);
             self::assertStringNotContainsString("\r\r", $new);

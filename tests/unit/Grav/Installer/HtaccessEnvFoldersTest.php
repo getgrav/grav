@@ -7,6 +7,7 @@ class HtaccessEnvFoldersTest extends \PHPUnit\Framework\TestCase
     private const LATER = [
         '/system/src/Grav/Installer/updates/2.2.19_2026-10-31_0.php',
         '/system/src/Grav/Installer/updates/2.2.35_2026-11-24_0.php',
+        '/system/src/Grav/Installer/updates/2.2.46_2026-12-16_0.php',
     ];
 
     private function runLaterUpdates(string $file): void
