@@ -30,6 +30,7 @@ use Grav\Framework\Flex\Interfaces\FlexIndexInterface;
 use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
 use Grav\Framework\Flex\Interfaces\FlexQueryableStorageInterface;
 use Grav\Framework\Flex\Interfaces\FlexStorageInterface;
+use Grav\Framework\Flex\Interfaces\FlexTranslateInterface;
 use Grav\Framework\Flex\Storage\SimpleStorage;
 use Grav\Framework\Flex\Traits\FlexAuthorizeTrait;
 use Psr\SimpleCache\InvalidArgumentException;
@@ -42,6 +43,7 @@ use function call_user_func_array;
 use function count;
 use function in_array;
 use function is_array;
+use function is_string;
 use Grav\Common\Flex\Types\Generic\GenericObject;
 use Grav\Common\Flex\Types\Generic\GenericCollection;
 use Grav\Common\Flex\Types\Generic\GenericIndex;
@@ -103,6 +105,12 @@ class FlexDirectory implements FlexDirectoryInterface
     private $relations;
     /** @var string|false|null Label template, false when the directory has none. */
     private $labelTemplate;
+    /** @var FlexTranslateConfig|null */
+    private $translateConfig;
+    /** @var string|null Language objects load in, set with {@see setContentLanguage()}; null decides per request. */
+    private $contentLanguage;
+    /** @var array<string,array<string,array{0:FlexObjectInterface,1:FlexObjectInterface}>> Translated objects by language and storage key, with the base object each was made from. */
+    private $translatedObjects = [];
 
     /**
      * FlexDirectory constructor.
@@ -151,19 +159,60 @@ class FlexDirectory implements FlexDirectoryInterface
     }
 
     /**
+     * The title in the active site language: the `FLEX_<TYPE>.TITLE` translation when the site has one, else the
+     * blueprint's `title`. A title written as a language key is returned as it is.
+     *
      * @return string
      */
     public function getTitle(): string
     {
-        return $this->getBlueprintInternal()->get('title', ucfirst($this->getFlexType()));
+        return $this->getTranslatedTitle();
     }
 
     /**
+     * The description in the active site language: the `FLEX_<TYPE>.DESCRIPTION` translation when the site has one,
+     * else the blueprint's `description`. A description written as a language key is returned as it is.
+     *
      * @return string
      */
     public function getDescription(): string
     {
-        return $this->getBlueprintInternal()->get('description', '');
+        return $this->getTranslatedDescription();
+    }
+
+    /**
+     * The title in the given languages (the active site language and its fallbacks when null), see
+     * {@see FlexLabels}. A title written as a language key is returned as it is, for the caller to translate.
+     *
+     * @param string[]|null $languages
+     * @return string
+     * @since 2.2.47
+     */
+    public function getTranslatedTitle(?array $languages = null): string
+    {
+        $title = $this->getBlueprintInternal()->get('title', ucfirst($this->getFlexType()));
+        if (!is_string($title) || $title === '' || FlexLabels::isKey($title)) {
+            return $title;
+        }
+
+        return FlexLabels::resolve(FlexLabels::titleKey($this->type), $title, $languages);
+    }
+
+    /**
+     * The description in the given languages, the same way as {@see getTranslatedTitle()}.
+     *
+     * @param string[]|null $languages
+     * @return string
+     * @since 2.2.47
+     */
+    public function getTranslatedDescription(?array $languages = null): string
+    {
+        $description = $this->getBlueprintInternal()->get('description', '');
+        if (!is_string($description) || $description === '' || FlexLabels::isKey($description)) {
+            return $description;
+        }
+
+        return FlexLabels::resolve(FlexLabels::descriptionKey($this->type), $description, $languages);
     }
 
     /**
@@ -197,12 +246,13 @@ class FlexDirectory implements FlexDirectoryInterface
                 'label' => $blueprint->get('label'),
                 'export' => $blueprint->get('export'),
                 'storage' => $blueprint->get('storage'),
+                'translate' => $blueprint->get('translate'),
                 'config' => $config,
                 'form' => ['fields' => $blueprint->fields()],
             ];
             $this->derivedPermissions = $generatePermissions;
             try {
-                $config = FlexDirectoryConfig::normalize($this->type, $source, $generatePermissions);
+                $config = FlexDirectoryConfig::normalize($this->type, $source, $generatePermissions, $this->getDefaultLanguage());
             } catch (\InvalidArgumentException $e) {
                 throw $this->withContext($e, 'Bad configuration');
             }
@@ -907,6 +957,7 @@ class FlexDirectory implements FlexDirectoryInterface
 
         $this->indexes = [];
         $this->objects = [];
+        $this->translatedObjects = [];
 
         return $this;
     }
@@ -1169,7 +1220,215 @@ class FlexDirectory implements FlexDirectoryInterface
             $debugger->stopTimer('flex-objects');
         }
 
+        // Objects are cached in the source language: the content language is applied after the cache read.
+        $lang = $this->getContentLanguage();
+        if ($lang !== '' && $lang !== $this->getTranslateConfig()->getSource()) {
+            foreach ($list as $usedKey => $object) {
+                $list[$usedKey] = $this->translateObject($object, $lang);
+            }
+        }
+
         return $list;
+    }
+
+    /**
+     * How the directory translates its content: source language, translatable fields, site languages and fallback
+     * chains. {@see FlexTranslateConfig::isEnabled()} is true when at least one field has `translate: true` and the
+     * site has more than one supported language. Accounts, groups, pages and objects that translate themselves
+     * (implementing {@see FlexTranslateInterface}) are never translatable this way.
+     *
+     * @return FlexTranslateConfig
+     * @since 2.2.47
+     */
+    public function getTranslateConfig(): FlexTranslateConfig
+    {
+        if (null === $this->translateConfig) {
+            $this->translateConfig = $this->buildTranslateConfig();
+        }
+
+        return $this->translateConfig;
+    }
+
+    /**
+     * Whether objects of this directory hold translated content, see {@see getTranslateConfig()}.
+     *
+     * @return bool
+     * @since 2.2.47
+     */
+    public function isTranslatable(): bool
+    {
+        return $this->getTranslateConfig()->isEnabled();
+    }
+
+    /**
+     * The language objects of this directory load in: '' when the directory isn't translatable, else the language
+     * set with {@see setContentLanguage()}, else the active site language on a frontend request, else the source
+     * language. Admin, API and CLI requests load the source language unless code asks for another one, so a base
+     * object is never replaced by a translated one behind the caller's back.
+     *
+     * @return string
+     * @since 2.2.47
+     */
+    public function getContentLanguage(): string
+    {
+        $config = $this->getTranslateConfig();
+        if (!$config->isEnabled()) {
+            return '';
+        }
+
+        $lang = $this->contentLanguage ?? $this->detectContentLanguage();
+        if (null === $lang || $lang === '' || !$config->isSupported($lang)) {
+            return $config->getSource();
+        }
+
+        return $lang;
+    }
+
+    /**
+     * Load objects in a language from now on (null: decide per request again, see {@see getContentLanguage()}).
+     * Collections, indexes, filters, searches and sorting on loaded objects then use that language's values.
+     * An unsupported language loads the source language.
+     *
+     * @param string|null $lang
+     * @return void
+     * @since 2.2.47
+     */
+    public function setContentLanguage(?string $lang): void
+    {
+        $this->contentLanguage = $lang;
+    }
+
+    /**
+     * Run code with objects loading in a language, then go back to the language set before.
+     *
+     * @template T
+     * @param string|null $lang
+     * @param callable(FlexDirectory): T $callback
+     * @return T
+     * @since 2.2.47
+     */
+    public function withContentLanguage(?string $lang, callable $callback)
+    {
+        $previous = $this->contentLanguage;
+        $this->contentLanguage = $lang;
+        try {
+            return $callback($this);
+        } finally {
+            $this->contentLanguage = $previous;
+        }
+    }
+
+    /**
+     * The language a frontend request loads objects in, or null to load the source language.
+     *
+     * @return string|null
+     */
+    protected function detectContentLanguage(): ?string
+    {
+        if (!$this->isSiteRequest()) {
+            return null;
+        }
+
+        try {
+            $language = Grav::instance()['language'];
+            $active = $language->getActive();
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return is_string($active) && $active !== '' ? $active : null;
+    }
+
+    /**
+     * Whether this is a frontend request: not the admin (classic Admin, or an API request, which registers
+     * `$grav['admin']`) and not the command line.
+     *
+     * @return bool
+     */
+    protected function isSiteRequest(): bool
+    {
+        return !defined('GRAV_CLI') && !Utils::isAdminPlugin();
+    }
+
+    /**
+     * @return FlexTranslateConfig
+     */
+    protected function buildTranslateConfig(): FlexTranslateConfig
+    {
+        $translate = $this->getConfig('data.translate');
+        if (!is_array($translate) || empty($translate['fields']) || !is_array($translate['fields'])) {
+            return FlexTranslateConfig::disabled();
+        }
+
+        $class = $this->getObjectClass();
+        if (in_array($this->type, FlexDirectoryConfig::OWN_STORAGE_TYPES, true)
+            || !is_a($class, FlexObject::class, true)
+            || is_a($class, FlexTranslateInterface::class, true)
+        ) {
+            return FlexTranslateConfig::disabled();
+        }
+
+        $languages = [];
+        $chains = [];
+        $fallback = true;
+        try {
+            $grav = Grav::instance();
+            $language = $grav['language'];
+            $fallback = (bool)$grav['config']->get('system.languages.translations_fallback', true);
+            if ($language->enabled()) {
+                $languages = array_values(array_map('strval', (array)$language->getLanguages()));
+                foreach ($languages as $code) {
+                    $chains[$code] = $language->getFallbackLanguages($code);
+                }
+            }
+        } catch (\Throwable) {
+            // No language service: nothing to translate into.
+        }
+
+        $source = is_string($translate['source'] ?? null) && $translate['source'] !== '' ? $translate['source'] : ($this->getDefaultLanguage() ?? 'en');
+
+        return FlexTranslateConfig::create($translate['fields'], $source, $languages, $fallback, $chains);
+    }
+
+    /**
+     * The site's default language, or null on a site without languages.
+     *
+     * @return string|null
+     */
+    protected function getDefaultLanguage(): ?string
+    {
+        try {
+            $default = Grav::instance()['language']->getDefault();
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return is_string($default) && $default !== '' ? $default : null;
+    }
+
+    /**
+     * The object in a language, made once per base object and language for the rest of the request.
+     *
+     * @param FlexObjectInterface $object
+     * @param string $lang
+     * @return FlexObjectInterface
+     */
+    protected function translateObject(FlexObjectInterface $object, string $lang): FlexObjectInterface
+    {
+        if (!$object instanceof FlexObject || $object->isTranslation()) {
+            return $object;
+        }
+
+        $storageKey = $object->getStorageKey();
+        $cached = $this->translatedObjects[$lang][$storageKey] ?? null;
+        if ($cached && $cached[0] === $object) {
+            return $cached[1];
+        }
+
+        $translated = $object->withLanguage($lang);
+        $this->translatedObjects[$lang][$storageKey] = [$object, $translated];
+
+        return $translated;
     }
 
     protected function loadCachedObjects(array $fetch): array
@@ -1251,6 +1510,15 @@ class FlexDirectory implements FlexDirectoryInterface
         // The index and the objects share a cache namespace, rendered output has one of its own.
         $this->getCache('index')->clear();
         $this->getCache('render')->clear();
+        // Objects in memory are dropped too, also while the reload is deferred: an object the storage wrote in the
+        // same second has the timestamp of the one held here, so the timestamp check would not catch it. A memory
+        // object cache is not the index cache's namespace, so it is cleared on its own.
+        $objectCache = $this->getCache('object');
+        if ($objectCache instanceof MemoryCache) {
+            $objectCache->clear();
+        }
+        $this->objects = [];
+        $this->translatedObjects = [];
         if ($this->indexReloadDeferred) {
             // Many writes in a row (a delete plan): the index is rebuilt on its next use, or once when the
             // deferral ends, instead of after every write.
@@ -1268,7 +1536,6 @@ class FlexDirectory implements FlexDirectoryInterface
         }
 
         $this->indexes = [];
-        $this->objects = [];
     }
 
     /**
@@ -1295,8 +1562,8 @@ class FlexDirectory implements FlexDirectoryInterface
      * `replaceRows()` call, so a single-file storage writes its file once), and the index is rebuilt once at the end.
      * Every object still fires `onFlexObjectBeforeSave` and `onFlexObjectAfterSave`, as its own `save()` would.
      *
-     * New objects, objects of another directory and objects whose class saves in its own way (accounts, groups,
-     * pages) are saved one by one with their own `save()`, still with a single index rebuild.
+     * New objects, objects of another directory, translated objects and objects whose class saves in its own way
+     * (accounts, groups, pages) are saved one by one with their own `save()`, still with a single index rebuild.
      *
      * @param iterable<FlexObjectInterface> $objects
      * @return void
@@ -1309,6 +1576,7 @@ class FlexDirectory implements FlexDirectoryInterface
         foreach ($objects as $object) {
             if ($object instanceof FlexObject
                 && $object->getFlexDirectory() === $this
+                && !$object->isTranslation()
                 && $object->getStorageKey() !== ''
                 && isset($object->getMetaData()['storage_key'])
                 && (new \ReflectionMethod($object, 'save'))->getDeclaringClass()->getName() === FlexObject::class
@@ -1625,6 +1893,17 @@ class FlexDirectory implements FlexDirectoryInterface
         // Relation fields among the index fields are stored as keys (strings), the way related() reads them.
         if (is_array($options) && !empty($options['index_fields']) && !isset($options['index_relations'])) {
             $options['index_relations'] = $this->getRelationFields();
+        }
+
+        // What a storage may need from its directory, read when the storage asks: `translate_config` returns the
+        // directory's FlexTranslateConfig and `content_language` the language objects load in (see
+        // getContentLanguage()), so a storage that keeps values per language follows the directory without looking
+        // it up. Storages that don't know these options ignore them. The directory is held weakly: a storage that
+        // outlives it gets the answers of a directory that isn't translatable.
+        if (is_array($options)) {
+            $directory = \WeakReference::create($this);
+            $options['translate_config'] ??= static fn (): FlexTranslateConfig => $directory->get()?->getTranslateConfig() ?? FlexTranslateConfig::disabled();
+            $options['content_language'] ??= static fn (): string => $directory->get()?->getContentLanguage() ?? '';
         }
 
         if (!is_a($className, FlexStorageInterface::class, true)) {

@@ -71,6 +71,18 @@ class Permissions implements ArrayAccess, Countable, IteratorAggregate
     public function addAction(Action $action): void
     {
         $name = $action->name;
+
+        // An action registered after its children (a plugin's `flex` section after the `flex.<type>` groups that
+        // created a placeholder for it) takes over those children instead of dropping them from the list.
+        $existing = $this->instances[$name] ?? null;
+        if ($existing && $existing !== $action) {
+            foreach ($existing->getChildren() as $key => $child) {
+                if (!$action->getChild($key)) {
+                    $action->addChild($child);
+                }
+            }
+        }
+
         $parent = $this->getParent($name);
         if ($parent) {
             $parent->addChild($action);

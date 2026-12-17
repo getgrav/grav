@@ -320,7 +320,12 @@ class FlexCollection extends ObjectCollection implements FlexCollectionInterface
      */
     public function getCacheKey(): string
     {
-        return $this->getTypePrefix() . $this->getFlexType() . '.' . sha1((string)json_encode($this->call('getKey')));
+        $key = $this->getTypePrefix() . $this->getFlexType() . '.' . sha1((string)json_encode($this->call('getKey')));
+
+        // Translated objects render differently: their language is part of the key.
+        $first = $this->first();
+
+        return $first instanceof FlexObject && $first->isTranslation() ? $key . '.' . $first->getLanguage() : $key;
     }
 
     /**

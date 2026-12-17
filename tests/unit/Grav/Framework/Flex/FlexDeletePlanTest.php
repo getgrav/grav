@@ -602,4 +602,40 @@ class FlexDeletePlanTest extends \PHPUnit\Framework\TestCase
         self::assertSame([], $this->flex->getDirectory('reviews')->getIndex()->filterBy(['book' => 'dune'])->getKeys());
         self::assertSame([], $this->flex->getDirectory('books')->getIndex()->filterBy(['genres' => 'scifi'])->getKeys());
     }
+
+    public function testOnAFrontendRequestInAnotherLanguageThePlanWritesTheBaseObjects(): void
+    {
+        $config = $this->grav['config'];
+        $language = $this->grav['language'];
+        $state = [$config->get('system.languages'), $language->getLanguages(), $language->getActive()];
+        $config->set('system.languages.supported', ['en', 'fr']);
+        $config->set('system.languages.default_lang', 'en');
+        $language->setLanguages(['en', 'fr']);
+        try {
+            // Books and reviews translate their titles; the request shows French.
+            $this->rows('books', ['hobbit' => ['title' => 'The Hobbit', 'author' => 'tolkien', 'genres' => ['fantasy', 'children'], '_translations' => ['fr' => ['title' => 'Le Hobbit']]]]);
+            $this->add('books', "    title: { type: text, translate: true }\n    author: { type: relation, to: authors }\n    genres: { type: relation, to: genres, multiple: true, on_delete: nullify }\n    editor: { type: relation, to: authors, on_delete: nullify, inverse: false }\n");
+            $this->add('reviews', "    title: { type: text, translate: true }\n    book: { type: relation, to: books, on_delete: cascade }\n");
+            $language->setActive('fr');
+            self::assertTrue($this->get('books', 'hobbit')->isTranslation());
+
+            // nullify: the relation change is written to the base, and the French title stays.
+            $this->get('genres', 'fantasy')->delete();
+            self::assertSame(['children'], $this->stored('books', 'hobbit')['genres']);
+            self::assertArrayNotHasKey('genres', $this->stored('books', 'lotr'));
+            self::assertSame(['fr' => ['title' => 'Le Hobbit']], $this->stored('books', 'hobbit')['_translations']);
+            self::assertSame('The Hobbit', $this->stored('books', 'hobbit')['title']);
+
+            // cascade: the reviews are deleted (their base objects).
+            $this->get('books', 'hobbit')->getTranslationBase()->delete();
+            self::assertNull($this->stored('books', 'hobbit'));
+            self::assertNull($this->stored('reviews', 'h1'));
+            self::assertNull($this->stored('comments', 'c1'));
+        } finally {
+            $config->set('system.languages', $state[0]);
+            $language->setLanguages($state[1]);
+            $property = new ReflectionProperty(get_class($language), 'active');
+            $property->setValue($language, $state[2]);
+        }
+    }
 }

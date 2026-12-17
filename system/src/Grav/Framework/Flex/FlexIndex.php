@@ -476,7 +476,12 @@ class FlexIndex extends ObjectIndex implements FlexIndexInterface
      */
     public function getCacheKey(): string
     {
-        return $this->getTypePrefix() . $this->getFlexType() . '.' . sha1(json_encode($this->getKeys()) . $this->_keyField);
+        $key = $this->getTypePrefix() . $this->getFlexType() . '.' . sha1(json_encode($this->getKeys()) . $this->_keyField);
+
+        // Objects load in the directory's content language: cached searches, sorting and values are per language.
+        $lang = $this->getFlexDirectory()->getContentLanguage();
+
+        return $lang !== '' && $lang !== $this->getFlexDirectory()->getTranslateConfig()->getSource() ? $key . '.' . $lang : $key;
     }
 
     /**
