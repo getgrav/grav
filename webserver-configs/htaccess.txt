@@ -2,6 +2,14 @@
 
 RewriteEngine On
 
+## Begin - Authorization header
+# Apache doesn't hand the Authorization header to PHP when PHP runs under PHP-FPM
+# or FastCGI, so `Authorization: Bearer` sign-in (API and MCP clients) arrives
+# with no credentials. Copy it into the environment when the client sent one.
+RewriteCond %{HTTP:Authorization} .
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+## End - Authorization header
+
 ## Begin RewriteBase
 # If you are getting 500 or 404 errors on subpages, you may have to uncomment the RewriteBase entry
 # You should change the '/' to your appropriate subfolder. For example if you have

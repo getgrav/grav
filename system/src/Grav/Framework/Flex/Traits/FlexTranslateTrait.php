@@ -48,7 +48,7 @@ use function is_string;
  * the classic Admin's taxonomy field reads through a page index (`withTranslated()`). Check
  * {@see \Grav\Framework\Flex\FlexDirectory::isTranslatable()} for content translated this way.
  *
- * @since 2.2.46
+ * @since 2.2.47
  */
 trait FlexTranslateTrait
 {

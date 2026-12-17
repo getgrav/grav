@@ -362,6 +362,13 @@ class Grav extends Container
             }
         }
 
+        // A streamed body skips the output buffers, so end them before the headers
+        // go out: cleanOutputBuffers() also removes Content-Encoding, which after
+        // header() would strip it from a pre-compressed response (#4467).
+        if ($this->isStreamedBody($body)) {
+            $this->cleanOutputBuffers();
+        }
+
         // Echo page content.
         $this->header($response);
 
@@ -509,8 +516,11 @@ class Grav extends Container
         /** @var StreamInterface $body */
 
         // Drop any output buffering so bytes go straight to the socket instead of
-        // piling up in a buffer that would hit the same memory ceiling.
-        $this->cleanOutputBuffers();
+        // piling up in a buffer that would hit the same memory ceiling. The
+        // response headers are already set, so only the buffers are ended here:
+        // process() and close() ran cleanOutputBuffers() before header(), and
+        // removing Content-Encoding now would drop the response's own (#4467).
+        self::endOutputBuffers(false);
 
         if ($body->isSeekable()) {
             $body->rewind();

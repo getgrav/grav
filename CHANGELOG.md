@@ -1,9 +1,17 @@
-# v2.2.46
-## 12/14/2026
+# v2.2.47
+## 12/17/2026
 
 1. [](#new)
     * Flex collection labels can be translated without touching the blueprint: the title, description, field labels, help, placeholders, option labels and list column labels each have a language key (`FLEX_BOOKS.TITLE`, `FLEX_BOOKS.FIELDS.TITLE.LABEL`), and a translation of that key replaces the blueprint text. `FlexDirectory::getTitle()` and `getDescription()` return the active language's text, so frontend templates show the translated title with no change. `FlexLabels` derives the keys, and labels already written as language keys work as before
     * Flex objects can hold translated content: fields marked `translate: true` keep one value per language in a `_translations` overlay inside the object's own record, so every storage works unchanged, while shared fields (prices, dates, relations, media) stay single. The base data is in the source language (`translate.source`, the site's default language when the blueprint doesn't name one). `getTranslation('fr')` gives the object in French with fallback along the language's fallback chain, and `getLanguage()`, `getLanguages()`, `hasTranslation()` and `getTranslationStatus()` tell what is translated. On the frontend, objects, collections, filters, searches and sorting use the active language, so `/fr/` shows French with no template change; admin, API and CLI requests load the source language unless code asks for another one with `FlexDirectory::setContentLanguage()`. Saving a translated object writes only the translatable fields it changed into its language's overlay and never writes shared fields, empty values fall back, and `removeTranslation()` removes a language. A base object loaded before a translation was saved keeps that translation when it is saved later. A storage that keeps values per language gets its directory's translation settings and content language through the `translate_config` and `content_language` storage options. Nothing changes for a collection without `translate: true` or a site with one language, and pages keep their own translations
+
+# v2.2.46
+## 12/16/2026
+
+1. [](#bugfix)
+    * On Apache with PHP-FPM or FastCGI, the `Authorization` header now reaches PHP, so `Authorization: Bearer` sign-in works for the API plugin and MCP connectors instead of arriving with no credentials. The upgrade adds the two lines to an existing `.htaccess` unless it already passes the header on; nginx, Caddy and Apache with mod_php pass it already [#4469](https://github.com/getgrav/grav/issues/4469)
+    * Twig in page content no longer prints an unpublished page, or one with access rules, through `yaml_encode`, `json_encode` and the other serializing filters, and `theme_var()`, `header_var()` and `body_class()` skip such a page when content sets it as `page` or reaches it as a parent. Thanks [@thisALL](https://github.com/thisALL), [@GPLaider](https://github.com/GPLaider)
+    * A pre-compressed response larger than 2 MB, such as a big gzipped API or Sync response, keeps its `Content-Encoding: gzip` header when it is streamed, so clients no longer receive gzip bytes they can't decode [#4467](https://github.com/getgrav/grav/issues/4467)
 
 # v2.2.45
 ## 12/13/2026

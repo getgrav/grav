@@ -5,7 +5,10 @@ class HtaccessWellKnownTest extends \PHPUnit\Framework\TestCase
     private const UPDATE = '/system/src/Grav/Installer/updates/2.2.19_2026-10-31_0.php';
     private const RULE = 'RewriteRule (^|/)\.(?!well-known(?:/|$)) - [F]';
     /** Later updates that also change `.htaccess`, run after this one as an upgrade from 2.2.18 does. */
-    private const LATER = ['/system/src/Grav/Installer/updates/2.2.35_2026-11-24_0.php'];
+    private const LATER = [
+        '/system/src/Grav/Installer/updates/2.2.35_2026-11-24_0.php',
+        '/system/src/Grav/Installer/updates/2.2.46_2026-12-16_0.php',
+    ];
 
     private function runLaterUpdates(string $file): void
     {

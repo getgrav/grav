@@ -29,7 +29,7 @@ use function is_string;
  * A label that is already a language key is never wrapped in a derived one: callers check {@see isKey()} first and
  * translate such a label the way they always have.
  *
- * @since 2.2.46
+ * @since 2.2.47
  */
 final class FlexLabels
 {

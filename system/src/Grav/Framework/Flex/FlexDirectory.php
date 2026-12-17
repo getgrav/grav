@@ -186,7 +186,7 @@ class FlexDirectory implements FlexDirectoryInterface
      *
      * @param string[]|null $languages
      * @return string
-     * @since 2.2.46
+     * @since 2.2.47
      */
     public function getTranslatedTitle(?array $languages = null): string
     {
@@ -203,7 +203,7 @@ class FlexDirectory implements FlexDirectoryInterface
      *
      * @param string[]|null $languages
      * @return string
-     * @since 2.2.46
+     * @since 2.2.47
      */
     public function getTranslatedDescription(?array $languages = null): string
     {
@@ -1238,7 +1238,7 @@ class FlexDirectory implements FlexDirectoryInterface
      * (implementing {@see FlexTranslateInterface}) are never translatable this way.
      *
      * @return FlexTranslateConfig
-     * @since 2.2.46
+     * @since 2.2.47
      */
     public function getTranslateConfig(): FlexTranslateConfig
     {
@@ -1253,7 +1253,7 @@ class FlexDirectory implements FlexDirectoryInterface
      * Whether objects of this directory hold translated content, see {@see getTranslateConfig()}.
      *
      * @return bool
-     * @since 2.2.46
+     * @since 2.2.47
      */
     public function isTranslatable(): bool
     {
@@ -1267,7 +1267,7 @@ class FlexDirectory implements FlexDirectoryInterface
      * object is never replaced by a translated one behind the caller's back.
      *
      * @return string
-     * @since 2.2.46
+     * @since 2.2.47
      */
     public function getContentLanguage(): string
     {
@@ -1291,7 +1291,7 @@ class FlexDirectory implements FlexDirectoryInterface
      *
      * @param string|null $lang
      * @return void
-     * @since 2.2.46
+     * @since 2.2.47
      */
     public function setContentLanguage(?string $lang): void
     {
@@ -1305,7 +1305,7 @@ class FlexDirectory implements FlexDirectoryInterface
      * @param string|null $lang
      * @param callable(FlexDirectory): T $callback
      * @return T
-     * @since 2.2.46
+     * @since 2.2.47
      */
     public function withContentLanguage(?string $lang, callable $callback)
     {

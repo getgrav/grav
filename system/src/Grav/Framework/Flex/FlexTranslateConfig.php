@@ -34,7 +34,7 @@ use function is_string;
  * Every method here is pure: it reads and returns plain arrays (an object's elements, or a stored row), so storages
  * and the plugin can use it on raw data without creating objects.
  *
- * @since 2.2.46
+ * @since 2.2.47
  */
 class FlexTranslateConfig
 {
