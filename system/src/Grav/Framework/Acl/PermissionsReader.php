@@ -103,17 +103,19 @@ class PermissionsReader
             $dependencies[$type] = (object)$current;
         }
 
-        // Build dependency tree.
-        foreach ($dependencies as $type => $dep) {
-            foreach (get_object_vars($dep) as $k => &$val) {
+        // Build dependency tree. Written to the object itself: get_object_vars() returns a copy, so a reference
+        // into it would leave every type with its direct dependencies only, and a type that uses another one
+        // declared after it would lose that type's letters.
+        foreach ($dependencies as $dep) {
+            foreach (get_object_vars($dep) as $k => $val) {
                 if (null === $val) {
-                    $val = $dependencies[$k] ?? new stdClass();
+                    $dep->{$k} = $dependencies[$k] ?? new stdClass();
                 }
             }
-            unset($val);
         }
 
-        $encoded = json_encode($dependencies);
+        // A type that ends up using itself is cut off where it repeats rather than failing the encode.
+        $encoded = json_encode($dependencies, JSON_PARTIAL_OUTPUT_ON_ERROR);
         if ($encoded === false) {
             throw new RuntimeException('json_encode(): failed to encode dependencies');
         }
