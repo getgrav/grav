@@ -1,3 +1,9 @@
+# v2.2.48
+## 12/21/2026
+
+1. [](#bugfix)
+    * `truncate_html` and `safe_truncate_html` (and HTML page summaries) no longer add the ellipsis when the text is exactly as long as the limit and nothing was cut, and letter mode no longer counts one letter too many each time it steps into a new text node, so summaries reach their configured size. Thanks [@farisbasha](https://github.com/farisbasha) [#4472](https://github.com/getgrav/grav/pull/4472)
+
 # v2.2.47
 ## 12/17/2026
 
