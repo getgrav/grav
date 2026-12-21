@@ -1,6 +1,8 @@
 # v2.2.48
 ## 12/21/2026
 
+1. [](#improved)
+    * Swedish core translation completed, and its frontmatter error page keeps its line breaks so the broken page shows with its title. Thanks [@0xNorin](https://github.com/0xNorin) [#4474](https://github.com/getgrav/grav/pull/4474)
 1. [](#bugfix)
     * `truncate_html` and `safe_truncate_html` (and HTML page summaries) no longer add the ellipsis when the text is exactly as long as the limit and nothing was cut, and letter mode no longer counts one letter too many each time it steps into a new text node, so summaries reach their configured size. Thanks [@farisbasha](https://github.com/farisbasha) [#4472](https://github.com/getgrav/grav/pull/4472)
     * With `native_yaml` frontmatter on and the yaml extension installed, a page whose frontmatter has a plain `y:`, `n:`, `yes:`, `no:`, `on:` or `off:` key keeps that key as text instead of reading and saving it as `1:` or `0:` [#4475](https://github.com/getgrav/grav/issues/4475)
