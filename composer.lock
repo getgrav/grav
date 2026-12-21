@@ -2238,16 +2238,16 @@
         },
         {
             "name": "rockettheme/toolbox",
-            "version": "2.0.1",
+            "version": "2.0.2",
             "source": {
                 "type": "git",
                 "url": "https://github.com/rockettheme/toolbox.git",
-                "reference": "ea386a57977cc04b9bc3ca61aaf91c494c0a3c42"
+                "reference": "8bd4705c6d6e8dd739cd89cbfff7505373967184"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/rockettheme/toolbox/zipball/ea386a57977cc04b9bc3ca61aaf91c494c0a3c42",
-                "reference": "ea386a57977cc04b9bc3ca61aaf91c494c0a3c42",
+                "url": "https://api.github.com/repos/rockettheme/toolbox/zipball/8bd4705c6d6e8dd739cd89cbfff7505373967184",
+                "reference": "8bd4705c6d6e8dd739cd89cbfff7505373967184",
                 "shasum": ""
             },
             "require": {
@@ -2304,10 +2304,10 @@
                 "rockettheme"
             ],
             "support": {
-                "source": "https://github.com/rockettheme/toolbox/tree/2.0.1",
+                "source": "https://github.com/rockettheme/toolbox/tree/2.0.2",
                 "issues": "https://github.com/rockettheme/toolbox/issues"
             },
-            "time": "2026-09-30T17:05:35+00:00"
+            "time": "2026-12-21T17:12:59+00:00"
         },
         {
             "name": "seld/cli-prompt",
