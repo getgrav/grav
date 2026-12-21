@@ -57,12 +57,18 @@ class Truncator
                 $currentWordPosition = $words->currentWordPosition();
                 $curNode = $currentWordPosition[0];
                 $offset = $currentWordPosition[1];
-                $words = $currentWordPosition[2];
+                $nodeWords = $currentWordPosition[2];
+
+                // Nothing to cut (and no ellipsis to add) if this is the last word.
+                $words->next();
+                if (!$words->valid()) {
+                    break;
+                }
 
                 $curNode->nodeValue = substr(
                     (string) $curNode->nodeValue,
                     0,
-                    $words[$offset][1] + strlen((string) $words[$offset][0])
+                    $nodeWords[$offset][1] + strlen((string) $nodeWords[$offset][0])
                 );
 
                 self::removeProceedingNodes($curNode, $container);
@@ -110,6 +116,13 @@ class Truncator
             // If we have exceeded the limit, we want to delete the remainder of this document.
             if ($letters->key() >= $limit) {
                 $currentText = $letters->currentTextPosition();
+
+                // Nothing to cut (and no ellipsis to add) if this is the last letter.
+                $letters->next();
+                if (!$letters->valid()) {
+                    break;
+                }
+
                 $currentText[0]->nodeValue = mb_substr((string) $currentText[0]->nodeValue, 0, $currentText[1] + 1);
                 self::removeProceedingNodes($currentText[0], $container);
 
