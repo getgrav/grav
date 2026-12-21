@@ -8,6 +8,7 @@
     * With `native_yaml` frontmatter on and the yaml extension installed, a page whose frontmatter has a plain `y:`, `n:`, `yes:`, `no:`, `on:` or `off:` key keeps that key as text instead of reading and saving it as `1:` or `0:` [#4475](https://github.com/getgrav/grav/issues/4475)
     * Updated RocketTheme Toolbox to 2.0.2, which applies the same fix to every YAML file read through its `YamlFile` (such as `security.yaml` and Flex directory settings), since it uses the yaml extension by default whatever `native_yaml` is set to [#4475](https://github.com/getgrav/grav/issues/4475)
     * A Markdown image's media action arguments are split on commas before they are decoded, so an encoded `%2C` stays inside its argument and `+` reads as a space, and `?sizes=%28max-width%3A26em%29+100vw%2C+60vw` gives the whole `sizes` list as in the docs instead of `(max-width:26em)+100vw`. A `sizes` list with commas in `images.defaults` is kept whole too, and an external image keeps its query string as written [#4473](https://github.com/getgrav/grav/issues/4473)
+    * Updated `rhukster/dom-sanitizer` to 1.0.22, which removes HTML comments from attribute values before checking them. Grav sanitizes SVG only and was not affected
 
 # v2.2.47
 ## 12/17/2026
