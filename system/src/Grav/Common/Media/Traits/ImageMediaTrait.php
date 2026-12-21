@@ -502,11 +502,19 @@ trait ImageMediaTrait
     /**
      * Set or get sizes parameter for srcset media action
      *
+     * A `sizes` list holds commas, which also separate the arguments of a media
+     * action (`?sizes=(max-width:26em)+100vw,+50vw`, or `system.images.defaults`),
+     * so any further arguments are joined back on. getgrav/grav#4473.
+     *
      * @param  string|null $sizes
+     * @param  string ...$more
      * @return string
      */
-    public function sizes($sizes = null)
+    public function sizes($sizes = null, ...$more)
     {
+        if ($more) {
+            $sizes = implode(',', [(string) $sizes, ...$more]);
+        }
         if ($sizes) {
             $this->sizes = $sizes;
 

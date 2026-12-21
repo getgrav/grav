@@ -4,6 +4,7 @@
 1. [](#bugfix)
     * `truncate_html` and `safe_truncate_html` (and HTML page summaries) no longer add the ellipsis when the text is exactly as long as the limit and nothing was cut, and letter mode no longer counts one letter too many each time it steps into a new text node, so summaries reach their configured size. Thanks [@farisbasha](https://github.com/farisbasha) [#4472](https://github.com/getgrav/grav/pull/4472)
     * With `native_yaml` frontmatter on and the yaml extension installed, a page whose frontmatter has a plain `y:`, `n:`, `yes:`, `no:`, `on:` or `off:` key keeps that key as text instead of reading and saving it as `1:` or `0:` [#4475](https://github.com/getgrav/grav/issues/4475)
+    * A Markdown image's media action arguments are split on commas before they are decoded, so an encoded `%2C` stays inside its argument and `+` reads as a space, and `?sizes=%28max-width%3A26em%29+100vw%2C+60vw` gives the whole `sizes` list as in the docs instead of `(max-width:26em)+100vw`. A `sizes` list with commas in `images.defaults` is kept whole too, and an external image keeps its query string as written [#4473](https://github.com/getgrav/grav/issues/4473)
 
 # v2.2.47
 ## 12/17/2026

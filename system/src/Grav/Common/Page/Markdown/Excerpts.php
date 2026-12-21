@@ -109,9 +109,11 @@ class Excerpts
         // If there is a query, then parse it and build action calls.
         if (isset($url_parts['query'])) {
             $actions = [];
+            $written = [];
             foreach (explode('&', (string) $url_parts['query']) as $item) {
                 $parts = explode('=', $item, 2);
                 $actions[$parts[0]] = isset($parts[1]) ? rawurldecode($parts[1]) : true;
+                $written[$parts[0]] = isset($parts[1]) ? $item : $parts[0] . '=1';
             }
 
             // Valid attributes supported.
@@ -140,7 +142,12 @@ class Excerpts
                 }
             }
 
-            $url_parts['query'] = http_build_query($actions, '', '&', PHP_QUERY_RFC3986);
+            // An image keeps its media actions as written: processMediaActions() splits
+            // the arguments on a literal `,` before it decodes them, so an encoded `%2C`
+            // stays inside its argument. getgrav/grav#4473.
+            $url_parts['query'] = $type === 'image'
+                ? implode('&', array_intersect_key($written, $actions))
+                : http_build_query($actions, '', '&', PHP_QUERY_RFC3986);
         }
 
         // If no query elements left, unset query.
@@ -208,12 +215,9 @@ class Excerpts
             return $excerpt;
         }
 
+        // The query holds the media actions (`?resize=400,200`), still encoded:
+        // processMediaActions() decodes each argument.
         $url_parts = $this->parseDestination((string) $excerpt['element']['attributes']['src']);
-        // The query holds the media actions (`?resize=400,200`), which the link pass
-        // before this one wrote back encoded.
-        if (isset($url_parts['query'])) {
-            $url_parts['query'] = rawurldecode((string) $url_parts['query']);
-        }
 
         $media = null;
         $filename = null;
@@ -309,7 +313,7 @@ class Excerpts
         if (isset($url_parts['query'])) {
             foreach (explode('&', (string) $url_parts['query']) as $item) {
                 $parts = explode('=', $item, 2);
-                $actions[] = ['method' => $parts[0], 'params' => $parts[1] ?? null];
+                $actions[] = ['method' => rawurldecode($parts[0]), 'params' => $parts[1] ?? null, 'encoded' => true];
             }
         }
 
@@ -353,12 +357,18 @@ class Excerpts
                 continue;
             }
 
-            $matches = [];
+            // A literal `,` separates the arguments. One from the query is decoded only
+            // after that split, as a form value (`+` is a space), so an encoded `%2C`
+            // stays part of its argument: `sizes=%28max-width%3A26em%29+100vw%2C+50vw`.
+            // getgrav/grav#4473.
+            $args = explode(',', (string) $action['params']);
+            if (!empty($action['encoded'])) {
+                $args = array_map('urldecode', $args);
+            }
 
-            if (preg_match('/\[(.*)\]/', (string) $action['params'], $matches)) {
+            $matches = [];
+            if (preg_match('/\[(.*)\]/', implode(',', $args), $matches)) {
                 $args = [explode(',', $matches[1])];
-            } else {
-                $args = explode(',', (string) $action['params']);
             }
 
             // Only media and link results replace the current medium.
