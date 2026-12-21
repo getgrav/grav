@@ -61,7 +61,9 @@ class CompiledMarkdownFile extends MarkdownFile
      * Parse frontmatter with libyaml when the yaml extension is installed (`system.pages.frontmatter.native_yaml`).
      *
      * Off by default: libyaml reads unquoted dates as strings and `yes`/`no` as booleans, which
-     * changes existing frontmatter where the Symfony parser has always been used.
+     * changes existing frontmatter where the Symfony parser has always been used. A frontmatter
+     * with a plain `y:`, `n:`, `yes:`, `no:`, `on:` or `off:` key is always parsed by Symfony,
+     * see YamlFormatter::hasBooleanLikeKey().
      *
      * @var bool
      */
@@ -414,7 +416,10 @@ class CompiledMarkdownFile extends MarkdownFile
             ? str_replace("\n\t", "\n    ", $rawFrontmatter)
             : $rawFrontmatter;
 
-        $native = function_exists('yaml_parse') && $this->setting('native');
+        // libyaml reads plain `y`, `n`, `yes`, `no`, `on` and `off` keys as booleans, so `y: 20` would come
+        // back (and be saved) as `1: 20`. Such a frontmatter is parsed by Symfony, as configuration is.
+        $native = function_exists('yaml_parse') && $this->setting('native')
+            && !YamlFormatter::hasBooleanLikeKey($frontmatter);
         $compat = (bool)$this->setting('compat', true);
 
         if (self::$scan !== null) {

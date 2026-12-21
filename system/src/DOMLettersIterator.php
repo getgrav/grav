@@ -98,8 +98,9 @@ final class DOMLettersIterator implements Iterator
             }
 
             $this->offset++;
-            $this->key++;
             if ($this->letters && $this->offset < count($this->letters)) {
+                $this->key++;
+
                 return;
             }
 

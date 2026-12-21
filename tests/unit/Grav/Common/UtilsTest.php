@@ -179,8 +179,19 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
         self::assertEquals('<p>This is a...</p>', Utils::truncateHtml('<p>This is a string to truncate</p>', 10));
         self::assertEquals('<p>This is a string to truncate</p>', Utils::truncateHtml('<p>This is a string to truncate</p>', 100));
         self::assertEquals('<input type="file" id="file" multiple />', Utils::truncateHtml('<input type="file" id="file" multiple />', 6));
-        self::assertEquals('<ol><li>item 1 <i>so...</i></li></ol>', Utils::truncateHtml('<ol><li>item 1 <i>something</i></li><li>item 2 <strong>bold</strong></li></ol>', 10));
+        self::assertEquals('<ol><li>item 1 <i>som...</i></li></ol>', Utils::truncateHtml('<ol><li>item 1 <i>something</i></li><li>item 2 <strong>bold</strong></li></ol>', 10));
         self::assertEquals("<p>This is a string.</p>\n<p>It splits two lines.</p>", Utils::truncateHtml("<p>This is a string.</p>\n<p>It splits two lines.</p>", 100));
+
+        // Exactly at the limit: nothing is cut, so no ellipsis is added.
+        self::assertEquals('abc', Utils::truncateHtml('abc', 3));
+        self::assertEquals('<p>abc</p>', Utils::truncateHtml('<p>abc</p>', 3));
+        self::assertEquals('<p>ab</p><p>c</p>', Utils::truncateHtml('<p>ab</p><p>c</p>', 3));
+        self::assertEquals('abc<br>', Utils::truncateHtml('abc<br>', 3));
+        self::assertEquals('<p>a</p><p>bc</p>', Utils::truncateHtml('<p>a</p><p>bc</p>', 3));
+        self::assertEquals('a<b>b</b>c', Utils::truncateHtml('a<b>b</b>c', 3));
+        self::assertEquals('<p>a<em>b</em>c...</p>', Utils::truncateHtml('<p>a<em>b</em>c</p><p>d</p>', 3));
+        self::assertEquals('ab...', Utils::truncateHtml('abc', 2));
+        self::assertEquals('<p>abc...</p>', Utils::truncateHtml('<p>abcd</p>', 3));
     }
 
     public function testSafeTruncateHtml(): void
@@ -193,6 +204,12 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
         self::assertEquals('<p>This is a string to truncate</p>', Utils::safeTruncateHtml('<p>This is a string to truncate</p>', 20));
         self::assertEquals('<input type="file" id="file" multiple />', Utils::safeTruncateHtml('<input type="file" id="file" multiple />', 6));
         self::assertEquals('<ol><li>item 1 <i>something</i></li><li>item 2...</li></ol>', Utils::safeTruncateHtml('<ol><li>item 1 <i>something</i></li><li>item 2 <strong>bold</strong></li></ol>', 5));
+
+        // Exactly at the limit: nothing is cut, so no ellipsis is added.
+        self::assertEquals('one two three', Utils::safeTruncateHtml('one two three', 3));
+        self::assertEquals('one two three ', Utils::safeTruncateHtml('one two three ', 3));
+        self::assertEquals('<p>one two</p><p>three</p>', Utils::safeTruncateHtml('<p>one two</p><p>three</p>', 3));
+        self::assertEquals('<p>one two</p><p>three...</p>', Utils::safeTruncateHtml('<p>one two</p><p>three four</p>', 3));
     }
 
     public function testDecodeNonAsciiEntities(): void

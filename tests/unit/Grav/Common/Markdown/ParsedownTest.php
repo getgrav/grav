@@ -1381,6 +1381,48 @@ class ParsedownTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
+     * A literal `,` separates the arguments of a media action, an encoded `%2C` is part
+     * of one argument, and `+` is a space, as in the docs' `sizes` example. The query
+     * used to be decoded whole before it was split, so `%2C` split `sizes` in two and
+     * the second half was dropped. getgrav/grav#4473.
+     */
+    public function testEncodedMediaActionArguments(): void
+    {
+        $this->uri->initializeWithURL('http://testing.dev/item2/item2-2')->init();
+
+        self::assertStringContainsString(
+            ' sizes="(max-width:26em) 100vw, 50vw"',
+            $this->parsedown->text('![](sample-image.jpg?derivatives=320,1600,300&sizes=%28max-width%3A26em%29+100vw%2C+50vw)')
+        );
+        // A `sizes` list written with literal commas, or set in `images.defaults`, is kept whole.
+        self::assertStringContainsString(
+            ' sizes="(max-width:26em) 100vw, 50vw"',
+            $this->parsedown->text('![](sample-image.jpg?derivatives=320,1600,300&sizes=(max-width:26em)+100vw,+50vw)')
+        );
+        // A literal comma still separates the arguments: the attribute name from its value.
+        self::assertStringContainsString(
+            ' title="Hello, world"',
+            $this->parsedown->text('![](sample-image.jpg?attribute=title,Hello%2C+world)')
+        );
+        // A bracketed list is still one array argument.
+        self::assertMatchesRegularExpression(
+            '/srcset="[^"]+360w, [^"]+720w, [^"]+1024w"/',
+            $this->parsedown->text('![](sample-image.jpg?derivatives=[360,720])')
+        );
+        // The query of an image that is not page media is written out as it was given.
+        self::assertSame(
+            '<p><img src="https://example.com/x.png?sig=a%2Bb%26c&amp;w=1" alt="" /></p>',
+            $this->parsedown->text('![](https://example.com/x.png?sig=a%2Bb%26c&w=1)')
+        );
+
+        $this->setImagesDefaults(['derivatives' => '320,1600,300', 'sizes' => '(max-width:26em) 100vw, 50vw']);
+        self::assertStringContainsString(
+            ' sizes="(max-width:26em) 100vw, 50vw"',
+            $this->parsedown->text('![](sample-image.jpg)')
+        );
+    }
+
+    /**
      * A file name with a `%`, `#` or `?` in it can only be written percent-encoded,
      * and the encoded form has to stay part of the name: decoding it before the URL
      * was split read `%23` as a fragment and `%3F` as a query. The URL written out
