@@ -3,6 +3,7 @@
 use Codeception\Util\Fixtures;
 use Grav\Common\Cache;
 use Grav\Common\Grav;
+use Grav\Common\Language\Language;
 use Grav\Common\Page\Collection;
 use Grav\Common\Page\Interfaces\PageInterface;
 use Grav\Common\Page\PageIndexStore;
@@ -177,6 +178,66 @@ class PagesLazyIndexTest extends \PHPUnit\Framework\TestCase
         // sort used the flags and dates stored in the children index.
         self::assertLessThanOrEqual(2, $pages->getIndexStats()['hydrated']);
         self::assertSame(array_slice($expected, 0, 3), $this->titles($collection));
+    }
+
+    /**
+     * A folder without a page file is not a page, so a page's collection leaves it out whether or not
+     * the site has languages configured (getgrav/grav#4479).
+     *
+     * @dataProvider providerFoldersWithoutAPageFile
+     */
+    public function testCollectionLeavesOutFoldersWithoutAPageFile(array $languages, bool $lazy): void
+    {
+        $this->writePage('02.blog/archive/2025/old-post/item.md', ['title' => 'Old post', 'date' => '2025-06-01']);
+        $language = $this->grav['language'];
+        $this->grav['config']->set('system.languages.supported', $languages);
+        unset($this->grav['language']);
+        $this->grav['language'] = new Language($this->grav);
+
+        try {
+            self::assertSame($languages !== [], $this->grav['language']->enabled());
+            $this->request($lazy);
+            $pages = $this->request($lazy);
+            self::assertSame($lazy ? 'lazy' : 'blob', $pages->getIndexStats()['mode']);
+            $blog = $pages->find('/blog');
+
+            $all = $blog->collection(['items' => '@self.descendants']);
+            if ($lazy && !$languages) {
+                // Only the root and /blog itself: the children index knows which entries are folders.
+                self::assertLessThanOrEqual(2, $pages->getIndexStats()['hydrated']);
+            }
+
+            $posts = $this->titles($blog->collection(['items' => '@self.descendants', 'filter' => ['type' => 'item']]));
+            self::assertCount(13, $posts);
+            self::assertContains('Old post', $posts);
+
+            // Gallery is the only page below /blog that is not a post.
+            self::assertEqualsCanonicalizing([...$posts, 'Gallery'], $this->titles($all));
+
+            $children = $blog->collection(['items' => '@self.children']);
+            self::assertCount(12, $children);
+            self::assertArrayNotHasKey($this->pagesDir . '/02.blog/archive', $children->toArray());
+
+            $folders = $blog->collection(['items' => '@self.descendants', 'filter' => ['translated' => false]]);
+            self::assertSame(['archive', '2025'], array_column($folders->toArray(), 'slug'));
+        } finally {
+            $this->grav['config']->set('system.languages.supported', []);
+            unset($this->grav['language']);
+            $this->grav['language'] = $language;
+        }
+    }
+
+    /**
+     * @return array<string,array{string[],bool}>
+     */
+    public static function providerFoldersWithoutAPageFile(): array
+    {
+        return [
+            'no languages' => [[], false],
+            'no languages, lazy index' => [[], true],
+            'one language' => [['en'], false],
+            'one language, lazy index' => [['en'], true],
+        ];
     }
 
     public function testDescendantItemsKeepTheirSlug(): void

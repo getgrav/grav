@@ -2639,6 +2639,7 @@ class Pages
                         'routable' => $child->routable(),
                         'published' => $child->published(),
                         'module' => $child->isModule(),
+                        'page' => $child->isPage(),
                         // Common sort keys, frozen here so ordered collections can
                         // be sorted straight from the index without loading pages.
                         'title' => $child->title(),
