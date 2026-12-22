@@ -63,6 +63,16 @@ class Cron
     public const TYPE_WEEK = 'week';
     public const TYPE_MONTH = 'month';
     public const TYPE_YEAR = 'year';
+
+    /** Names a cron expression can use instead of the numbers, same as in CronExpression */
+    private const MONTH_NAMES = [
+        1 => 'JAN', 2 => 'FEB', 3 => 'MAR', 4 => 'APR', 5 => 'MAY', 6 => 'JUN',
+        7 => 'JUL', 8 => 'AUG', 9 => 'SEP', 10 => 'OCT', 11 => 'NOV', 12 => 'DEC'
+    ];
+    private const WEEKDAY_NAMES = [
+        1 => 'MON', 2 => 'TUE', 3 => 'WED', 4 => 'THU', 5 => 'FRI', 6 => 'SAT', 7 => 'SUN'
+    ];
+
     /**
      *
      * @var array
@@ -193,6 +203,8 @@ class Cron
             foreach ($texts['weekdays'] as $i => $wd) {
                 $dow = str_replace((string) ($i + 1), $wd, $dow);
             }
+            // Sunday can be written as both 0 and 7
+            $dow = str_replace('0', $texts['weekdays'][6], $dow);
             $elements[] = sprintf($texts['text_dow'], $dow);
         }
 
@@ -387,7 +399,7 @@ class Cron
      */
     public function setMonths($months)
     {
-        $this->months = $this->cronToArray($months, 1, 12);
+        $this->months = $this->cronToArray(str_ireplace(self::MONTH_NAMES, array_keys(self::MONTH_NAMES), $months), 1, 12);
 
         return $this;
     }
@@ -398,7 +410,7 @@ class Cron
      */
     public function setDaysOfWeek($dow)
     {
-        $this->dow = $this->cronToArray($dow, 0, 7);
+        $this->dow = $this->cronToArray(str_ireplace(self::WEEKDAY_NAMES, array_keys(self::WEEKDAY_NAMES), $dow), 0, 7);
 
         return $this;
     }
