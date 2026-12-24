@@ -31,6 +31,14 @@ class FilesystemExtension extends AbstractExtension
     }
 
     /**
+     * @return array{}
+     */
+    public function getSandboxSignatureEntries(): array
+    {
+        return [];
+    }
+
+    /**
      * @return TwigFilter[]
      */
     public function getFilters()
@@ -262,7 +270,7 @@ class FilesystemExtension extends AbstractExtension
             return false;
         }
 
-        return getimagesize($filename);
+        return @getimagesize($filename);
     }
 
     /**

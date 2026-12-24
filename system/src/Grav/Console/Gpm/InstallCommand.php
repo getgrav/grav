@@ -334,7 +334,14 @@ class InstallCommand extends GpmCommand
 
             if ($answer) {
                 foreach ($packages as $dependencyName => $dependencyVersion) {
-                    $package = $this->gpm->findPackage($dependencyName);
+                    // findPackage() returns false, not null, when nothing in the
+                    // index matches — and processPackage() is typed ?Package, so
+                    // passing that straight through was a TypeError rather than
+                    // the "Package not found on the GPM!" message it already
+                    // knows how to print. A plugin asking for a dependency that
+                    // does not exist on this Grav version (the 1.7 `admin`
+                    // plugin, say) must report it, not fatal.
+                    $package = $this->gpm->findPackage($dependencyName) ?: null;
                     $this->processPackage($package, $type === 'update');
                 }
                 $io->newLine();
@@ -580,9 +587,19 @@ class InstallCommand extends GpmCommand
         }
 
         $version = $package->available ?? $package->version;
-        $license = Licenses::get($package->slug);
+        $license = Licenses::forPackage($package);
 
         $io->writeln("Preparing to install <cyan>{$package->name}</cyan> [v{$version}]");
+
+        $destination = $this->destination . DS . $package->install_path;
+        // Preserve the existing explicit symlink-replacement prompt below.
+        if (!is_link($destination)) {
+            $issue = Installer::getDestinationIssue($destination, $package->package_type === 'themes');
+            if ($issue !== null) {
+                $io->error($issue);
+                return false;
+            }
+        }
 
         $io->write('  |- Downloading package...     0%');
         $this->file = $this->downloadPackage($package, $license);
@@ -651,6 +668,10 @@ class InstallCommand extends GpmCommand
         } catch (Exception $e) {
             if (!empty($package->premium) && $e->getCode() === 401) {
                 $message = '<yellow>Unauthorized Premium License Key</yellow>';
+                $reason = Licenses::refusalReason($e);
+                if ($reason !== null) {
+                    $message .= "\n" . $reason;
+                }
             } else {
                 $message = $e->getMessage();
             }
@@ -710,6 +731,12 @@ class InstallCommand extends GpmCommand
             unlink($this->destination . DS . $package->install_path);
         }
 
+        $issue = Installer::getDestinationIssue($this->destination . DS . $package->install_path, $package->package_type === 'themes');
+        if ($issue !== null) {
+            $io->error($issue);
+            return false;
+        }
+
         $io->write("\x0D");
         $io->writeln('  |- Checking destination...  <green>ok</green>');
 
@@ -731,7 +758,11 @@ class InstallCommand extends GpmCommand
 
         Installer::install($this->file, $this->destination, ['install_path' => $package->install_path, 'theme' => $type === 'themes', 'is_update' => $is_update]);
         $error_code = Installer::lastErrorCode();
-        Folder::delete($this->tmp);
+        // A temporary folder that can't be removed must not fail the install (#4457).
+        try {
+            Folder::delete($this->tmp);
+        } catch (\Throwable) {
+        }
 
         if ($error_code) {
             $io->write("\x0D");

@@ -14,6 +14,7 @@ use Grav\Common\Config\Config;
 use Grav\Common\Grav;
 use Grav\Common\Markdown\Parsedown;
 use Grav\Common\Markdown\ParsedownExtra;
+use Grav\Common\Media\MediaRouteUrls;
 use Grav\Common\Page\Header;
 use Grav\Common\Page\Interfaces\PageInterface;
 use Grav\Common\Page\Markdown\Excerpts;
@@ -192,7 +193,15 @@ trait PageContentTrait
             $this->setProperty('media', $var);
         }
 
-        return $this->getProperty('media');
+        $media = $this->getProperty('media');
+
+        // Applied here rather than where the collection is built because the
+        // route depends on the active language and base route. See Page::media().
+        if ($this instanceof PageInterface) {
+            MediaRouteUrls::apply($this, $media);
+        }
+
+        return $media;
     }
 
     /**
@@ -242,11 +251,110 @@ trait PageContentTrait
      */
     public function published($var = null): bool
     {
-        return $this->loadHeaderProperty(
+        // A page under an unpublished parent that cascades is unpublished whatever its own setting says.
+        return $this->isPublishedByItself($var) && null === $this->unpublishedBy();
+    }
+
+    /**
+     * Whether the page is published by its own setting or dates, whatever its ancestors say.
+     *
+     * @param bool|null $var
+     * @return bool
+     */
+    protected function isPublishedByItself($var = null): bool
+    {
+        // Only an explicit value is kept: without one, the publishing dates decide at the time of asking.
+        $published = $this->loadHeaderProperty(
             'published',
             $var,
-            static fn($value) => (bool)($value ?? true)
+            static fn($value) => null !== $value ? (bool)$value : null
         );
+
+        return $published ?? $this->isPublishedByDates();
+    }
+
+    /**
+     * Whether unpublishing this page also unpublishes every page below it: the page's `cascade_unpublish`
+     * header, or `system.pages.cascade_unpublish` when the page doesn't set it.
+     *
+     * @return bool
+     */
+    public function cascadesUnpublish(): bool
+    {
+        $value = $this->getNestedProperty('header.cascade_unpublish');
+        if (null === $value || '' === $value) {
+            $value = Grav::instance()['config']->get('system.pages.cascade_unpublish', false);
+        }
+
+        return (bool)$value;
+    }
+
+    /**
+     * The raw route of the ancestor that unpublishes this page through `cascade_unpublish`, or null when
+     * no ancestor does. A page unpublished by its own setting or dates returns null.
+     *
+     * @return string|null
+     */
+    public function unpublishedBy(): ?string
+    {
+        if ($this->root()) {
+            return null;
+        }
+
+        $parent = $this->parent();
+        if (!$parent || $parent->root()) {
+            return null;
+        }
+
+        // The ancestor furthest up wins, the same as Pages does when it builds the tree.
+        if (method_exists($parent, 'unpublishedBy') && null !== ($by = $parent->unpublishedBy())) {
+            return $by;
+        }
+
+        if (method_exists($parent, 'cascadesUnpublish') && $parent->cascadesUnpublish()) {
+            // No ancestor unpublishes the parent, so only its own state is left to ask. published() would walk
+            // all of its ancestors a second time, which doubles the work at every level.
+            $published = $parent instanceof self ? $parent->isPublishedByItself() : $parent->published();
+            if (!$published) {
+                return $parent->rawRoute();
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Handle publishing dates when there is no explicit published option, like Page::setPublishState() does.
+     * Routing, menus, collections and taxonomy all ask published(), so the dates are applied there. The cache
+     * lifetime is shortened to the next date, so cached data does not outlive a publish or unpublish.
+     *
+     * @return bool
+     */
+    protected function isPublishedByDates(): bool
+    {
+        $grav = Grav::instance();
+        if (!$grav['config']->get('system.pages.publish_dates')) {
+            return true;
+        }
+
+        $time = time();
+        $start = $this->publishDate();
+        if ($start && $start > $time) {
+            $grav['cache']->setLifetime($start);
+
+            return false;
+        }
+
+        $stop = $this->unpublishDate();
+        if ($stop) {
+            if ($stop < $time) {
+                return false;
+            }
+
+            $grav['cache']->setLifetime($stop);
+        }
+
+        return true;
     }
 
     /**
@@ -437,7 +545,8 @@ trait PageContentTrait
         return $this->loadHeaderProperty(
             'dateformat',
             $var,
-            static fn($value) => $value
+            // The header can hold anything, but only a string is a date format.
+            static fn($value) => is_string($value) ? $value : null
         );
     }
 
@@ -450,6 +559,11 @@ trait PageContentTrait
             'taxonomy',
             $var,
             static function ($value) {
+                // Plain data only, as the cast below would list an object's private and protected properties.
+                $value = Header::plainData($value);
+                if ($value instanceof \stdClass) {
+                    $value = get_object_vars($value);
+                }
                 if (is_array($value)) {
                     // make sure first level are arrays
                     array_walk($value, static function (&$val) {
@@ -461,7 +575,8 @@ trait PageContentTrait
                     });
                 }
 
-                return $value ?? [];
+                // Anything else (an empty string, false, 0...) is no taxonomy, the same as in Page::taxonomy().
+                return is_array($value) ? $value : [];
             }
         );
     }
@@ -525,7 +640,8 @@ trait PageContentTrait
      */
     protected function offsetPrepare_header($value)
     {
-        return $this->offsetLoad_header($value);
+        // A header set at runtime holds plain data only, as one loaded from storage does.
+        return $this->offsetLoad_header(Header::plainData($value));
     }
 
     /**
@@ -597,7 +713,9 @@ trait PageContentTrait
      */
     protected function processSummary($size = null, $textOnly = false): string
     {
-        $config = (array)Grav::instance()['config']->get('site.summary');
+        // An empty `summary:` in user/config/site.yaml replaces the shipped settings with null, so fall back to the
+        // shipped defaults for anything missing.
+        $config = array_merge(['enabled' => true, 'format' => 'short', 'size' => 300], (array)Grav::instance()['config']->get('site.summary'));
         $config_page = (array)$this->getNestedProperty('header.summary');
         if ($config_page) {
             $config = array_merge($config, $config_page);
@@ -653,7 +771,9 @@ trait PageContentTrait
 
         $summary = Utils::truncateHTML($content, $size);
 
-        return html_entity_decode($summary, ENT_COMPAT | ENT_HTML5, 'UTF-8');
+        // Only undo the entities the truncator leaves for non-ASCII characters; decoding &lt; and friends as well
+        // would turn text that the content escaped back into markup.
+        return Utils::decodeNonAsciiEntities($summary);
     }
 
     /**
@@ -697,7 +817,20 @@ trait PageContentTrait
         $twig_first = $this->getNestedProperty('header.twig_first') ?? $config->get('system.pages.twig_first', false);
         $never_cache_twig = $this->getNestedProperty('header.never_cache_twig') ?? $config->get('system.pages.never_cache_twig', false);
 
-        if ($cache_enable) {
+        // Editor-authored content Twig is request-aware even inside the sandbox, and
+        // the render cache below is keyed on the page key and the config checksum
+        // only, with no session or request dimension. Cache the markdown, re-run the
+        // Twig every request, including editor-authored module bodies. Mirrors
+        // Page::content(). (GHSA-pp89-h475-7gj6)
+        if ($process_twig) {
+            $never_cache_twig = true;
+        }
+
+        // Twig-first content that is never cached has no Twig-free stage to read
+        // back either: the Twig output is what Markdown parses.
+        $twig_first_uncached = $twig_first && $process_twig && $never_cache_twig;
+
+        if ($cache_enable && !$twig_first_uncached) {
             $cache = $this->getCache('render');
             // Mix the full config checksum into the cache id so any change
             // to system, site, security, or plugin config (including the
@@ -744,7 +877,7 @@ trait PageContentTrait
             $this->_content = $content;
             $grav->fireEvent('onPageContentRaw', new Event(['page' => $this]));
 
-            if ($twig_first && !$never_cache_twig) {
+            if ($twig_first) {
                 if ($process_twig) {
                     $this->_content = $this->processTwig($this->_content);
                 }
@@ -781,12 +914,15 @@ trait PageContentTrait
 
         \assert(is_string($this->_content));
 
-        // Handle summary divider
+        // Handle summary divider, only where it stands as a block of its own between tags:
+        // cut out of the middle of raw HTML, what is left would join into new markup.
+        // Mirrors Page::content().
         $delimiter = $config->get('site.summary.delimiter', '===');
-        $divider_pos = mb_strpos($this->_content, "<p>{$delimiter}</p>");
-        if ($divider_pos !== false) {
-            $this->setProperty('summary_size', $divider_pos);
-            $this->_content = str_replace("<p>{$delimiter}</p>", '', $this->_content);
+        $divider = '~(?:\G|>)\s*\K' . preg_quote("<p>{$delimiter}</p>", '~') . '(?=\s*(?:<|$))~';
+        $parts = preg_split($divider, $this->_content);
+        if ($parts && count($parts) > 1) {
+            $this->setProperty('summary_size', mb_strlen($parts[0]));
+            $this->_content = implode('', $parts);
         }
 
         // Fire event when Page::content() is called
@@ -806,7 +942,6 @@ trait PageContentTrait
         /** @var Twig $twig */
         $twig = Grav::instance()['twig'];
 
-        /** @var PageInterface $this */
         return $twig->processPage($this, $content);
     }
 
@@ -822,10 +957,7 @@ trait PageContentTrait
      */
     protected function processMarkdown($content, array $options = []): string
     {
-        /** @var PageInterface $self */
-        $self = $this;
-
-        $excerpts = new Excerpts($self, $options);
+        $excerpts = new Excerpts($this, $options);
 
         // Initialize the preferred variant of markdown parser.
         if (isset($options['extra'])) {
@@ -840,10 +972,15 @@ trait PageContentTrait
                 '/' . Utils::generateRandomString(3),
                 Utils::generateRandomString(3) . '/'
             ];
-            // Base64 encode any twig.
+            // Hex-encode any twig, as Page::processMarkdown() does. Hex is [0-9a-f]
+            // with no padding, so the placeholder can't collide with Markdown syntax.
+            // base64 was unsafe here too: its alphabet holds the '/' and the letters
+            // of the tokens, so the decode pattern below could run from one placeholder
+            // through the page text behind it into the next one and base64-decode that
+            // text into raw HTML after Markdown and the save-time XSS checks.
             $content = preg_replace_callback(
                 ['/({#.*?#})/mu', '/({{.*?}})/mu', '/({%.*?%})/mu'],
-                static fn($matches) => $token[0] . base64_encode((string) $matches[1]) . $token[1],
+                static fn($matches) => $token[0] . bin2hex((string) $matches[1]) . $token[1],
                 $content
             );
         }
@@ -851,10 +988,10 @@ trait PageContentTrait
         $content = $parsedown->text($content);
 
         if ($keepTwig) {
-            // Base64 decode the encoded twig.
+            // Hex decode the encoded twig.
             $content = preg_replace_callback(
-                ['`' . $token[0] . '([A-Za-z0-9+/]+={0,2})' . $token[1] . '`mu'],
-                static fn($matches) => base64_decode((string) $matches[1]),
+                ['`' . $token[0] . '([0-9a-f]+)' . $token[1] . '`mu'],
+                static fn($matches) => hex2bin((string) $matches[1]),
                 (string) $content
             );
         }

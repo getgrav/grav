@@ -94,6 +94,9 @@ class MarkdownFormatter extends AbstractFormatter
         $encoded = '';
         if ($header) {
             $encoded = "---\n" . trim($this->getHeaderFormatter()->encode($data['header'])) . "\n---\n\n";
+        } elseif (str_starts_with(ltrim($body, "\xef\xbb\xbf \n\r\t\v\0"), '---')) {
+            // Without an empty block in front of it, a `---` block at the top of the body would decode as the header.
+            $encoded = "---\n" . trim($this->getHeaderFormatter()->encode([])) . "\n---\n\n";
         }
         $encoded .= $body;
 
@@ -131,7 +134,10 @@ class MarkdownFormatter extends AbstractFormatter
         }
 
         // Parse header.
-        preg_match($headerRegex, ltrim($data), $matches);
+        if (preg_match($headerRegex, ltrim($data), $matches) === false) {
+            // Too large for pcre.backtrack_limit, or not valid UTF-8: never read that as "no frontmatter".
+            throw new RuntimeException('Failed to read the frontmatter: ' . preg_last_error_msg());
+        }
         if (empty($matches)) {
             $content[$bodyVar] = $data;
         } else {

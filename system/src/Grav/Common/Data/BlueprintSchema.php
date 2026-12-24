@@ -29,6 +29,23 @@ class BlueprintSchema extends BlueprintSchemaBase implements ExportInterface
     /** @var array */
     protected $filter = ['validation' => true, 'xss_check' => true];
 
+    /**
+     * Provenance of the directives this schema resolves. Defaults to trusted for
+     * file-compiled config blueprints; {@see Blueprint} lowers it for page-authored
+     * forms. See {@see Blueprint::$trusted}.
+     *
+     * @var bool
+     */
+    protected $trusted = true;
+
+    /**
+     * Number of dots in the deepest field name, refreshed by {@see self::filter()}.
+     * Bounds the ancestor walk in {@see self::filterArray()}.
+     *
+     * @var int
+     */
+    protected $itemDepth = 0;
+
     /** @var array */
     protected $ignoreFormKeys = [
         'title' => true,
@@ -109,7 +126,33 @@ class BlueprintSchema extends BlueprintSchemaBase implements ExportInterface
     {
         $this->buildIgnoreNested($this->nested);
 
-        return $this->filterArray($data, $this->nested, '', $missingValuesAsNull, $keepEmptyValues) ?? [];
+        // No prefix with more dots than the deepest field name can be a key of $this->items.
+        $this->itemDepth = 0;
+        foreach ($this->items as $name => $item) {
+            $this->itemDepth = max($this->itemDepth, substr_count((string)$name, '.'));
+        }
+
+        return $this->filterArray(static::dropMergeKeys($data), $this->nested, '', $missingValuesAsNull, $keepEmptyValues) ?? [];
+    }
+
+    /**
+     * Remove `<<` keys at any depth. YAML reads `<<` back as the merge key, so it can't be
+     * saved as data (see YamlFormatter::assertNoMergeKeys()); dropping it here lets a form
+     * save the rest of its data.
+     *
+     * @param array $data
+     * @return array
+     */
+    protected static function dropMergeKeys(array $data): array
+    {
+        unset($data['<<']);
+        foreach ($data as $key => $value) {
+            if (is_array($value)) {
+                $data[$key] = static::dropMergeKeys($value);
+            }
+        }
+
+        return $data;
     }
 
     /**
@@ -272,6 +315,28 @@ class BlueprintSchema extends BlueprintSchemaBase implements ExportInterface
                 // Skip any data in the ignored field.
                 unset($results[$key]);
                 continue;
+            }
+
+            // A well-formed submission nests its data; a flat dot-notation key such as
+            // `access.admin.super` only appears when a caller tries to address a child
+            // path directly. The guard above is keyed on a field's own path, so a flat
+            // key resolves to no rule at all and slips past it, and FlexObject::update()
+            // then expands it again via setNestedProperty(), writing straight into a
+            // subtree the blueprint disabled or gated with `security@`. Drop the key
+            // when any ancestor path is disabled or ignored, so the per-field guard
+            // holds whichever shape the data arrives in. (GHSA-mwjj-r7vm-pgqm)
+            //
+            // The key can be of any length, so only test the leading segments that
+            // can still name a field. This keeps the walk linear in the key's length.
+            if (null === $rule && str_contains($key, '.')) {
+                $pos = -1;
+                for ($i = 0; $i <= $this->itemDepth && false !== $pos = strpos($key, '.', $pos + 1); $i++) {
+                    $item = $this->items[$parent . substr($key, 0, $pos)] ?? null;
+                    if (!empty($item['disabled']) || !empty($item['validate']['ignore'])) {
+                        unset($results[$key]);
+                        continue 2;
+                    }
+                }
             }
 
             if (null === $field) {
@@ -452,10 +517,54 @@ class BlueprintSchema extends BlueprintSchemaBase implements ExportInterface
         $value = $call['params'];
 
         $default = $field[$property] ?? null;
-        $config = Grav::instance()['config']->get($value, $default);
+        $config = Blueprint::readDynamicConfig((string) $value, $default, $this->trusted);
 
         if (null !== $config) {
             $field[$property] = $config;
         }
+    }
+
+    /**
+     * The toolbox resolves `data-*@` here with no guard at all, a second time
+     * after {@see Blueprint::init()} already resolved it behind
+     * {@see Blueprint::isSafeDynamicCall()}. Apply the same guard so a
+     * page-authored form cannot reach an arbitrary function through
+     * getDefaults(), validate() or filter().
+     *
+     * @param array $field
+     * @param string $property
+     * @param array $call
+     * @return void
+     */
+    protected function dynamicData(array &$field, $property, array $call)
+    {
+        $params = $call['params'];
+
+        if (is_array($params)) {
+            $function = array_shift($params);
+        } else {
+            $function = $params;
+            $params = [];
+        }
+
+        if (!Blueprint::isSafeDynamicCall($function, $params, $this->trusted)) {
+            return;
+        }
+
+        parent::dynamicData($field, $property, $call);
+    }
+
+    /**
+     * Declare whether the directives this schema resolves came from an author
+     * controlled source. {@see Blueprint::initInternals()} sets it.
+     *
+     * @param bool $trusted
+     * @return $this
+     */
+    public function setTrusted(bool $trusted)
+    {
+        $this->trusted = $trusted;
+
+        return $this;
     }
 }

@@ -10,8 +10,10 @@
 namespace Grav\Common\Page;
 
 use Exception;
+use Grav\Common\Assets;
 use Grav\Common\Cache;
 use Grav\Common\Config\Config;
+use Grav\Common\Page\Markdown\MarkdownOutput;
 use Grav\Common\Data\Blueprint;
 use Grav\Common\File\CompiledMarkdownFile;
 use Grav\Common\File\CompiledYamlFile;
@@ -22,12 +24,17 @@ use Grav\Common\Markdown\Parsedown;
 use Grav\Common\Markdown\ParsedownExtra;
 use Grav\Common\Page\Interfaces\PageCollectionInterface;
 use Grav\Common\Page\Interfaces\PageInterface;
+use Grav\Common\Page\Interfaces\PageUuidInterface;
+use Grav\Common\Media\MediaRouteUrls;
 use Grav\Common\Media\Traits\MediaTrait;
 use Grav\Common\Page\Markdown\Excerpts;
 use Grav\Common\Page\Traits\PageFormTrait;
+use Grav\Common\Page\Traits\PageUuidTrait;
 use Grav\Common\Security;
+use Grav\Common\Twig\Sandbox\PageWriteGuard;
 use Grav\Common\Twig\Twig;
 use Grav\Common\Uri;
+use Grav\Common\User\Interfaces\UserInterface;
 use Grav\Common\Utils;
 use Grav\Common\Yaml;
 use Grav\Framework\Flex\Flex;
@@ -35,6 +42,7 @@ use InvalidArgumentException;
 use RocketTheme\Toolbox\Event\Event;
 use RuntimeException;
 use SplFileInfo;
+use Throwable;
 use function dirname;
 use function in_array;
 use function is_array;
@@ -48,10 +56,11 @@ define('PAGE_ORDER_PREFIX_REGEX', '/^[0-9]+\./u');
  * Class Page
  * @package Grav\Common\Page
  */
-class Page implements PageInterface
+class Page implements PageInterface, PageUuidInterface
 {
     use PageFormTrait;
     use MediaTrait;
+    use PageUuidTrait;
 
     /** @var string|null Filename. Leave as null if page is folder. */
     protected $name;
@@ -79,6 +88,8 @@ class Page implements PageInterface
     protected $visible;
     /** @var bool */
     protected $published;
+    /** @var string|null Raw route of the ancestor whose `cascade_unpublish` unpublishes this page, set when the pages are built */
+    protected $unpublished_by;
     /** @var int */
     protected $publish_date;
     /** @var int|null */
@@ -170,6 +181,14 @@ class Page implements PageInterface
      */
     public function __construct()
     {
+        if (self::$scanConfig !== null) {
+            $this->taxonomy = [];
+            $this->process = self::$scanConfig['process'];
+            $this->published = true;
+
+            return;
+        }
+
         /** @var Config $config */
         $config = Grav::instance()['config'];
 
@@ -188,8 +207,123 @@ class Page implements PageInterface
             }
             $raw = [];
         }
-        $this->process = Security::applyProcessDefaults((array) $raw);
+        // Every page starts from the same defaults: share one array between them while it is unchanged.
+        static $process = null;
+        $defaults = Security::applyProcessDefaults((array) $raw);
+        if ($defaults !== $process) {
+            $process = $defaults;
+        }
+        $this->process = $process;
         $this->published = true;
+    }
+
+    /**
+     * Transient config snapshot active during Pages::recurse() to avoid repeated
+     * Pimple container + dot-path config lookups on every page in the site.
+     *
+     * @var array{
+     *     active_lang: string,
+     *     hide_home_route: bool,
+     *     home_alias: string,
+     *     home_route: string,
+     *     force_lowercase_urls: bool,
+     *     is_admin: bool,
+     *     process_frontmatter_twig: bool,
+     *     publish_dates: bool,
+     *     append_url_extension: string
+     * }|null
+     */
+    private static ?array $scanConfig = null;
+
+    /**
+     * @internal
+     */
+    public static function setScanConfig(?array $config): void
+    {
+        self::$scanConfig = $config;
+    }
+
+    /**
+     * Fast-path initializer used by Pages::recurse() where pathname, extension, mtime, and
+     * frontmatter.yaml presence are already known from the directory scan.
+     *
+     * @internal
+     */
+    public function initFromScan(string $pathname, string $extension, int $modified, bool $hasFrontmatterYaml): self
+    {
+        $cfg = self::$scanConfig;
+        $this->initialized = true;
+        $this->extension = $extension;
+
+        // extract page language from page extension ('.md' -> null, '.fr.md' -> 'fr')
+        if ($extension === '.md') {
+            $this->language = null;
+        } else {
+            $this->language = trim(Utils::basename($extension, 'md'), '.') ?: null;
+        }
+
+        if ($cfg !== null) {
+            $this->hide_home_route = $cfg['hide_home_route'];
+            $this->home_route = $cfg['home_route'];
+        } else {
+            $config = Grav::instance()['config'];
+            $this->hide_home_route = $config->get('system.home.hide_in_urls', false);
+            $this->home_route = $this->adjustRouteCase($config->get('system.home.alias'));
+        }
+
+        $this->filePath($pathname);
+        $this->modified = $modified;
+        if ($cfg !== null) {
+            $this->id = $cfg['active_lang'] . $modified . md5($pathname);
+        } else {
+            $this->id($modified . md5($pathname));
+        }
+        $this->routable = true;
+
+        $this->headerInternal(null, $hasFrontmatterYaml);
+
+        $this->date();
+        $this->visible();
+        $this->modularTwig(str_starts_with((string)$this->slug(), '_'));
+        $this->setPublishState();
+        $this->published();
+
+        if ($cfg !== null && $this->url_extension === null && $cfg['append_url_extension'] === '') {
+            $this->url_extension = '';
+        } else {
+            $this->urlExtension();
+        }
+
+        return $this;
+    }
+
+    /**
+     * Fast regex-free equivalent of preg_match(PAGE_ORDER_PREFIX_REGEX, $folder) ('/^[0-9]+\./u').
+     */
+    private static function hasOrderPrefix(?string $folder): bool
+    {
+        if ($folder === null || $folder === '' || $folder[0] < '0' || $folder[0] > '9') {
+            return false;
+        }
+        $len = strspn($folder, '0123456789');
+
+        return isset($folder[$len]) && $folder[$len] === '.';
+    }
+
+    /**
+     * Fast regex-free equivalent of preg_replace(PAGE_ORDER_PREFIX_REGEX, '', $folder).
+     */
+    private static function stripOrderPrefix(?string $folder): string
+    {
+        if ($folder === null || $folder === '') {
+            return '';
+        }
+        if ($folder[0] < '0' || $folder[0] > '9') {
+            return $folder;
+        }
+        $len = strspn($folder, '0123456789');
+
+        return (isset($folder[$len]) && $folder[$len] === '.') ? substr($folder, $len + 1) : $folder;
     }
 
     /**
@@ -271,8 +405,16 @@ class Page implements PageInterface
                     unset($process_fields[$field]);
                 }
             }
-            $text_header = Grav::instance()['twig']->processString(json_encode($process_fields, JSON_UNESCAPED_UNICODE), ['page' => $this]);
-            $this->header((object)(json_decode((string) $text_header, true) + $ignored_fields));
+            // Render each value on its own, so that what Twig prints is only ever the text of that
+            // value. Rendering the JSON of the whole header as one template and decoding the result
+            // let a printed quote or backslash break the header or add keys to it.
+            $twig = Grav::instance()['twig'];
+            array_walk_recursive($process_fields, function (&$value) use ($twig) {
+                if (is_string($value) && Utils::contains($value, ['{{', '{%', '{#'])) {
+                    $value = PageWriteGuard::rendering($this, fn () => $twig->processString($value, ['page' => $this]));
+                }
+            });
+            $this->header((object)($process_fields + $ignored_fields));
         }
     }
 
@@ -415,14 +557,19 @@ class Page implements PageInterface
         $name = substr((string) $this->name, 0, -strlen($this->extension()));
         $dir = $this->path . DS . $this->folder . DS;
 
-        // Prefer the target language file; fall back through the default language
-        // file and the language-agnostic file, matching Grav's content fallback so
-        // an untranslated ancestor inherits the slug the reader would actually see.
-        $candidates = ["{$name}.{$languageCode}.md"];
-        if ($languageCode !== $defaultCode) {
-            $candidates[] = "{$name}.{$defaultCode}.md";
+        // Prefer the target language file, then walk the same fallback chain Grav
+        // uses to load the page in that language (`languages.content_fallback`,
+        // e.g. fr-ca -> fr-fr -> en-us, then the language-agnostic file), so an
+        // untranslated node gets the slug the reader would actually be served.
+        /** @var Language $language */
+        $language = Grav::instance()['language'];
+        $candidates = [];
+        foreach ($language->getFallbackPageExtensions(null, $languageCode) as $extension) {
+            $candidates[] = $name . $extension;
         }
-        $candidates[] = "{$name}.md";
+        if (!$candidates) {
+            $candidates = ["{$name}.{$languageCode}.md", "{$name}.{$defaultCode}.md", "{$name}.md"];
+        }
 
         $slug = null;
         $routesDefault = null;
@@ -434,10 +581,10 @@ class Page implements PageInterface
             $md = CompiledMarkdownFile::instance($file);
             $header = (array) $md->header();
             $md->free();
-            if (!empty($header['slug'])) {
+            if (!empty($header['slug']) && is_scalar($header['slug'])) {
                 $slug = $header['slug'];
             }
-            if (isset($header['routes']['default']) && $header['routes']['default'] !== '') {
+            if (isset($header['routes']['default']) && is_string($header['routes']['default']) && $header['routes']['default'] !== '' && Pages::isLocalRoute($header['routes']['default'])) {
                 $routesDefault = $header['routes']['default'];
             }
             break;
@@ -517,13 +664,39 @@ class Page implements PageInterface
             }
 
             // Force content re-processing.
-            $this->id(time() . md5((string) $this->filePath()));
+            $this->id($this->memoryId());
         }
         if (!$this->frontmatter) {
             $this->header();
         }
+        // A page that comes from the pages cache has its header but not the frontmatter text,
+        // which is left out of the cache (see freeFrontmatter()), so read it from the file.
+        if ($this->frontmatter === null && $this->header) {
+            $file = $this->file();
+            if ($file) {
+                $this->frontmatter = (string)$file->frontmatter();
+                $file->free();
+            }
+        }
 
         return $this->frontmatter;
+    }
+
+    /**
+     * Drop the raw frontmatter text kept next to the parsed header.
+     *
+     * Pages calls this before it caches the pages: the text is a second copy of the header,
+     * and frontmatter() reads it back from the file the first time it is asked for. A page
+     * without a file keeps its text, as there is nothing to read it back from.
+     *
+     * @return void
+     * @internal
+     */
+    public function freeFrontmatter(): void
+    {
+        if ($this->name) {
+            $this->frontmatter = null;
+        }
     }
 
     /**
@@ -534,7 +707,21 @@ class Page implements PageInterface
      */
     public function header($var = null)
     {
+        return $this->headerInternal($var, null);
+    }
+
+    /**
+     * Shared implementation for header() and initFromScan() so frontmatter.yaml presence can
+     * be passed without static state and both cached-scan and file paths share one error handler.
+     *
+     * @param object|array|null $var
+     * @param bool|null $hasFrontmatterYaml
+     * @return object
+     */
+    private function headerInternal($var, ?bool $hasFrontmatterYaml)
+    {
         if ($var) {
+            $var = Header::plainData($var);
             $this->header = (object)$var;
 
             // Update also file object.
@@ -544,20 +731,30 @@ class Page implements PageInterface
             }
 
             // Force content re-processing.
-            $this->id(time() . md5((string) $this->filePath()));
+            $this->id($this->memoryId());
         }
         if (!$this->header) {
-            $file = $this->file();
-            if ($file) {
+            $scanHeader = $this->name ? CompiledMarkdownFile::getCachedScanHeader($this->filePath()) : null;
+            $file = $scanHeader === null ? $this->file() : null;
+            if ($scanHeader !== null || $file) {
                 try {
-                    $this->frontmatter = $file->frontmatter();
-                    $this->header = (object)$file->header();
+                    if ($scanHeader !== null) {
+                        $this->header = (object)$scanHeader;
+                        $this->frontmatter = null;
+                    } else {
+                        $this->header = (object)$file->header();
+                        // A pages rebuild can reuse the header of an unchanged file without reading it;
+                        // frontmatter() then reads the text from the file if anything asks for it.
+                        $this->frontmatter = $file instanceof CompiledMarkdownFile && $file->isHeaderOnly() ? null : $file->frontmatter();
+                    }
 
-                    if (!Utils::isAdminPlugin()) {
+                    $cfg = self::$scanConfig;
+                    $isAdmin = $cfg !== null ? $cfg['is_admin'] : Utils::isAdminPlugin();
+                    if (!$isAdmin) {
                         // If there's a `frontmatter.yaml` file merge that in with the page header
                         // note page's own frontmatter has precedence and will overwrite any defaults
                         $frontmatter_filename = $this->path . '/' . $this->folder . '/frontmatter.yaml';
-                        if (file_exists($frontmatter_filename)) {
+                        if ($hasFrontmatterYaml === true || ($hasFrontmatterYaml === null && file_exists($frontmatter_filename))) {
                             $frontmatter_file = CompiledYamlFile::instance($frontmatter_filename);
                             $frontmatter_data = $frontmatter_file->content();
                             $this->header = (object)array_replace_recursive(
@@ -572,7 +769,10 @@ class Page implements PageInterface
                         // also be on — frontmatter values run through
                         // Twig::processString() which is the same SSTI surface
                         // as page-content Twig.
-                        if (Grav::instance()['config']->get('system.pages.frontmatter.process_twig') === true) {
+                        $processTwig = $cfg !== null
+                            ? $cfg['process_frontmatter_twig']
+                            : (Grav::instance()['config']->get('system.pages.frontmatter.process_twig') === true);
+                        if ($processTwig) {
                             if (Grav::instance()['config']->get('security.twig_content.process_enabled', false) === true) {
                                 $this->processFrontmatter();
                             } else {
@@ -581,18 +781,27 @@ class Page implements PageInterface
                         }
                     }
                 } catch (Exception $e) {
-                    $file->raw(Grav::instance()['language']->translate([
-                        'GRAV.FRONTMATTER_ERROR_PAGE',
-                        $this->slug(),
-                        $file->filename(),
-                        $e->getMessage(),
-                        $file->raw()
-                    ]));
-                    $this->raw_content = $file->markdown();
-                    $this->frontmatter = $file->frontmatter();
-                    $this->header = (object)$file->header();
+                    $file ??= $this->file();
+                    if ($file) {
+                        // The parser's message quotes the failing line of the file: show it as text.
+                        $message = strtr(htmlspecialchars($e->getMessage(), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'), [
+                            '{' => '&#123;', '}' => '&#125;', '[' => '&#91;', ']' => '&#93;',
+                            '`' => '&#96;', '*' => '&#42;', '_' => '&#95;', '\\' => '&#92;'
+                        ]);
+                        $file->raw(Grav::instance()['language']->translate([
+                            'GRAV.FRONTMATTER_ERROR_PAGE',
+                            $this->slug(),
+                            $file->filename(),
+                            $message,
+                            $file->raw()
+                        ]));
+                        $this->raw_content = $file->markdown();
+                        $this->frontmatter = $file->frontmatter();
+                        $this->header = (object)$file->header();
+                    }
+                } finally {
+                    $file?->free();
                 }
-                $file->free();
                 $var = true;
             }
         }
@@ -601,17 +810,31 @@ class Page implements PageInterface
             if (isset($this->header->modified)) {
                 $this->modified($this->header->modified);
             }
-            if (isset($this->header->slug)) {
+            // Only scalar slugs and string routes can be used in the route index.
+            if (isset($this->header->slug) && is_scalar($this->header->slug)) {
                 $this->slug($this->header->slug);
             }
             if (isset($this->header->routes)) {
-                $this->routes = (array)$this->header->routes;
+                $routes = (array)$this->header->routes;
+                $this->routes = array_filter($routes, 'is_string');
+                if (isset($routes['aliases'])) {
+                    $this->routes['aliases'] = array_values(array_filter((array)$routes['aliases'], 'is_string'));
+                }
+                // The default route is the target of links to the page: it has to be a path on this site.
+                if (isset($this->routes['default']) && !Pages::isLocalRoute($this->routes['default'])) {
+                    unset($this->routes['default']);
+                }
             }
             if (isset($this->header->title)) {
                 $this->title = trim($this->header->title);
             }
-            if (isset($this->header->language)) {
-                $this->language = trim($this->header->language);
+            if (isset($this->header->language) && is_scalar($this->header->language)) {
+                // The language is a part of the page's file name (<template>.<language>.md),
+                // so only a language code can override the one from the file extension.
+                $language = trim((string)$this->header->language);
+                if (preg_match('/^[\w-]*$/u', $language)) {
+                    $this->language = $language;
+                }
             }
             if (isset($this->header->template)) {
                 $this->template = trim($this->header->template);
@@ -695,8 +918,9 @@ class Page implements PageInterface
             if (isset($this->header->debugger)) {
                 $this->debugger = (bool)$this->header->debugger;
             }
-            if (isset($this->header->append_url_extension)) {
-                $this->url_extension = $this->header->append_url_extension;
+            // Only a scalar can be appended to the URL; a list or map falls back to the system config.
+            if (isset($this->header->append_url_extension) && is_scalar($this->header->append_url_extension)) {
+                $this->url_extension = (string)$this->header->append_url_extension;
             }
         }
 
@@ -751,12 +975,20 @@ class Page implements PageInterface
 
         // Set Content-Type header
         $headers['Content-Type'] = Utils::getMimeByExtension($format, 'text/html');
+        if ($format === MarkdownOutput::FORMAT && stripos($headers['Content-Type'], 'charset=') === false) {
+            // Markdown has no <meta charset>, so the header has to say it.
+            $headers['Content-Type'] .= '; charset=utf-8';
+        } elseif ($format === 'html' && MarkdownOutput::enabled() && $this->routable()) {
+            // Point agents at the Markdown version from the response itself,
+            // so it works whatever the theme puts in <head>.
+            $headers['Link'] = '<' . $grav['markdown_output']->url($this) . '>; rel="alternate"; type="text/markdown"';
+        }
 
         // Calculate Expires Headers if set to > 0
         if ($expires > 0) {
             $expires_date = gmdate('D, d M Y H:i:s', time() + $expires) . ' GMT';
             if (!$cache_control) {
-                $headers['Cache-Control'] = 'max-age=' . $expires;
+                $headers['Cache-Control'] = Utils::getCacheControl((int)$expires);
             }
             $headers['Expires'] = $expires_date;
         }
@@ -769,7 +1001,7 @@ class Page implements PageInterface
         // Set Last-Modified header
         if ($this->lastModified()) {
             $last_modified = $this->modified();
-            foreach ($this->children()->modular() as $cpage) {
+            foreach ($this->children()->modules() as $cpage) {
                 $modular_mtime = $cpage->modified();
                 if ($modular_mtime > $last_modified) {
                     $last_modified = $modular_mtime;
@@ -785,9 +1017,23 @@ class Page implements PageInterface
             $headers['ETag'] = '1';
         }
 
-        // Set Vary: Accept-Encoding header
+        // Set Vary header
+        $vary = [];
         if ($grav['config']->get('system.pages.vary_accept_encoding', false)) {
-            $headers['Vary'] = 'Accept-Encoding';
+            $vary[] = 'Accept-Encoding';
+        }
+        // With Markdown output on, a URL without an extension answers either
+        // HTML or Markdown depending on the request's `Accept` header, so a
+        // shared cache must key on it or it hands an agent the HTML (and a
+        // browser the Markdown). The `.md` URL is its own resource and needs
+        // no such hint. Only a page type counts as the URL having chosen, the
+        // same test Utils::getPageFormat() uses: the `2` of `/release-2.2`
+        // is part of the slug and that page is still negotiated.
+        if (MarkdownOutput::enabled() && !$grav['uri']->isValidExtension($grav['uri']->extension())) {
+            $vary[] = 'Accept';
+        }
+        if ($vary) {
+            $headers['Vary'] = implode(', ', $vary);
         }
 
 
@@ -807,8 +1053,12 @@ class Page implements PageInterface
      */
     public function summary($size = null, $textOnly = false)
     {
-        $config = (array)Grav::instance()['config']->get('site.summary');
-        if (isset($this->header->summary)) {
+        // An empty `summary:` in user/config/site.yaml replaces the shipped settings with null, so fall back to the
+        // shipped defaults for anything missing.
+        $config = array_merge(['enabled' => true, 'format' => 'short', 'size' => 300], (array)Grav::instance()['config']->get('site.summary'));
+        // `summary` in a page header is the summary settings. A page that uses
+        // it for its own lede text holds a string there, which is not settings.
+        if (isset($this->header->summary) && \is_array($this->header->summary)) {
             $config = array_merge($config, $this->header->summary);
         }
 
@@ -866,7 +1116,9 @@ class Page implements PageInterface
 
         $summary = Utils::truncateHtml($content, $size);
 
-        return html_entity_decode($summary, ENT_COMPAT | ENT_HTML401, 'UTF-8');
+        // Only undo the entities the truncator leaves for non-ASCII characters; decoding &lt; and friends as well
+        // would turn text that the content escaped back into markup.
+        return Utils::decodeNonAsciiEntities($summary);
     }
 
     /**
@@ -897,7 +1149,7 @@ class Page implements PageInterface
             }
 
             // Force re-processing.
-            $this->id(time() . md5((string) $this->filePath()));
+            $this->id($this->memoryId());
             $this->content = null;
         }
         // If no content, process it
@@ -959,26 +1211,54 @@ class Page implements PageInterface
                 false
             );
 
+            // Editor-authored content Twig is sandboxed but still request-aware:
+            // authorize() and isajaxrequest() both answer for the current visitor, and
+            // plugins can allow-list more through the sandbox event. The page-content
+            // cache is keyed on page identity and the config checksum only, with no
+            // session, user or request dimension, so storing that render hands one
+            // visitor's output to the next. Cache the markdown, re-run the Twig every
+            // request, including editor-authored module bodies. (GHSA-pp89-h475-7gj6)
+            if ($process_twig) {
+                $never_cache_twig = true;
+            }
+
             // if no cached-content run everything
             if ($never_cache_twig) {
-                if ($this->content === false || $cache_enable === false) {
+                if ($twig_first && $process_twig) {
+                    // Twig first: its output is what Markdown parses, so there is no
+                    // Twig-free stage to cache. Both run on every request, from the
+                    // raw source, and whatever the cache holds for this page is ignored.
                     $this->content = $this->rawMarkdown();
                     Grav::instance()->fireEvent('onPageContentRaw', new Event(['page' => $this]));
 
+                    $this->processTwig();
                     if ($process_markdown) {
                         $this->processMarkdown();
                     }
 
                     // Content Processed but not cached yet
                     Grav::instance()->fireEvent('onPageContentProcessed', new Event(['page' => $this]));
+                } else {
+                    if ($this->content === false || $cache_enable === false) {
+                        $this->content = $this->rawMarkdown();
+                        Grav::instance()->fireEvent('onPageContentRaw', new Event(['page' => $this]));
 
-                    if ($cache_enable) {
-                        $this->cachePageContent();
+                        if ($process_markdown) {
+                            // Markdown must leave the Twig tags alone for the pass below.
+                            $this->processMarkdown($process_twig);
+                        }
+
+                        // Content Processed but not cached yet
+                        Grav::instance()->fireEvent('onPageContentProcessed', new Event(['page' => $this]));
+
+                        if ($cache_enable) {
+                            $this->cachePageContent();
+                        }
                     }
-                }
 
-                if ($process_twig) {
-                    $this->processTwig();
+                    if ($process_twig) {
+                        $this->processModuleTwig((bool)$cache_enable);
+                    }
                 }
             } else {
                 if ($this->content === false || $cache_enable === false) {
@@ -1014,12 +1294,21 @@ class Page implements PageInterface
                 }
             }
 
-            // Handle summary divider
+            // Handle summary divider. Markdown renders it as a block of its own, so only
+            // remove it where it stands between tags (or at either end of the content):
+            // cut out of the middle of raw HTML, what is left on both sides would join
+            // into markup (`<scr<p>===</p>ipt>`) that the tagfilter and the save-time
+            // XSS scan never saw.
             $delimiter = $config->get('site.summary.delimiter', '===');
-            $divider_pos = mb_strpos((string) $this->content, "<p>{$delimiter}</p>");
-            if ($divider_pos !== false) {
-                $this->summary_size = $divider_pos;
-                $this->content = str_replace("<p>{$delimiter}</p>", '', $this->content);
+            $marker = "<p>{$delimiter}</p>";
+            $parts = null;
+            if (str_contains((string) $this->content, $marker)) {
+                $divider = '~(?:\G|>)\s*\K' . preg_quote($marker, '~') . '(?=\s*(?:<|$))~';
+                $parts = preg_split($divider, (string) $this->content);
+            }
+            if ($parts && count($parts) > 1) {
+                $this->summary_size = mb_strlen($parts[0]);
+                $this->content = implode('', $parts);
             }
 
             // Fire event when Page::content() is called
@@ -1167,12 +1456,167 @@ class Page implements PageInterface
     }
 
     /**
+     * Run the Twig pass of the content, reusing a cached module render where the modular page allows it.
+     *
+     * A module's Twig pass renders its body and its theme template, so its output can depend on
+     * the visitor, and it is never cached by default (GHSA-pp89-h475-7gj6). A modular page whose
+     * modules render the same for everyone can set `cache_modules: true` in its header; see
+     * moduleOutputCacheId() for the modules and requests that are still rendered every time.
+     *
+     * @param bool $cache_enable
+     * @return void
+     */
+    private function processModuleTwig(bool $cache_enable): void
+    {
+        $cache_id = $cache_enable ? $this->moduleOutputCacheId() : null;
+        if ($cache_id === null) {
+            $this->processTwig();
+
+            return;
+        }
+
+        $grav = Grav::instance();
+
+        /** @var Cache $cache */
+        $cache = $grav['cache'];
+        /** @var Twig $twig */
+        $twig = $grav['twig'];
+
+        try {
+            $template = $twig->getPageTwigTemplate($this);
+        } catch (Throwable) {
+            $this->processTwig();
+
+            return;
+        }
+
+        /** @var Assets $assets */
+        $assets = $grav['assets'];
+
+        $cached = $cache->fetch($cache_id);
+        if (is_array($cached) && isset($cached['content'], $cached['time']) && is_string($cached['content'])
+            && is_array($cached['assets'] ?? null) && $assets->canReplay($cached['assets'])
+            && $this->moduleTemplateIsFresh($twig, $template, (int)$cached['time'])
+        ) {
+            // Add the assets the module added when it rendered, in the same order.
+            $assets->replay($cached['assets']);
+            $this->content = $cached['content'];
+
+            return;
+        }
+
+        $keys = $assets->getAssetKeys();
+        $time = time();
+
+        $assets->startRecording();
+        try {
+            $this->processTwig();
+        } finally {
+            $added = $assets->stopRecording();
+        }
+
+        // Additions are replayed on a cache hit; a render that removed assets is not cached.
+        if (!array_diff($keys, $assets->getAssetKeys()) && $assets->canReplay($added)) {
+            $cache->save($cache_id, ['content' => $this->content, 'time' => $time, 'assets' => $added]);
+        }
+    }
+
+    /**
+     * Cache id for this module's rendered output, or null when it has to render on every request.
+     *
+     * The output is cached only when all of these hold:
+     * - the modular page that holds the module sets `cache_modules: true`;
+     * - the module has the id of its file, not one given to content or media set in memory;
+     * - neither page sets `never_cache_twig`, and neither has a form or an access rule;
+     * - the module body has no Twig of its own (it is request-aware even in the sandbox);
+     * - the request is a GET or HEAD from a visitor who is not logged in, so a logged-in
+     *   render is never stored and never served;
+     * - the request has no query string or URL params and resolves to a registered page route.
+     * The id covers the page and config (as the page content cache does), the language and the
+     * cleaned path and extension of the request.
+     * A stored render is used only while the module's template file is older than it; partials
+     * that template includes are not checked, so editing only a partial needs a cache clear.
+     *
+     * @return string|null
+     */
+    private function moduleOutputCacheId(): ?string
+    {
+        if (!$this->isModule() || $this->hasMemoryId()) {
+            return null;
+        }
+
+        $parent = $this->parent();
+        if (!$parent instanceof PageInterface || ($parent->header()->cache_modules ?? false) !== true) {
+            return null;
+        }
+
+        foreach ([$this->header(), $parent->header()] as $header) {
+            if (!empty($header->never_cache_twig) || isset($header->form) || isset($header->forms) || isset($header->access) || isset($header->login)) {
+                return null;
+            }
+        }
+
+        $body = (string)$this->content;
+        if (str_contains($body, '{{') || str_contains($body, '{%') || str_contains($body, '{#')) {
+            return null;
+        }
+
+        $grav = Grav::instance();
+        $method = strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+        if ($method !== 'GET' && $method !== 'HEAD') {
+            return null;
+        }
+
+        $user = isset($grav['user']) ? $grav['user'] : null;
+        if ($user instanceof UserInterface && $user->authenticated) {
+            return null;
+        }
+
+        /** @var Uri $uri */
+        $uri = $grav['uri'];
+
+        // Query strings and URL parameters render fresh, including empty query strings.
+        if (str_contains($uri->uri(), '?') || str_contains((string)($_SERVER['REQUEST_URI'] ?? ''), '?') || $uri->params(null, true)) {
+            return null;
+        }
+
+        $path = $uri->path();
+        if (!$grav['pages']->find($path === '' ? '/' : $path, true) instanceof PageInterface) {
+            return null;
+        }
+
+        // The cleaned path and the format, not the URI as sent: `//landing` shares the entry of
+        // `/landing`, while `/landing.json` has its own.
+        return md5('module-output' . $this->getPageContentCacheKey($grav['config']) . '|' . $parent->path() . '|' . $grav['language']->getActive() . '|' . $uri->base() . '|' . $uri->path() . '|' . $uri->extension());
+    }
+
+    /**
+     * @param Twig $twig
+     * @param string $template
+     * @param int $time
+     * @return bool
+     */
+    private function moduleTemplateIsFresh(Twig $twig, string $template, int $time): bool
+    {
+        try {
+            return $twig->twig()->getLoader()->isFresh($template, $time);
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /**
      * Fires the onPageContentProcessed event, and caches the page content using a unique ID for the page
      *
      * @return void
      */
     public function cachePageContent()
     {
+        // A memory id is new on every request, so an entry stored under it is never read again.
+        if ($this->hasMemoryId()) {
+            return;
+        }
+
         /** @var Cache $cache */
         $cache = Grav::instance()['cache'];
         $cache_id = md5('page' . $this->getPageContentCacheKey(Grav::instance()['config']));
@@ -1190,10 +1634,16 @@ class Page implements PageInterface
      *
      * Matches the invalidation strategy Pages::buildPages() already uses for
      * the pages-index cache (Pages.php) — they should evict in lockstep.
+     * The version marker prevents a rendered modular response stored by older
+     * releases from surviving the request-aware Twig cache fix.
+     *
+     * Admin scope has its own entries, as it has for the pages index: header()
+     * leaves frontmatter.yaml out there, so `process` and the other render
+     * options kept in that file do not apply to what it renders.
      */
     private function getPageContentCacheKey(Config $config): string
     {
-        return $this->getCacheKey() . ':cfg=' . (string) $config->checksum();
+        return $this->getCacheKey() . ':content-v2:cfg=' . (string) $config->checksum() . (Utils::isAdminPlugin() ? ':admin' : '');
     }
 
     /**
@@ -1280,7 +1730,7 @@ class Page implements PageInterface
         $scope = array_shift($path);
 
         if ($name === 'frontmatter') {
-            return $this->frontmatter;
+            return $this->frontmatter();
         }
 
         if ($scope === 'header') {
@@ -1375,6 +1825,9 @@ class Page implements PageInterface
             $file->header((array)$this->header());
             $file->markdown($this->rawMarkdown());
             $file->save();
+
+            // Give the folder an id when page ids are on.
+            PageIdentity::onSaved($this->path());
         }
 
         // Perform reorder if required
@@ -1388,6 +1841,12 @@ class Page implements PageInterface
         $directory = $flex ? $flex->getDirectory('pages') : null;
         if (null !== $directory) {
             $directory->clearCache();
+        }
+
+        // And the regular pages cache, without waiting for the change check.
+        $pages = Grav::instance()['pages'] ?? null;
+        if ($pages instanceof Pages) {
+            $pages->markChanged();
         }
 
         $this->_original = null;
@@ -1418,7 +1877,7 @@ class Page implements PageInterface
         }
 
         $this->parent($parent);
-        $this->id(time() . md5((string) $this->filePath()));
+        $this->id($this->memoryId());
 
         if ($parent->path()) {
             $this->path($parent->path() . '/' . $this->folder());
@@ -1597,11 +2056,18 @@ class Page implements PageInterface
     public function media($var = null)
     {
         if ($var) {
+            // Media set in memory belongs to this object only: a fresh id keeps the
+            // content rendered with it apart from the page's own cached content.
+            $this->id($this->memoryId());
             $this->setMedia($var);
         }
 
         /** @var Media $media */
         $media = $this->getMedia();
+
+        // Applied here rather than in getMedia() because the media collection is
+        // cached, and the route depends on the active language and base route.
+        MediaRouteUrls::apply($this, $media);
 
         return $media;
     }
@@ -1637,7 +2103,8 @@ class Page implements PageInterface
     public function name($var = null)
     {
         if ($var !== null) {
-            $this->name = $var;
+            // Filename of the page, never a path (see filePath()).
+            $this->name = Utils::basename((string)$var);
         }
 
         return $this->name ?: 'default.md';
@@ -1686,7 +2153,8 @@ class Page implements PageInterface
         }
 
         if (!isset($this->template_format)) {
-            $this->template_format = ltrim($this->header->append_url_extension ?? Utils::getPageFormat(), '.');
+            $extension = $this->header->append_url_extension ?? null;
+            $this->template_format = ltrim(is_scalar($extension) ? (string)$extension : Utils::getPageFormat(), '.');
         }
 
         return $this->template_format;
@@ -1770,7 +2238,8 @@ class Page implements PageInterface
     public function title($var = null)
     {
         if ($var !== null) {
-            $this->title = $var;
+            // Text only: a Twig\Markup would print unescaped, an object is not a title.
+            $this->title = \is_scalar($var) || $var instanceof \Twig\Markup ? (string)$var : null;
         }
         if (empty($this->title)) {
             $this->title = ucfirst($this->slug());
@@ -1789,7 +2258,8 @@ class Page implements PageInterface
     public function menu($var = null)
     {
         if ($var !== null) {
-            $this->menu = $var;
+            // Text only: a Twig\Markup would print unescaped, an object is not a menu name.
+            $this->menu = \is_scalar($var) || $var instanceof \Twig\Markup ? (string)$var : null;
         }
         if (empty($this->menu)) {
             $this->menu = $this->title();
@@ -1813,11 +2283,7 @@ class Page implements PageInterface
         if ($this->visible === null) {
             // Set item visibility in menu if folder is different from slug
             // eg folder = 01.Home and slug = Home
-            if (preg_match(PAGE_ORDER_PREFIX_REGEX, $this->folder)) {
-                $this->visible = true;
-            } else {
-                $this->visible = false;
-            }
+            $this->visible = self::hasOrderPrefix($this->folder);
         }
 
         return $this->visible;
@@ -1835,12 +2301,50 @@ class Page implements PageInterface
             $this->published = (bool)$var;
         }
 
+        // A page under an unpublished parent that cascades is unpublished whatever its own setting says.
+        // Its own value is kept, so it comes back as it was when the parent is published again.
+        $published = $this->published !== false && null === $this->unpublished_by;
+
         // If not published, should not be visible in menus either
-        if ($this->published === false) {
+        if (!$published) {
             $this->visible = false;
         }
 
-        return $this->published;
+        return $published;
+    }
+
+    /**
+     * Whether unpublishing this page also unpublishes every page below it: the page's `cascade_unpublish`
+     * header, or `system.pages.cascade_unpublish` when the page doesn't set it.
+     *
+     * @return bool
+     */
+    public function cascadesUnpublish(): bool
+    {
+        $header = $this->header();
+        $value = \is_object($header) ? ($header->cascade_unpublish ?? null) : null;
+        if (null === $value || '' === $value) {
+            $value = Grav::instance()['config']->get('system.pages.cascade_unpublish', false);
+        }
+
+        return (bool)$value;
+    }
+
+    /**
+     * The raw route of the ancestor that unpublishes this page through `cascade_unpublish`, or null when
+     * no ancestor does. A page unpublished by its own setting or dates returns null.
+     *
+     * @param string|null $var
+     * @return string|null
+     * @internal Set by Pages while it builds the page tree.
+     */
+    public function unpublishedBy(?string $var = null): ?string
+    {
+        if (func_num_args()) {
+            $this->unpublished_by = $var;
+        }
+
+        return $this->unpublished_by;
     }
 
     /**
@@ -1930,6 +2434,43 @@ class Page implements PageInterface
     }
 
     /**
+     * Escape the `content` of metadata entries handed to a metadata() setter the
+     * way the getter escapes the entries it builds from the header, since themes
+     * print `content` as it is. Text that is already escaped stays as it is, and
+     * anything that isn't an entry (an array of attributes) is left out.
+     *
+     * @param array $metadata
+     * @return array
+     * @internal
+     */
+    public static function escapeMetadata(array $metadata): array
+    {
+        $config = Grav::instance()['config'];
+        $escape = !$config->get('system.strict_mode.twig2_compat', false) || $config->get('system.twig.autoescape', true);
+
+        foreach ($metadata as $key => $entry) {
+            if ($entry instanceof \stdClass) {
+                $entry = get_object_vars($entry);
+            }
+            if (!is_array($entry)) {
+                unset($metadata[$key]);
+                continue;
+            }
+            if (array_key_exists('content', $entry)) {
+                $content = $entry['content'];
+                if (!is_scalar($content)) {
+                    $entry['content'] = null;
+                } elseif ($escape) {
+                    $entry['content'] = htmlspecialchars((string) $content, ENT_QUOTES | ENT_HTML5, 'UTF-8', false);
+                }
+            }
+            $metadata[$key] = $entry;
+        }
+
+        return $metadata;
+    }
+
+    /**
      * Function to merge page metadata tags and build an array of Metadata objects
      * that can then be rendered in the page.
      *
@@ -1939,7 +2480,8 @@ class Page implements PageInterface
     public function metadata($var = null)
     {
         if ($var !== null) {
-            $this->metadata = (array)$var;
+            // Plain data only: an `(array)` cast would list an object's private and protected properties.
+            $this->metadata = self::escapeMetadata((array)Header::plainData($var));
         }
 
         // if not metadata yet, process it.
@@ -2036,7 +2578,7 @@ class Page implements PageInterface
         }
 
         if (empty($this->slug)) {
-            $this->slug = $this->adjustRouteCase(preg_replace(PAGE_ORDER_PREFIX_REGEX, '', (string) $this->folder)) ?: null;
+            $this->slug = $this->adjustRouteCase(self::stripOrderPrefix($this->folder)) ?: null;
         }
 
         return $this->slug;
@@ -2107,9 +2649,12 @@ class Page implements PageInterface
      * @param bool $canonical    True to return the canonical URL
      * @param bool $include_base Include base url on multisite as well as language code
      * @param bool $raw_route
+     * @param string|null $extension An output format to link to (`md`, `rss`, `json`…) instead of the
+     *                               site's `append_url_extension`. The home page becomes `/index.<ext>`,
+     *                               since `/.<ext>` is a hidden file to every web server.
      * @return string The url.
      */
-    public function url($include_host = false, $canonical = false, $include_base = true, $raw_route = false)
+    public function url($include_host = false, $canonical = false, $include_base = true, $raw_route = false, $extension = null)
     {
         // Override any URL when external_url is set
         if (isset($this->external_url)) {
@@ -2145,9 +2690,14 @@ class Page implements PageInterface
             $route .= $this->route();
         }
 
+        $extension = is_string($extension) && $extension !== '' ? '.' . ltrim($extension, '.') : $this->urlExtension();
+        if ($extension !== '' && !$raw_route && $this->home()) {
+            $route = ($include_base ? $pages->baseRoute() : '') . '/index';
+        }
+
         /** @var Uri $uri */
         $uri = $grav['uri'];
-        $url = $uri->rootUrl($include_host) . '/' . trim((string) $route, '/') . $this->urlExtension();
+        $url = $uri->rootUrl($include_host) . '/' . trim((string) $route, '/') . $extension;
 
         return Uri::filterPath($url);
     }
@@ -2232,11 +2782,11 @@ class Page implements PageInterface
     public function routeAliases($var = null)
     {
         if ($var !== null) {
-            $this->routes['aliases'] = (array)$var;
+            $this->routes['aliases'] = array_values(array_filter((array)$var, 'is_string'));
         }
 
         if (!empty($this->routes) && isset($this->routes['aliases'])) {
-            return $this->routes['aliases'];
+            return array_values(array_filter((array)$this->routes['aliases'], 'is_string'));
         }
 
         return [];
@@ -2263,6 +2813,38 @@ class Page implements PageInterface
     }
 
     /**
+     * An id for a page whose content was set or changed in memory. The pages index
+     * builds ids from a timestamp and the file path, so this one can never be equal
+     * to an id the index gives a page, and nothing cached under it stands in for
+     * that page's own content or media.
+     *
+     * @return string
+     */
+    private function memoryId(): string
+    {
+        return 'mem-' . bin2hex(random_bytes(8)) . md5((string) $this->filePath());
+    }
+
+    /**
+     * Whether the page has an id from memoryId(). Such an id is made up again on every
+     * request, so nothing stored in a persistent cache under it can ever be looked up.
+     *
+     * @return bool
+     */
+    private function hasMemoryId(): bool
+    {
+        return str_contains($this->id(), 'mem-');
+    }
+
+    /**
+     * @return bool
+     */
+    protected function isMediaCacheable(): bool
+    {
+        return !$this->hasMemoryId();
+    }
+
+    /**
      * Gets and sets the identifier for this Page object.
      *
      * @param  string|null $var the identifier
@@ -2270,9 +2852,9 @@ class Page implements PageInterface
      */
     public function id($var = null)
     {
-        if (null === $this->id) {
+        if (null === $var && null === $this->id) {
             // We need to set unique id to avoid potential cache conflicts between pages.
-            $var = time() . md5((string) $this->filePath());
+            $var = $this->memoryId();
         }
         if ($var !== null) {
             // store unique per language
@@ -2453,7 +3035,8 @@ class Page implements PageInterface
     public function dateformat($var = null)
     {
         if ($var !== null) {
-            $this->dateformat = $var;
+            // The header can hold anything, but only a string is a date format.
+            $this->dateformat = is_string($var) ? $var : null;
         }
 
         return $this->dateformat;
@@ -2555,6 +3138,61 @@ class Page implements PageInterface
     public function taxonomy($var = null)
     {
         if ($var !== null) {
+            // Fast path for plain arrays of strings/scalars (avoids Header::plainData() + array_walk closures).
+            if (is_array($var)) {
+                $clean = true;
+                $plain = true;
+                foreach ($var as $group) {
+                    if (is_array($group)) {
+                        foreach ($group as $item) {
+                            if (is_string($item)) {
+                                continue;
+                            }
+                            if (is_scalar($item) || $item === null) {
+                                $clean = false;
+                            } else {
+                                $plain = false;
+                                break 2;
+                            }
+                        }
+                    } elseif (is_scalar($group) || $group === null) {
+                        $clean = false;
+                    } else {
+                        $plain = false;
+                        break;
+                    }
+                }
+                if ($plain) {
+                    if ($clean) {
+                        $this->taxonomy = $var;
+                    } else {
+                        $normalized = [];
+                        foreach ($var as $key => $group) {
+                            if (is_array($group)) {
+                                $list = [];
+                                foreach ($group as $k => $item) {
+                                    $list[$k] = (string)$item;
+                                }
+                                $normalized[$key] = $list;
+                            } else {
+                                $normalized[$key] = $group === null ? [] : [(string)$group];
+                            }
+                        }
+                        $this->taxonomy = $normalized;
+                    }
+
+                    return $this->taxonomy;
+                }
+            }
+
+            $original = $var;
+            // Plain data only, as the casts below would list an object's private and protected properties.
+            $var = Header::plainData($var);
+            if (is_object($var)) {
+                $var = get_object_vars($var);
+            } elseif (!is_array($var)) {
+                $var = [];
+            }
             // make sure first level are arrays
             array_walk($var, static function (&$value) {
                 $value = (array) $value;
@@ -2563,7 +3201,9 @@ class Page implements PageInterface
             array_walk_recursive($var, static function (&$value) {
                 $value = (string) $value;
             });
-            $this->taxonomy = $var;
+            // A header taxonomy that is already plain lists of strings comes out of the
+            // normalizing unchanged: keep the header's own array, so the page holds one copy.
+            $this->taxonomy = $var === $original ? $original : $var;
         }
 
         return $this->taxonomy;
@@ -2765,9 +3405,9 @@ class Page implements PageInterface
     public function active()
     {
         $uri_path = rtrim(urldecode((string) Grav::instance()['uri']->path()), '/') ?: '/';
-        $routes = Grav::instance()['pages']->routes();
+        $path = Grav::instance()['pages']->routePath($uri_path);
 
-        return isset($routes[$uri_path]) && $routes[$uri_path] === $this->path();
+        return null !== $path && $path === $this->path();
     }
 
     /**
@@ -2779,26 +3419,11 @@ class Page implements PageInterface
     public function activeChild()
     {
         $grav = Grav::instance();
-        /** @var Uri $uri */
-        $uri = $grav['uri'];
         /** @var Pages $pages */
         $pages = $grav['pages'];
-        $uri_path = rtrim(urldecode($uri->path()), '/');
-        $routes = $pages->routes();
+        $path = $this->path();
 
-        if (isset($routes[$uri_path])) {
-            $page = $pages->find($uri->route());
-            /** @var PageInterface|null $child_page */
-            $child_page = $page ? $page->parent() : null;
-            while ($child_page && !$child_page->root()) {
-                if ($this->path() === $child_page->path()) {
-                    return true;
-                }
-                $child_page = $child_page->parent();
-            }
-        }
-
-        return false;
+        return null !== $path && isset($pages->activeTrail()[$path]);
     }
 
     /**
@@ -3095,6 +3720,8 @@ class Page implements PageInterface
                 Folder::move($this->_original->path(), $this->path());
             } elseif ($this->_action === 'copy') {
                 Folder::copy($this->_original->path(), $this->path());
+                // A copy never keeps the original's id.
+                PageIdentity::onCopied($this->path());
             }
         }
 
@@ -3112,10 +3739,18 @@ class Page implements PageInterface
     protected function setPublishState()
     {
         // Handle publishing dates if no explicit published option set
-        if (Grav::instance()['config']->get('system.pages.publish_dates') && !isset($this->header->published)) {
+        if (($this->unpublish_date === null && $this->publish_date === null) || isset($this->header->published)) {
+            return;
+        }
+        $publishDates = self::$scanConfig !== null
+            ? self::$scanConfig['publish_dates']
+            : (bool)Grav::instance()['config']->get('system.pages.publish_dates');
+        if ($publishDates) {
             // unpublish if required, if not clear cache right before page should be unpublished
+            // The page is gone from the second of its unpublish date on (it is published from the second of its
+            // publish date on), so the cache is never asked to end in the current second.
             if ($this->unpublishDate()) {
-                if ($this->unpublishDate() < time()) {
+                if ($this->unpublishDate() <= time()) {
                     $this->published(false);
                 } else {
                     $this->published();
@@ -3136,7 +3771,9 @@ class Page implements PageInterface
      */
     protected function adjustRouteCase($route)
     {
-        $case_insensitive = Grav::instance()['config']->get('system.force_lowercase_urls');
+        $case_insensitive = self::$scanConfig !== null
+            ? self::$scanConfig['force_lowercase_urls']
+            : (bool)Grav::instance()['config']->get('system.force_lowercase_urls');
 
         return $case_insensitive ? mb_strtolower($route) : $route;
     }

@@ -13,6 +13,7 @@ use Grav\Common\Data\Data;
 use Grav\Common\Media\Interfaces\MediaFileInterface;
 use Grav\Common\Media\Interfaces\MediaLinkInterface;
 use Grav\Common\Media\Interfaces\MediaObjectInterface;
+use Grav\Common\Page\Medium\Medium;
 use Grav\Common\Page\Medium\ThumbnailImageMedium;
 use Grav\Common\Utils;
 use function count;
@@ -194,7 +195,10 @@ trait MediaObjectTrait
     public function querystring($querystring = null, $withQuestionmark = true)
     {
         if (null !== $querystring) {
-            $this->medium_querystring[] = ltrim($querystring, '?&');
+            // Keep each param once, in the order it first came in.
+            foreach (explode('&', ltrim($querystring, '?&')) as $param) {
+                $this->medium_querystring[$param] = $param;
+            }
             foreach ($this->alternatives as $alt) {
                 $alt->querystring($querystring, $withQuestionmark);
             }
@@ -204,12 +208,7 @@ trait MediaObjectTrait
             return '';
         }
 
-        // join the strings
         $querystring = implode('&', $this->medium_querystring);
-        // explode all strings
-        $query_parts = explode('&', (string) $querystring);
-        // Join them again now ensure the elements are unique
-        $querystring = implode('&', array_unique($query_parts));
 
         return $withQuestionmark ? ('?' . $querystring) : $querystring;
     }
@@ -343,6 +342,16 @@ trait MediaObjectTrait
     }
 
     /**
+     * Get the HTML attributes set on this medium.
+     *
+     * @return array
+     */
+    public function getAttributes()
+    {
+        return $this->attributes;
+    }
+
+    /**
      * Reset medium.
      *
      * @return $this
@@ -386,7 +395,9 @@ trait MediaObjectTrait
     {
         // Strict shape: HTML attribute names are letter-led, then alnum/-/_/:/./$
         // Anything else (whitespace, quotes, `<>`, etc.) is rejected outright.
-        if (!preg_match('/^[A-Za-z][A-Za-z0-9_:.\-]*$/', $name)) {
+        // `D` keeps `$` from also matching before a trailing newline: "style\n"
+        // would miss the denylist below, yet browsers still read it as `style`.
+        if (!preg_match('/^[A-Za-z][A-Za-z0-9_:.\-]*$/D', $name)) {
             return false;
         }
         $lower = strtolower($name);
@@ -465,7 +476,7 @@ trait MediaObjectTrait
      * @param bool $reset
      * @return string
      */
-    abstract public function url($reset = true);
+    abstract public function url($reset = true, $include_host = false);
 
     /**
      * Turn the current Medium into a Link
@@ -476,12 +487,25 @@ trait MediaObjectTrait
      */
     public function link($reset = true, array $attributes = [])
     {
+        // Content Twig can call link(), so its attribute names get the same check
+        // as attribute(): no event handlers or script-context names on the anchor.
+        $attributes = array_filter(
+            $attributes,
+            static fn ($name): bool => is_string($name) && self::isSafeAttributeName($name),
+            ARRAY_FILTER_USE_KEY
+        );
+
         if ($this->mode !== 'source') {
             $this->display('source');
         }
 
-        foreach ($this->attributes as $key => $value) {
-            empty($attributes['data-' . $key]) && $attributes['data-' . $key] = $value;
+        // The image's own HTML attributes stay on the image; Link re-applies them to
+        // the medium it wraps. Only the dimensions are also mirrored onto the anchor,
+        // which is what lightbox scripts read. getgrav/grav#4282.
+        foreach (['width', 'height'] as $key) {
+            if (isset($this->attributes[$key])) {
+                empty($attributes['data-' . $key]) && $attributes['data-' . $key] = $this->attributes[$key];
+            }
         }
 
         empty($attributes['href']) && $attributes['href'] = $this->url();
@@ -577,7 +601,8 @@ trait MediaObjectTrait
      * into `property: value` declarations and require each one to be benign:
      *
      *  - the property is a plain CSS identifier and not a positioning/stacking
-     *    primitive (`position`, `z-index`, `behavior`, `-moz-binding`), and
+     *    primitive (`position`, `z-index`, `transform` and its `scale` /
+     *    `translate` / `rotate` longhands, `zoom`, `behavior`, `-moz-binding`), and
      *  - the value contains no `(` (kills `url(…)` / `expression(…)`), no at-rule
      *    (`@import`), and no markup or quoting characters.
      *
@@ -608,8 +633,14 @@ trait MediaObjectTrait
                 return false;
             }
 
-            // Positioning / stacking primitives are the phishing-overlay vector.
-            if (in_array($property, ['position', 'z-index', 'behavior', '-moz-binding'], true)) {
+            // Positioning / stacking primitives are not allowed.
+            // `scale`, `translate` and `rotate` are `transform` without the
+            // function call that the value check below would catch; `zoom`
+            // enlarges the box the same way. The name is checked as written and
+            // without a vendor prefix, as `-moz-binding` only exists prefixed.
+            $denied = ['position', 'z-index', 'transform', 'scale', 'translate', 'rotate', 'zoom', 'behavior', '-moz-binding'];
+            if (in_array($property, $denied, true)
+                || in_array(preg_replace('/^-(?:webkit|moz|ms|o)-/', '', $property), $denied, true)) {
                 return false;
             }
 
@@ -628,7 +659,7 @@ trait MediaObjectTrait
      *
      * @param string $method
      * @param array $args
-     * @return $this
+     * @return $this|null
      */
     #[\ReturnTypeWillChange]
     public function __call($method, $args)
@@ -642,10 +673,21 @@ trait MediaObjectTrait
 
                 return rawurlencode($a);
             }, $args));
+        } elseif ($count === 0 && !Medium::isAllowedAction((string)$method)) {
+            // Twig resolves `{{ image.copyright }}` for a key that is missing from
+            // the medium's `.meta.yaml` by falling through to __call(), so an
+            // unknown bare name used to be appended to the querystring and rewrote
+            // the `src` of the image for every visitor. A zero-argument name that
+            // is not a documented media action now reads as an absent property and
+            // returns null, matching what `{{ image['copyright'] }}` already does.
+            // Documented actions still pass through, and so does everything called
+            // with arguments — including the empty-argument form Markdown uses for
+            // flag-style params such as `![](img.png?myflag)`. getgrav/grav#4301.
+            return null;
         }
 
         if (!empty($method)) {
-            $this->querystring($this->querystring(null, false) . '&' . $method);
+            $this->querystring($method);
         }
 
         return $this;
@@ -716,6 +758,16 @@ trait MediaObjectTrait
                     break;
                 }
             }
+        }
+
+        // A thumbnail made from the medium's own file is that same file, so it is
+        // linked the same way: a `url` override on the medium (the page route from
+        // `pages.media_route_urls`, or a media proxy) applies to it too. Without
+        // this the image inside a `lightbox` or `link` pointed at the file on
+        // disk. getgrav/grav#4298.
+        $thumbnail = $this->_thumbnail;
+        if ($thumbnail && $thumbnail->get('filepath') === $this->get('filepath')) {
+            $thumbnail->set('url', $this->get('url'));
         }
 
         return $this->_thumbnail;

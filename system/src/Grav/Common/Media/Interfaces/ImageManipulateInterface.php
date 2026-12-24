@@ -36,7 +36,8 @@ interface ImageManipulateInterface
     /**
      * Generate alternative image widths, using either an array of integers, or
      * a min width, a max width, and a step parameter to fill out the necessary
-     * widths. Existing image alternatives won't be overwritten.
+     * widths. Existing image alternatives won't be overwritten. Widths and steps
+     * below one are ignored.
      *
      * @param int|int[] $min_width
      * @param int $max_width
@@ -51,7 +52,8 @@ interface ImageManipulateInterface
     public function clearAlternatives();
 
     /**
-     * Sets or gets the quality of the image
+     * Sets or gets the quality of the image. Setting it reaches every
+     * alternative too, so a srcset is encoded at one quality throughout.
      *
      * @param int|null $quality 0-100 quality
      * @return int|$this
@@ -59,7 +61,8 @@ interface ImageManipulateInterface
     public function quality($quality = null);
 
     /**
-     * Sets image output format.
+     * Sets image output format, for the image and every alternative, so a
+     * srcset is served in one format throughout.
      *
      * @param string $format
      * @return $this

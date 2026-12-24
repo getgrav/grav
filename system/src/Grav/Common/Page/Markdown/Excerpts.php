@@ -10,6 +10,9 @@
 namespace Grav\Common\Page\Markdown;
 
 use Grav\Common\Grav;
+use Grav\Common\Media\Interfaces\ImageMediaInterface;
+use Grav\Common\Media\Interfaces\MediaLinkInterface;
+use Grav\Common\Media\Interfaces\MediaObjectInterface;
 use Grav\Common\Page\Interfaces\PageInterface;
 use Grav\Common\Page\Medium\Link;
 use Grav\Common\Page\Pages;
@@ -19,7 +22,6 @@ use Grav\Common\Utils;
 use RocketTheme\Toolbox\Event\Event;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
 use function array_key_exists;
-use function call_user_func_array;
 use function count;
 use function dirname;
 use function in_array;
@@ -95,23 +97,24 @@ class Excerpts
      */
     public function processLinkExcerpt(array $excerpt, string $type = 'link'): array
     {
+        // A data: URI carries its payload inline; decoding it would turn %23
+        // into a fragment and corrupt the content, so leave it as written.
+        if (static::isDataUri((string) $excerpt['element']['attributes']['href'])) {
+            return $excerpt;
+        }
+
         $grav = Grav::instance();
-        $url = htmlspecialchars_decode(rawurldecode((string) $excerpt['element']['attributes']['href']));
-        $url_parts = $this->parseUrl($url);
+        $url_parts = $this->parseDestination((string) $excerpt['element']['attributes']['href']);
 
         // If there is a query, then parse it and build action calls.
         if (isset($url_parts['query'])) {
-            $actions = array_reduce(
-                explode('&', (string) $url_parts['query']),
-                static function ($carry, $item) {
-                    $parts = explode('=', $item, 2);
-                    $value = isset($parts[1]) ? rawurldecode($parts[1]) : true;
-                    $carry[$parts[0]] = $value;
-
-                    return $carry;
-                },
-                []
-            );
+            $actions = [];
+            $written = [];
+            foreach (explode('&', (string) $url_parts['query']) as $item) {
+                $parts = explode('=', $item, 2);
+                $actions[$parts[0]] = isset($parts[1]) ? rawurldecode($parts[1]) : true;
+                $written[$parts[0]] = isset($parts[1]) ? $item : $parts[0] . '=1';
+            }
 
             // Valid attributes supported.
             $valid_attributes = $grav['config']->get('system.pages.markdown.valid_link_attributes') ?? [];
@@ -139,7 +142,12 @@ class Excerpts
                 }
             }
 
-            $url_parts['query'] = http_build_query($actions, '', '&', PHP_QUERY_RFC3986);
+            // An image keeps its media actions as written: processMediaActions() splits
+            // the arguments on a literal `,` before it decodes them, so an encoded `%2C`
+            // stays inside its argument. getgrav/grav#4473.
+            $url_parts['query'] = $type === 'image'
+                ? implode('&', array_intersect_key($written, $actions))
+                : http_build_query($actions, '', '&', PHP_QUERY_RFC3986);
         }
 
         // If no query elements left, unset query.
@@ -157,19 +165,34 @@ class Excerpts
             // Handle custom streams.
             /** @var UniformResourceLocator $locator */
             $locator = $grav['locator'];
-            if ($type === 'link' && $locator->isStream($url)) {
-                $path = $locator->findResource($url, false) ?: $locator->findResource($url, false, true);
+            $stream_url = $url_parts['scheme'] . '://' . $url_parts['path'];
+            if ($type === 'link' && $locator->isStream($stream_url)) {
+                $path = $locator->findResource($stream_url, false) ?: $locator->findResource($stream_url, false, true);
                 $url_parts['path'] = $grav['base_url_relative'] . '/' . $path;
                 unset($url_parts['stream'], $url_parts['scheme']);
             }
 
-            $excerpt['element']['attributes']['href'] = Uri::buildUrl($url_parts);
+            $url_parts['path'] = Uri::encodePath((string) $url_parts['path']);
+            if (!empty($url_parts['stream'])) {
+                // An image's stream is resolved by processImageExcerpt(), which parses this
+                // href again, so keep it `scheme://path`. Uri::buildUrl() writes `scheme:path`
+                // when there is no host, and parse_url() reads `media:2022/09/a.jpg` as host
+                // `media` and port 2022, losing the stream. getgrav/grav#4417.
+                $scheme = $url_parts['scheme'];
+                unset($url_parts['scheme'], $url_parts['stream']);
+                $excerpt['element']['attributes']['href'] = $scheme . '://' . Uri::buildUrl($url_parts);
+            } else {
+                $excerpt['element']['attributes']['href'] = Uri::buildUrl($url_parts);
+            }
 
             return $excerpt;
         }
 
         // Handle paths and such.
         $url_parts = Uri::convertUrl($this->page, $url_parts, $type);
+        if (is_array($url_parts) && isset($url_parts['path'])) {
+            $url_parts['path'] = Uri::encodePath((string) $url_parts['path']);
+        }
 
         // Build the URL from the component parts and set it on the element.
         $excerpt['element']['attributes']['href'] = Uri::buildUrl($url_parts);
@@ -185,8 +208,16 @@ class Excerpts
      */
     public function processImageExcerpt(array $excerpt): array
     {
-        $url = htmlspecialchars_decode(urldecode((string) $excerpt['element']['attributes']['src']));
-        $url_parts = $this->parseUrl($url);
+        // A pasted image arrives as a data: URI. Its base64 payload uses '+',
+        // which form-style decoding turned into a space, breaking the image on
+        // the frontend. It is never page media, so leave it as written.
+        if (static::isDataUri((string) $excerpt['element']['attributes']['src'])) {
+            return $excerpt;
+        }
+
+        // The query holds the media actions (`?resize=400,200`), still encoded:
+        // processMediaActions() decodes each argument.
+        $url_parts = $this->parseDestination((string) $excerpt['element']['attributes']['src']);
 
         $media = null;
         $filename = null;
@@ -194,16 +225,20 @@ class Excerpts
         if (!empty($url_parts['stream'])) {
             $filename = $url_parts['scheme'] . '://' . ($url_parts['path'] ?? '');
 
-            $media = $this->page->getMedia();
+            $media = $this->page->media();
         } else {
             $grav = Grav::instance();
             /** @var Pages $pages */
             $pages = $grav['pages'];
 
-            // File is also local if scheme is http(s) and host matches.
+            // File is also local if scheme is http(s) and host matches. The host is the site's
+            // (a full `custom_base_url` wins over the request), because the result is cached.
+            /** @var Uri $uri */
+            $uri = $grav['uri'];
+            $host = parse_url((string) $uri->rootUrl(true), PHP_URL_HOST) ?: $uri->host();
             $local_file = isset($url_parts['path'])
                 && (empty($url_parts['scheme']) || in_array($url_parts['scheme'], ['http', 'https'], true))
-                && (empty($url_parts['host']) || $url_parts['host'] === $grav['uri']->host());
+                && (empty($url_parts['host']) || $url_parts['host'] === $host);
 
             if ($local_file) {
                 $filename = Utils::basename($url_parts['path']);
@@ -211,8 +246,10 @@ class Excerpts
 
                 // Get the local path to page media if possible.
                 if ($this->page && $folder === $this->page->url(false, false, false)) {
-                    // Get the media objects for this page.
-                    $media = $this->page->getMedia();
+                    // Get the media objects for this page. media() rather than
+                    // getMedia(), because media() is where `pages.media_route_urls`
+                    // gives each file its route URL. getgrav/grav#4298.
+                    $media = $this->page->media();
                 } else {
                     // see if this is an external page to this one
                     $base_url = rtrim($grav['base_url_relative'] . $pages->base(), '/');
@@ -220,7 +257,7 @@ class Excerpts
 
                     $ext_page = $pages->find($page_route, true);
                     if ($ext_page) {
-                        $media = $ext_page->getMedia();
+                        $media = $ext_page->media();
                     } else {
                         $grav->fireEvent('onMediaLocate', new Event(['route' => $page_route, 'media' => &$media]));
                     }
@@ -229,10 +266,14 @@ class Excerpts
         }
 
         // If there is a media file that matches the path referenced..
-        if ($media && $filename && isset($media[$filename])) {
-            // Get the medium object.
+        // A stream URI can name a file that is not media (no medium for it).
+        $found = $media && $filename && isset($media[$filename]) ? $media[$filename] : null;
+        if ($found) {
+            // Work on a copy: the page's medium is shared by every embed of the
+            // file, and actions like the querystring outlive reset().
+            /** @var \Grav\Common\Media\Interfaces\MediaObjectInterface $found */
             /** @var Medium $medium */
-            $medium = $media[$filename];
+            $medium = $found->copy();
 
             // Process operations
             $medium = $this->processMediaActions($medium, $url_parts);
@@ -246,6 +287,9 @@ class Excerpts
             $excerpt['element'] = $medium->parsedownElement($title, $alt, $class, $id, true);
         } else {
             // Not a current page media file, see if it needs converting to relative.
+            if (isset($url_parts['path']) && empty($url_parts['stream'])) {
+                $url_parts['path'] = Uri::encodePath((string) $url_parts['path']);
+            }
             $excerpt['element']['attributes']['src'] = Uri::buildUrl($url_parts);
         }
 
@@ -267,39 +311,39 @@ class Excerpts
 
         // if there is a query, then parse it and build action calls
         if (isset($url_parts['query'])) {
-            $actions = array_reduce(
-                explode('&', (string) $url_parts['query']),
-                static function ($carry, $item) {
-                    $parts = explode('=', $item, 2);
-                    $value = $parts[1] ?? null;
-                    $carry[] = ['method' => $parts[0], 'params' => $value];
-
-                    return $carry;
-                },
-                []
-            );
+            foreach (explode('&', (string) $url_parts['query']) as $item) {
+                $parts = explode('=', $item, 2);
+                $actions[] = ['method' => rawurldecode($parts[0]), 'params' => $parts[1] ?? null, 'encoded' => true];
+            }
         }
 
-        // Block any real, undocumented medium method from being invoked by an
-        // editor-authored image URL — only documented actions may be called.
-        // Names that aren't real methods are left alone so the medium's __call()
-        // URL-querystring passthrough (image filters, cache-busting params, …)
-        // keeps working; that path runs no code. Operator-defined
-        // images.defaults below are server config (trusted) and not filtered.
-        // GHSA-ffmg-hfvg-jhg9.
-        $actions = array_values(array_filter(
-            $actions,
-            static fn($action) => !method_exists($medium, (string) $action['method'])
-                || Medium::isAllowedAction((string) $action['method'])
-        ));
-
+        // `system.images.defaults` is image configuration, so it must only be
+        // applied to image media. Applying it to audio, video or a document
+        // replaced the player or download with a linked thumbnail (`link`) and
+        // pushed the HTML attributes through the medium's `__call()` URL
+        // passthrough, which appended them to the querystring instead.
+        // Individual defaults are also checked against the medium: an SVG or an
+        // animated GIF is an image but has no decoding()/fetchpriority(), and
+        // would leak those the same way. getgrav/grav#4264.
         $defaults = $this->config['images']['defaults'] ?? [];
-        if (count($defaults)) {
+        if (count($defaults) && $medium instanceof ImageMediaInterface) {
+            // An image manipulation such as `resize` is not a real method, it is
+            // dispatched by ImageMediaTrait::__call() off its own allowlist, so ask
+            // for that too. Without it every processing default was silently dropped.
+            // getgrav/grav#4282.
+            $class = $medium::class;
+            $magic = property_exists($class, 'magic_actions') ? (array) $class::$magic_actions : [];
+
             foreach ($defaults as $method => $params) {
+                if (!method_exists($medium, (string) $method) && !in_array((string) $method, $magic, true)) {
+                    continue;
+                }
+
                 if (array_search($method, array_column($actions, 'method')) === false) {
                     $actions[] = [
                         'method' => $method,
                         'params' => $params,
+                        'trusted' => true,
                     ];
                 }
             }
@@ -307,15 +351,31 @@ class Excerpts
 
         // loop through actions for the image and call them
         foreach ($actions as $action) {
-            $matches = [];
-
-            if (preg_match('/\[(.*)\]/', (string) $action['params'], $matches)) {
-                $args = [explode(',', $matches[1])];
-            } else {
-                $args = explode(',', (string) $action['params']);
+            $method = (string) $action['method'];
+            $hasMethod = $medium instanceof Link ? $medium->hasMethod($method) : method_exists($medium, $method);
+            if (empty($action['trusted']) && $hasMethod && !Medium::isAllowedAction($method)) {
+                continue;
             }
 
-            $medium = call_user_func_array([$medium, $action['method']], $args);
+            // A literal `,` separates the arguments. One from the query is decoded only
+            // after that split, as a form value (`+` is a space), so an encoded `%2C`
+            // stays part of its argument: `sizes=%28max-width%3A26em%29+100vw%2C+50vw`.
+            // getgrav/grav#4473.
+            $args = explode(',', (string) $action['params']);
+            if (!empty($action['encoded'])) {
+                $args = array_map('urldecode', $args);
+            }
+
+            $matches = [];
+            if (preg_match('/\[(.*)\]/', implode(',', $args), $matches)) {
+                $args = [explode(',', $matches[1])];
+            }
+
+            // Only media and link results replace the current medium.
+            $result = $medium->{$method}(...$args);
+            if ($result instanceof MediaObjectInterface || $result instanceof MediaLinkInterface) {
+                $medium = $result;
+            }
         }
 
         if (isset($url_parts['fragment'])) {
@@ -323,6 +383,27 @@ class Excerpts
         }
 
         return $medium;
+    }
+
+    /**
+     * Split a link or image destination into its parts, then decode the path.
+     *
+     * The path is decoded only after the split, so an encoded `%23`, `%3F` or `%25`
+     * in a file name (`Invoice%20%2312.pdf`) stays part of the name instead of turning
+     * into a fragment, a query or the start of another escape. rawurldecode(), so a
+     * `+` in a path stays a literal plus (e.g. "a+b.png"), not an encoded space.
+     *
+     * @param string $destination
+     * @return array
+     */
+    protected function parseDestination(string $destination): array
+    {
+        $url_parts = $this->parseUrl(htmlspecialchars_decode($destination));
+        if (isset($url_parts['path'])) {
+            $url_parts['path'] = rawurldecode((string) $url_parts['path']);
+        }
+
+        return $url_parts;
     }
 
     /**
@@ -371,8 +452,8 @@ class Excerpts
             } elseif ($is_registered_stream) {
                 // Special handling for the streams.
                 if (isset($url_parts['host'])) {
-                    // Merge host and path into a path.
-                    $url_parts['path'] = $url_parts['host'] . (isset($url_parts['path']) ? '/' . $url_parts['path'] : '');
+                    // Merge host and path into a path. A path after a host always starts with '/'.
+                    $url_parts['path'] = $url_parts['host'] . ($url_parts['path'] ?? '');
                     unset($url_parts['host']);
                 }
 
@@ -381,6 +462,17 @@ class Excerpts
         }
 
         return $url_parts;
+    }
+
+    /**
+     * Whether a reference is an inline data: URI.
+     *
+     * @param string $url
+     * @return bool
+     */
+    protected static function isDataUri(string $url): bool
+    {
+        return strncasecmp(ltrim($url), 'data:', 5) === 0;
     }
 
     /**

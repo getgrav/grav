@@ -95,11 +95,29 @@ class Access implements JsonSerializable, IteratorAggregate, Countable
     }
 
     /**
+     * Returns the rules as a nested array.
+     *
+     * A nested array cannot hold both a value for `api.system` and a key below it, so a rule which overrides
+     * a rule above it (`api.system: true`, `api.system.backup: false`) keeps its dotted key next to the nested
+     * rules. Building a new Access object from the result gives the same answers as this one.
+     *
      * @return array
      */
     public function toArray(): array
     {
-        return Utils::arrayUnflattenDotNotation($this->acl);
+        $nested = [];
+        $overrides = [];
+        foreach ($this->getAllActions() as $action => $value) {
+            $parent = $this->getParentValue((string)$action);
+            if (null === $parent) {
+                $nested[$action] = $value;
+            } elseif ($value !== $parent) {
+                // Rules (and cached lookups) which only repeat what the parent already says are left out.
+                $overrides[$action] = $value;
+            }
+        }
+
+        return Utils::arrayUnflattenDotNotation($nested) + $overrides;
     }
 
     /**
@@ -174,6 +192,24 @@ class Access implements JsonSerializable, IteratorAggregate, Countable
     }
 
     /**
+     * Value the action has without a rule of its own, see get().
+     *
+     * @param string $action
+     * @return bool|array|null
+     */
+    private function getParentValue(string $action)
+    {
+        while ($pos = strrpos($action, '.')) {
+            $action = substr($action, 0, $pos);
+            if (isset($this->acl[$action])) {
+                return $this->acl[$action];
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * @param array $acl
      * @return array
      */
@@ -205,6 +241,11 @@ class Access implements JsonSerializable, IteratorAggregate, Countable
     }
 
     /**
+     * Resolve a compact permission string like `cru-d` or `-c+r-ud`.
+     *
+     * A `+` or `-` sets the state for every letter that follows it, until the next sign.
+     * Letters before any sign are allowed.
+     *
      * @param string $access
      * @return array
      */
@@ -217,7 +258,6 @@ class Access implements JsonSerializable, IteratorAggregate, Countable
             $letter = $access[$count];
             if (isset($this->rules[$letter])) {
                 $list[$this->rules[$letter]] = $op;
-                $op = true;
             } elseif (isset($this->ops[$letter])) {
                 $op = $this->ops[$letter];
             }

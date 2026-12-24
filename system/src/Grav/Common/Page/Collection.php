@@ -36,6 +36,15 @@ class Collection extends Iterator implements PageCollectionInterface
     /** @var array */
     protected $params;
 
+    /** Pages loaded per query while a collection from the lazy page index is iterated. */
+    private const PREFETCH_WINDOW = 100;
+
+    /** @var string[]|null Item keys, kept to find the next pages to load while iterating. */
+    private $prefetchKeys;
+
+    /** @var array<string,int>|null Position of each key in $prefetchKeys. */
+    private $prefetchPositions;
+
     /**
      * Collection constructor.
      *
@@ -136,10 +145,8 @@ class Collection extends Iterator implements PageCollectionInterface
      */
     public function intersect(PageCollectionInterface $collection)
     {
-        $array1 = $this->items;
-        $array2 = $collection->toArray();
-
-        $this->items = array_uintersect($array1, $array2, fn($val1, $val2) => strcmp((string) $val1['slug'], (string) $val2['slug']));
+        // The items are keyed by the path of the page. Slugs are only unique within a folder.
+        $this->items = array_intersect_key($this->items, $collection->toArray());
 
         return $this;
     }
@@ -166,7 +173,32 @@ class Collection extends Iterator implements PageCollectionInterface
     {
         $current = parent::key();
 
+        // With the lazy page index, load this page and the next ones in one query
+        // instead of one query per page.
+        if ($this->pages->isLazilyIndexed($current)) {
+            $this->prefetchFrom($current);
+        }
+
         return $this->pages->get($current);
+    }
+
+    /**
+     * Load a window of pages starting at the given item, when they come from the lazy page index.
+     *
+     * @param string $path
+     * @return void
+     */
+    protected function prefetchFrom(string $path): void
+    {
+        if ($this->prefetchKeys === null || count($this->prefetchKeys) !== count($this->items) || !isset($this->prefetchPositions[$path])) {
+            $this->prefetchKeys = array_map('strval', array_keys($this->items));
+            $this->prefetchPositions = array_flip($this->prefetchKeys);
+        }
+
+        $position = $this->prefetchPositions[$path] ?? null;
+        if ($position !== null) {
+            $this->pages->prefetch(array_slice($this->prefetchKeys, $position, self::PREFETCH_WINDOW));
+        }
     }
 
     /**
@@ -259,7 +291,7 @@ class Collection extends Iterator implements PageCollectionInterface
      */
     public function isFirst($path): bool
     {
-        return $this->items && $path === array_keys($this->items)[0];
+        return $this->items && $path === array_key_first($this->items);
     }
 
     /**
@@ -270,7 +302,7 @@ class Collection extends Iterator implements PageCollectionInterface
      */
     public function isLast($path): bool
     {
-        return $this->items && $path === array_keys($this->items)[count($this->items) - 1];
+        return $this->items && $path === array_key_last($this->items);
     }
 
     /**
@@ -348,14 +380,31 @@ class Collection extends Iterator implements PageCollectionInterface
         $start = $startDate ? Utils::date2timestamp($startDate) : null;
         $end = $endDate ? Utils::date2timestamp($endDate) : null;
 
+        // Without a custom field the page date is in the children index, so only
+        // load the pages whose index entry lacks it (same rule as filterByPageFlag:
+        // a hydrated page's live value wins over the frozen index value).
+        $load = [];
+        foreach ($this->items as $path => $info) {
+            if ($field || !is_array($info) || !isset($info['date'])) {
+                $load[] = $path;
+            }
+        }
+        if ($load) {
+            $this->pages->prefetch($load);
+        }
+
         $date_range = [];
         foreach ($this->items as $path => $slug) {
-            $page = $this->pages->get($path);
-            if (!$page) {
-                continue;
-            }
+            if (!$field && is_array($slug) && isset($slug['date']) && !$this->pages->isInstantiated($path)) {
+                $date = $slug['date'];
+            } else {
+                $page = $this->pages->get($path);
+                if (!$page) {
+                    continue;
+                }
 
-            $date = $field ? strtotime((string) $page->value($field)) : $page->date();
+                $date = $field ? Utils::strtotime($page->value($field)) : $page->date();
+            }
 
             if ((!$start || $date >= $start) && (!$end || $date <= $end)) {
                 $date_range[$path] = $slug;
@@ -363,6 +412,47 @@ class Collection extends Iterator implements PageCollectionInterface
         }
 
         $this->items = $date_range;
+
+        return $this;
+    }
+
+    /**
+     * Keep the items whose page template matches. The template is read from the
+     * children index while the page is still lazy, so filtering a large folder
+     * by type doesn't load every page; a hydrated page's live template wins.
+     *
+     * @param callable(string):bool $match
+     * @return $this
+     */
+    protected function filterByTemplate(callable $match)
+    {
+        $load = [];
+        foreach ($this->items as $path => $info) {
+            if (!is_array($info) || !isset($info['template'])) {
+                $load[] = $path;
+            }
+        }
+        if ($load) {
+            $this->pages->prefetch($load);
+        }
+
+        $items = [];
+        foreach ($this->items as $path => $info) {
+            if (is_array($info) && isset($info['template']) && !$this->pages->isInstantiated($path)) {
+                $template = (string)$info['template'];
+            } else {
+                $page = $this->pages->get($path);
+                if ($page === null) {
+                    continue;
+                }
+                $template = (string)$page->template();
+            }
+            if ($match($template)) {
+                $items[$path] = $info;
+            }
+        }
+
+        $this->items = $items;
 
         return $this;
     }
@@ -384,6 +474,17 @@ class Collection extends Iterator implements PageCollectionInterface
      */
     protected function filterByPageFlag(string $flag, bool $wanted)
     {
+        // Load in batches the pages the loop below has to ask directly.
+        $load = [];
+        foreach ($this->items as $path => $info) {
+            if (!is_array($info) || !array_key_exists($flag, $info)) {
+                $load[] = $path;
+            }
+        }
+        if ($load) {
+            $this->pages->prefetch($load);
+        }
+
         $filtered = [];
         foreach ($this->items as $path => $info) {
             // Trust the stored index flag only while the page is still lazy — that
@@ -508,6 +609,7 @@ class Collection extends Iterator implements PageCollectionInterface
         }
 
         $published = [];
+        $this->pages->prefetch(array_keys($this->items));
 
         foreach ($this->items as $path => $slug) {
             $page = $this->pages->get($path);
@@ -537,6 +639,7 @@ class Collection extends Iterator implements PageCollectionInterface
         }
 
         $published = [];
+        $this->pages->prefetch(array_keys($this->items));
 
         foreach ($this->items as $path => $slug) {
             $page = $this->pages->get($path);
@@ -597,18 +700,7 @@ class Collection extends Iterator implements PageCollectionInterface
      */
     public function ofType($type)
     {
-        $items = [];
-
-        foreach ($this->items as $path => $slug) {
-            $page = $this->pages->get($path);
-            if ($page !== null && $page->template() === $type) {
-                $items[$path] = $slug;
-            }
-        }
-
-        $this->items = $items;
-
-        return $this;
+        return $this->filterByTemplate(static fn(string $template): bool => $template === $type);
     }
 
     /**
@@ -619,18 +711,20 @@ class Collection extends Iterator implements PageCollectionInterface
      */
     public function ofOneOfTheseTypes($types)
     {
-        $items = [];
+        return $this->filterByTemplate(static fn(string $template): bool => in_array($template, $types, true));
+    }
 
-        foreach ($this->items as $path => $slug) {
-            $page = $this->pages->get($path);
-            if ($page !== null && in_array($page->template(), $types, true)) {
-                $items[$path] = $slug;
-            }
-        }
+    /**
+     * Creates new collection excluding pages of the specified type(s)
+     *
+     * @param string|string[] $type
+     * @return Collection The collection
+     */
+    public function notOfType($type)
+    {
+        $types = (array) $type;
 
-        $this->items = $items;
-
-        return $this;
+        return $this->filterByTemplate(static fn(string $template): bool => !in_array($template, $types, true));
     }
 
     /**
@@ -642,6 +736,7 @@ class Collection extends Iterator implements PageCollectionInterface
     public function ofOneOfTheseAccessLevels($accessLevels)
     {
         $items = [];
+        $this->pages->prefetch(array_keys($this->items));
 
         foreach ($this->items as $path => $slug) {
             $page = $this->pages->get($path);
@@ -653,8 +748,12 @@ class Collection extends Iterator implements PageCollectionInterface
 
                     foreach ($page->header()->access as $index => $accessLevel) {
                         if (is_array($accessLevel)) {
+                            // Nested rule (`site: {login: true}`): the level is the rule's name (`site.login` or `login`), not its value.
                             foreach ($accessLevel as $innerIndex => $innerAccessLevel) {
-                                if (in_array($innerAccessLevel, $accessLevels, false)) {
+                                if (Utils::isPositive($innerAccessLevel)
+                                    && (in_array("{$index}.{$innerIndex}", $accessLevels, true)
+                                        || in_array((string)$innerIndex, $accessLevels, true))
+                                ) {
                                     $valid = true;
                                 }
                             }
@@ -669,7 +768,7 @@ class Collection extends Iterator implements PageCollectionInterface
                     }
                 } else {
                     //Single value for access
-                    if (in_array($page->header()->access, $accessLevels, false)) {
+                    if (in_array($page->header()->access, $accessLevels, true)) {
                         $items[$path] = $slug;
                     }
                 }
@@ -690,6 +789,7 @@ class Collection extends Iterator implements PageCollectionInterface
     public function toExtendedArray()
     {
         $items  = [];
+        $this->pages->prefetch(array_keys($this->items));
         foreach ($this->items as $path => $slug) {
             $page = $this->pages->get($path);
 

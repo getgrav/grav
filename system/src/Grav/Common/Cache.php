@@ -48,6 +48,9 @@ class Cache extends Getters
     /** @var string Cache key. */
     protected $key;
 
+    /** @var string Cache key of the entries which are the same for every host name. */
+    protected $shared_key;
+
     /** @var int */
     protected $lifetime;
 
@@ -63,6 +66,12 @@ class Cache extends Getters
     /** @var CacheProvider */
     protected $driver;
 
+    /** @var CacheProvider|null */
+    protected $shared_driver;
+
+    /** @var array<string,\Redis|\Memcached> Connected clients shared by every adapter of this request, keyed by driver + settings. */
+    protected $clients = [];
+
     /** @var CacheInterface */
     protected $simpleCache;
 
@@ -77,6 +86,9 @@ class Cache extends Getters
 
     /** @var string */
     protected $cache_dir;
+
+    /** @var string[] Paths the last purgeOldCache() run could not delete, with the reason. */
+    protected $purge_failures = [];
 
     protected static $standard_remove = [
         'cache://twig/',
@@ -101,7 +113,6 @@ class Cache extends Getters
 
     protected static $all_remove = [
         'cache://',
-        'cache://images',
         'asset://',
         'tmp://'
     ];
@@ -153,12 +164,18 @@ class Cache extends Getters
         $prefix = $this->config->get('system.cache.prefix');
         $uniqueness = substr(md5($uri->rootUrl(true) . $this->config->key() . GRAV_VERSION), 2, 8);
 
+        // Shared data uses the root path and configuration checksum; rendered
+        // content keeps the full root URL and configuration compilation key.
+        $shared = substr(md5($uri->rootUrl(false) . $this->config->checksum() . GRAV_VERSION), 2, 8);
+
         // Cache key allows us to invalidate all cache on configuration changes.
         $this->key = ($prefix ?: 'g') . '-' . $uniqueness;
-        $this->cache_dir = $grav['locator']->findResource('cache://grav/' . $uniqueness, true, true);
+        $this->shared_key = ($prefix ?: 'g') . '-' . $shared;
+        $this->cache_dir = $grav['locator']->findResource('cache://grav/' . $shared, true, true);
         $this->driver_setting = $this->config->get('system.cache.driver');
         $this->adapter = $this->getCacheAdapter();
         $this->driver = $this->getCacheDriver($this->adapter);
+        $this->shared_driver = null;
 
         /** @var EventDispatcher $dispatcher */
         $dispatcher = Grav::instance()['events'];
@@ -189,6 +206,7 @@ class Cache extends Getters
         $max_age_seconds = $max_age_days * 86400; // Convert days to seconds
         $now = time();
         $count = 0;
+        $this->purge_failures = [];
         
         // First, clean up old orphaned cache directories (not the current one)
         $cache_dir = dirname($this->cache_dir);
@@ -203,8 +221,13 @@ class Cache extends Getters
             // Check if directory is old and empty or very old (90+ days)
             $dir_age = $now - $file->getMTime();
             if ($dir_age > 7776000) { // 90 days
-                Folder::delete($file->getPathname());
-                $count++;
+                // One folder we cannot delete must not stop the rest of the purge.
+                try {
+                    Folder::delete($file->getPathname());
+                    $count++;
+                } catch (\RuntimeException $e) {
+                    $this->purge_failures[] = $e->getMessage();
+                }
             }
         }
         
@@ -218,8 +241,7 @@ class Cache extends Getters
             foreach ($iterator as $file) {
                 if ($file->isFile()) {
                     $file_age = $now - $file->getMTime();
-                    if ($file_age > $max_age_seconds) {
-                        @unlink($file->getPathname());
+                    if ($file_age > $max_age_seconds && $this->purgeFile($file->getPathname())) {
                         $count++;
                     }
                 }
@@ -241,8 +263,7 @@ class Cache extends Getters
                 if ($file->isFile()) {
                     $file_age = $now - $file->getMTime();
                     // Compiled files can be kept longer (60 days)
-                    if ($file_age > ($max_age_seconds * 2)) {
-                        @unlink($file->getPathname());
+                    if ($file_age > ($max_age_seconds * 2) && $this->purgeFile($file->getPathname())) {
                         $count++;
                     }
                 }
@@ -250,6 +271,37 @@ class Cache extends Getters
         }
 
         return $count;
+    }
+
+    /**
+     * Deletes one file for purgeOldCache(), recording why when it cannot.
+     *
+     * @param string $path
+     * @return bool
+     */
+    private function purgeFile(string $path): bool
+    {
+        // Grav's error handler swallows warnings and leaves error_get_last() empty.
+        set_error_handler(static function () {
+            return false;
+        });
+        try {
+            $deleted = @unlink($path);
+        } finally {
+            restore_error_handler();
+        }
+
+        if (!$deleted && file_exists($path)) {
+            $error = error_get_last();
+            $reason = $error['message'] ?? 'unknown reason';
+            // Strip the "unlink(/path): " prefix, leaving the OS reason.
+            if (($pos = strpos($reason, '): ')) !== false) {
+                $reason = substr($reason, $pos + 3);
+            }
+            $this->purge_failures[] = sprintf('Unable to delete file: %s (%s)', $path, $reason);
+        }
+
+        return $deleted;
     }
 
     /**
@@ -353,11 +405,19 @@ class Cache extends Getters
 
             case 'memcached':
                 if (extension_loaded('memcached')) {
-                    $memcached = new \Memcached();
-                    $connected = $memcached->addServer(
-                        $this->config->get('system.cache.memcached.server', 'localhost'),
-                        $this->config->get('system.cache.memcached.port', 11211)
-                    );
+                    $server = $this->config->get('system.cache.memcached.server', 'localhost');
+                    $port = $this->config->get('system.cache.memcached.port', 11211);
+                    $client_key = "memcached\0{$server}\0{$port}";
+                    $memcached = $this->clients[$client_key] ?? null;
+                    if (!$memcached) {
+                        $memcached = new \Memcached();
+                        $connected = $memcached->addServer($server, $port);
+                        if ($connected) {
+                            $this->clients[$client_key] = $memcached;
+                        }
+                    } else {
+                        $connected = true;
+                    }
                     if ($connected) {
                         $adapter = new MemcachedAdapter($memcached, $namespace, $defaultLifetime);
                         $resolved_driver_name = 'memcached';
@@ -375,29 +435,36 @@ class Cache extends Getters
 
             case 'redis':
                 if (extension_loaded('redis')) {
-                    $redis = new \Redis();
                     try {
                         $socket = $this->config->get('system.cache.redis.socket', false);
                         $password = $this->config->get('system.cache.redis.password', false);
                         $databaseId = $this->config->get('system.cache.redis.database', 0);
+                        $server = $this->config->get('system.cache.redis.server', 'localhost');
+                        $port = $this->config->get('system.cache.redis.port', 6379);
 
-                        if ($socket) {
-                            $redis->connect($socket);
-                        } else {
-                            $redis->connect(
-                                $this->config->get('system.cache.redis.server', 'localhost'),
-                                $this->config->get('system.cache.redis.port', 6379)
-                            );
-                        }
+                        // Symfony's adapters keep namespaces apart by key prefix, so
+                        // one connection serves the main, shared and Flex caches.
+                        $client_key = 'redis' . "\0" . serialize([$socket, $server, $port, $password, $databaseId]);
+                        $redis = $this->clients[$client_key] ?? null;
+                        if (!$redis) {
+                            $redis = new \Redis();
+                            if ($socket) {
+                                $redis->connect($socket);
+                            } else {
+                                $redis->connect($server, $port);
+                            }
 
-                        // Authenticate with password if set
-                        if ($password && !$redis->auth($password)) {
-                            throw new \RedisException('Redis authentication failed');
-                        }
+                            // Authenticate with password if set
+                            if ($password && !$redis->auth($password)) {
+                                throw new \RedisException('Redis authentication failed');
+                            }
 
-                        // Select alternate ( !=0 ) database ID if set
-                        if ($databaseId && !$redis->select($databaseId)) {
-                            throw new \RedisException('Could not select alternate Redis database ID');
+                            // Select alternate ( !=0 ) database ID if set
+                            if ($databaseId && !$redis->select($databaseId)) {
+                                throw new \RedisException('Could not select alternate Redis database ID');
+                            }
+
+                            $this->clients[$client_key] = $redis;
                         }
 
                         $adapter = new RedisAdapter($redis, $namespace, $defaultLifetime);
@@ -415,8 +482,8 @@ class Cache extends Getters
                 break;
 
             case 'array':
+                // Every call gets its own in-memory store, so there is nothing to namespace.
                 $adapter = new ArrayAdapter($defaultLifetime, false);
-                $adapter->setNamespace($namespace);
                 $resolved_driver_name = 'array';
                 break;
 
@@ -505,6 +572,48 @@ class Cache extends Getters
     }
 
     /**
+     * Gets an entry stored with saveShared(). If it does not exist, it returns false
+     *
+     * @param  string $id the id of the cached entry
+     * @return mixed|bool     returns the cached entry, can be any type, or false if doesn't exist
+     */
+    public function fetchShared($id)
+    {
+        if ($this->enabled) {
+            return $this->getSharedDriver()->fetch($id);
+        }
+
+        return false;
+    }
+
+    /**
+     * Stores a new cached entry which is the same for every host name the site is requested by.
+     *
+     * Regular entries keep their own root URL namespace for absolute URLs.
+     *
+     * @param  string       $id       the id of the cached entry
+     * @param  array|object|int $data     the data for the cached entry to store
+     * @param  int|null     $lifetime the lifetime to store the entry in seconds
+     */
+    public function saveShared($id, $data, $lifetime = null)
+    {
+        if ($this->enabled) {
+            if ($lifetime === null) {
+                $lifetime = $this->getLifetime();
+            }
+            $this->getSharedDriver()->save($id, $data, $lifetime);
+        }
+    }
+
+    /**
+     * @return CacheProvider
+     */
+    protected function getSharedDriver()
+    {
+        return $this->shared_driver ??= $this->getCacheDriver($this->getCacheAdapter($this->shared_key));
+    }
+
+    /**
      * Deletes an item in the cache based on the id
      *
      * @param string $id    the id of the cached data entry
@@ -527,6 +636,8 @@ class Cache extends Getters
     public function deleteAll()
     {
         if ($this->enabled) {
+            $this->getSharedDriver()->deleteAll();
+
             return $this->driver->deleteAll();
         }
 
@@ -559,6 +670,16 @@ class Cache extends Getters
     }
 
     /**
+     * Getter method to get the cache key of the shared entries, which also names the folder of the file cache
+     *
+     * @return string
+     */
+    public function getSharedKey()
+    {
+        return $this->shared_key;
+    }
+
+    /**
      * Setter method to set key (Advanced)
      *
      * @param string $key
@@ -576,6 +697,10 @@ class Cache extends Getters
     /**
      * Helper method to clear all Grav caches
      *
+     * Processed images (`cache://images`) are only removed by `images-only`, or by any other
+     * scope when `system.cache.clear_images_by_default` is on. Nothing in a cache clear or a
+     * Grav update invalidates a resized image, and regenerating a large gallery is expensive.
+     *
      * @param string $remove standard|all|assets-only|images-only|cache-only
      * @return array
      */
@@ -584,10 +709,16 @@ class Cache extends Getters
         $locator = Grav::instance()['locator'];
         $output = [];
         $user_config = USER_DIR . 'config/system.yaml';
+        $clear_images = $remove === 'images-only'
+            || (bool)Grav::instance()['config']->get('system.cache.clear_images_by_default');
 
+        $preserve_scan_cache = false;
         switch ($remove) {
             case 'all':
                 $remove_paths = self::$all_remove;
+                if ($clear_images) {
+                    $remove_paths[] = 'cache://images';
+                }
                 break;
             case 'assets-only':
                 $remove_paths = self::$assets_remove;
@@ -605,11 +736,23 @@ class Cache extends Getters
                 $remove_paths = [];
                 break;
             default:
-                if (Grav::instance()['config']->get('system.cache.clear_images_by_default')) {
-                    $remove_paths = self::$standard_remove;
-                } else {
-                    $remove_paths = self::$standard_remove_no_images;
-                }
+                $preserve_scan_cache = true;
+                $remove_paths = $clear_images ? self::$standard_remove : self::$standard_remove_no_images;
+        }
+
+        // `cache://` holds the images folder, so a whole-folder clear has to step over it.
+        $images_path = null;
+        if (!$clear_images) {
+            $images_path = $locator->findResource('cache://images', true, true) ?: null;
+        }
+
+        // On a standard clear, keep `cache://compiled/pages/scan-*.ser`: it only stores
+        // (mtime, size)-validated frontmatter YAML parses and mtime-validated folder listings.
+        // Every page object, route, taxonomy, index store, and event is still rebuilt from scratch.
+        // Full clears (`all`, `cache-only`) still remove it.
+        $compiled_pages_path = null;
+        if ($preserve_scan_cache) {
+            $compiled_pages_path = $locator->findResource('cache://compiled/pages', true, true) ?: null;
         }
 
         // Delete entries in the doctrine cache if required
@@ -620,6 +763,7 @@ class Cache extends Getters
                     $cache = $grav['cache'];
                     if (isset($cache->driver)) {
                         $cache->driver->deleteAll();
+                        $cache->getSharedDriver()->deleteAll();
                     }
                 }
             } catch (\Throwable $e) {
@@ -648,13 +792,46 @@ class Cache extends Getters
                         } elseif (is_file($file)) {
                             if (@unlink($file)) {
                                 $anything = true;
+                            } elseif (file_exists($file)) {
+                                $output[] = '<red>ERROR: </red>Unable to delete file: ' . $file;
                             }
                         } elseif (is_dir($file)) {
-                            if (basename($file) === 'grav-snapshots') {
+                            if (basename($file) === 'grav-snapshots' || $file === $images_path) {
                                 continue;
                             }
-                            if (Folder::delete($file, false)) {
-                                $anything = true;
+                            if ($compiled_pages_path !== null && $file === $compiled_pages_path) {
+                                foreach (glob($file . '/*') ?: [] as $pageFile) {
+                                    $base = basename($pageFile);
+                                    if (is_file($pageFile) && str_starts_with($base, 'scan-') && str_ends_with($base, '.ser')) {
+                                        continue;
+                                    }
+                                    if (is_link($pageFile)) {
+                                        $output[] = '<yellow>Skipping symlink:  </yellow>' . $pageFile;
+                                    } elseif (is_file($pageFile)) {
+                                        if (@unlink($pageFile)) {
+                                            $anything = true;
+                                        } elseif (file_exists($pageFile)) {
+                                            $output[] = '<red>ERROR: </red>Unable to delete file: ' . $pageFile;
+                                        }
+                                    } elseif (is_dir($pageFile)) {
+                                        try {
+                                            if (Folder::delete($pageFile, false)) {
+                                                $anything = true;
+                                            }
+                                        } catch (\RuntimeException $e) {
+                                            $output[] = '<red>ERROR: </red>' . $e->getMessage();
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                            // Report a folder we cannot empty and carry on with the rest.
+                            try {
+                                if (Folder::delete($file, false)) {
+                                    $anything = true;
+                                }
+                            } catch (\RuntimeException $e) {
+                                $output[] = '<red>ERROR: </red>' . $e->getMessage();
                             }
                         }
                     }
@@ -791,7 +968,25 @@ class Cache extends Getters
         $max_age = $cache->config->get('system.cache.purge_max_age_days', 30);
         $msg = 'Purged ' . $deleted_items . ' old cache items (files older than ' . $max_age . ' days)';
 
+        $failures = $cache->purge_failures;
+        if ($failures) {
+            $total = count($failures);
+            $msg .= sprintf(
+                "\nCould not delete %d cache %s; check the owner and permissions of these files and their folders:\n  %s",
+                $total,
+                $total === 1 ? 'path' : 'paths',
+                implode("\n  ", array_slice($failures, 0, 10))
+            );
+            if ($total > 10) {
+                $msg .= sprintf("\n  ...and %d more", $total - 10);
+            }
+        }
+
         if ($echo) {
+            if ($failures) {
+                // Fail the scheduled job with the full report rather than "Unknown error".
+                throw new \RuntimeException($msg);
+            }
             echo $msg;
         } else {
             return $msg;
@@ -825,7 +1020,7 @@ class Cache extends Getters
         // File Cache Purge
         $at = $config->get('system.cache.purge_at');
         $name = 'cache-purge';
-        $logs = 'logs/' . $name . '.out';
+        $logs = 'log://' . $name . '.out';
 
         $job = $scheduler->addFunction('Grav\Common\Cache::purgeJob', [true], $name);
         $job->at($at);
@@ -836,7 +1031,7 @@ class Cache extends Getters
         $at = $config->get('system.cache.clear_at');
         $clear_type = $config->get('system.cache.clear_job_type');
         $name = 'cache-clear';
-        $logs = 'logs/' . $name . '.out';
+        $logs = 'log://' . $name . '.out';
 
         $job = $scheduler->addFunction('Grav\Common\Cache::clearJob', [$clear_type], $name);
         $job->at($at);

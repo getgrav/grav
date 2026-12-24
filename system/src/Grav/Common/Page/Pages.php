@@ -16,6 +16,7 @@ use Grav\Common\Config\Config;
 use Grav\Common\Data\Blueprint;
 use Grav\Common\Data\Blueprints;
 use Grav\Common\Debugger;
+use Grav\Common\File\CompiledMarkdownFile;
 use Grav\Common\Filesystem\Folder;
 use Grav\Common\Flex\Types\Pages\PageCollection;
 use Grav\Common\Flex\Types\Pages\PageIndex;
@@ -37,6 +38,7 @@ use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
 use RuntimeException;
 use SplFileInfo;
 use Symfony\Component\EventDispatcher\EventDispatcher;
+use Throwable;
 use Whoops\Exception\ErrorException;
 use Collator;
 use function array_key_exists;
@@ -57,6 +59,19 @@ use function md5;
  */
 class Pages
 {
+    /** Seconds a request waits for another request to finish rebuilding the pages before it rebuilds them itself. */
+    protected const REBUILD_LOCK_TIMEOUT = 15;
+
+    /** File in cache/compiled/pages holding the stamp that markChanged() bumps. */
+    protected const CHANGE_STAMP_FILE = 'change-stamp.txt';
+
+    /** Page count from which system.pages.lazy_index: auto uses the lazy page index. */
+    protected const LAZY_INDEX_AUTO_PAGES = 1000;
+
+    /** Claims on a route, weakest first: a `routes` header, the place of a routable page in the page tree. */
+    protected const ROUTE_CLAIM_HEADER = 1;
+    protected const ROUTE_CLAIM_PAGE = 2;
+
     /** @var FlexDirectory|null */
     private $directory;
 
@@ -88,12 +103,18 @@ class Pages
     protected $ignore_folders;
     /** @var bool */
     protected $ignore_hidden;
+    /** @var array<string,string> Page folder for each page id (see PageIdentity), when ids are on. */
+    protected $uuids = [];
+    /** @var bool Whether the running build records page ids (system.pages.uuid). */
+    protected $uuid_index = false;
     /** @var string */
     protected $check_method;
     /** @var string */
     protected $simple_pages_hash;
     /** @var string */
     protected $pages_cache_id;
+    /** @var array|null Cached recursion context during a resetPages()/recurse() walk. */
+    protected $recurseContext;
     /** @var bool */
     protected $initialized = false;
     /** @var string */
@@ -112,6 +133,18 @@ class Pages
     protected $children_lazy = false;
     /** @var bool Sort orders live in the index store; $this->sort only overlays runtime-built orders and memoized reads. */
     protected $sort_lazy = false;
+    /** @var array{0:string,1:array<string,true>}|null Ancestor paths of the page the current URI points at, keyed by that URI. */
+    protected $active_trail;
+    /** @var array<string,int|false>|null Folders and files the running rebuild has seen, with their modification times. */
+    protected $scan_paths;
+    /** @var array<string,array>|null Folder listings the previous rebuild recorded: folder => [mtime, time recorded, entries]. */
+    protected $scan_folders_previous;
+    /** @var array<string,array>|null Folder listings the running rebuild records for the next one. */
+    protected $scan_folders;
+    /** @var int Time the running rebuild started. */
+    protected $scan_started = 0;
+    /** @var bool True while this process rebuilds the pages, so a nested rebuild never waits for its own lock. */
+    private static $rebuilding = false;
     /** @var Types|null */
     protected static $types;
     /** @var string|null */
@@ -349,6 +382,7 @@ class Pages
     public function reset(): void
     {
         $this->initialized = false;
+        $this->active_trail = null;
 
         $this->init();
     }
@@ -372,6 +406,8 @@ class Pages
         $this->index = [];
         $this->children = [];
         $this->routes = [];
+        $this->uuids = [];
+        $this->uuid_index = PageIdentity::enabled();
 
         if (!$this->check_method) {
             $this->setCheckMethod($config->get('system.cache.check.method', 'file'));
@@ -442,18 +478,94 @@ class Pages
             if ($instance === true && !array_key_exists($path, $this->instances)) {
                 $payloads ??= $this->index_store->readAll();
 
-                // Store rows only ever contain Page objects (plus plain stdClass
-                // data). Name them explicitly so a tampered store file cannot
-                // instantiate arbitrary classes — same posture as FileCache's
-                // HMAC gate on the blob cache.
-                $page = isset($payloads[$path])
-                    ? @unserialize($payloads[$path], ['allowed_classes' => [Page::class, \stdClass::class]])
-                    : null;
+                $page = isset($payloads[$path]) ? @unserialize($payloads[$path]) : null;
                 if ($page instanceof PageInterface) {
                     $this->instances[$path] = $page;
                 }
                 // Missing rows fall through to get(), which rebuilds the index.
             }
+        }
+    }
+
+    /**
+     * Load several lazily indexed pages with one query per batch instead of a
+     * query per page. Collections call this before they walk their pages.
+     *
+     * Does nothing unless the pages come from the lazy page index, and skips
+     * pages that are already loaded. Pages whose rows can't be read are left
+     * for get(), which rebuilds the index as it always has.
+     *
+     * @param iterable<string> $paths
+     * @return void
+     */
+    public function prefetch(iterable $paths): void
+    {
+        if (!$this->index_store) {
+            return;
+        }
+
+        $missing = [];
+        foreach ($paths as $path) {
+            $path = (string)$path;
+            if (($this->index[$path] ?? null) === true && !array_key_exists($path, $this->instances)) {
+                $missing[] = $path;
+            }
+        }
+        if (!$missing) {
+            return;
+        }
+
+        foreach ($this->index_store->readMany($missing) as $path => $payload) {
+            $page = @unserialize($payload);
+            if ($page instanceof PageInterface) {
+                $this->instances[$path] = $page;
+            }
+        }
+    }
+
+    /**
+     * True when the page at this path is in the lazy page index and has not
+     * been loaded yet, so reading it would cost a query.
+     *
+     * Always false when the pages come from the classic cache.
+     *
+     * @param string $path
+     * @return bool
+     */
+    public function isLazilyIndexed($path): bool
+    {
+        $path = (string)$path;
+
+        return ($this->index[$path] ?? null) === true && !array_key_exists($path, $this->instances);
+    }
+
+    /**
+     * Load the children lists of several folders with one query per batch,
+     * when children lists come from the lazy page index.
+     *
+     * @param string[] $paths
+     * @return void
+     */
+    protected function prefetchChildren(array $paths): void
+    {
+        if (!$this->children_lazy || !$this->index_store) {
+            return;
+        }
+
+        $missing = [];
+        foreach ($paths as $path) {
+            if (!array_key_exists($path, $this->children)) {
+                $missing[] = $path;
+            }
+        }
+        if (!$missing) {
+            return;
+        }
+
+        $rows = $this->index_store->readChildrenMany($missing);
+        foreach ($missing as $path) {
+            // Same as childrenOf(): a folder without a stored list has no children.
+            $this->children[$path] = $rows[$path] ?? [];
         }
     }
 
@@ -499,6 +611,47 @@ class Pages
         }
 
         return $this->routes;
+    }
+
+    /**
+     * Resolve a single route to its page path without loading the full route
+     * map (a point lookup against the index store when the map is lazy).
+     *
+     * @param string $route
+     * @return string|null
+     */
+    public function routePath(string $route): ?string
+    {
+        return $this->routeToPath($route);
+    }
+
+    /**
+     * Paths of the ancestors (root excluded) of the page the current URI points
+     * at, as a set. Navigation templates ask activeChild() of every menu item, so
+     * the parent walk runs once per URI instead of once per item.
+     *
+     * @return array<string,true>
+     */
+    public function activeTrail(): array
+    {
+        $grav = Grav::instance();
+        /** @var Uri $uri */
+        $uri = $grav['uri'];
+        $key = $uri->path() . "\0" . $uri->route();
+        if (null === $this->active_trail || $this->active_trail[0] !== $key) {
+            $trail = [];
+            if (null !== $this->routePath(rtrim(urldecode($uri->path()), '/'))) {
+                $page = $this->find($uri->route());
+                $parent = $page ? $page->parent() : null;
+                while ($parent && !$parent->root()) {
+                    $trail[$parent->path()] = true;
+                    $parent = $parent->parent();
+                }
+            }
+            $this->active_trail = [$key, $trail];
+        }
+
+        return $this->active_trail[1];
     }
 
     /**
@@ -613,8 +766,10 @@ class Pages
             foreach ($context['taxonomies'] as $taxonomy) {
                 $param = $uri->param(rawurlencode((string) $taxonomy));
                 $items = is_string($param) ? explode(',', $param) : [];
-                foreach ($items as $item) {
-                    $params['taxonomies'][$taxonomy][] = htmlspecialchars_decode(rawurldecode($item), ENT_QUOTES);
+                $items = array_map(static fn($item) => htmlspecialchars_decode(rawurldecode($item), ENT_QUOTES), $items);
+                // The list comes from the URL: a repeated value filters nothing more, so do not let it grow the list.
+                foreach (array_unique($items) as $item) {
+                    $params['taxonomies'][$taxonomy][] = $item;
                 }
             }
         }
@@ -640,7 +795,9 @@ class Pages
                 $test = $page->taxonomy()[$taxonomy] ?? [];
                 foreach ($items as $item) {
                     if (!$test || !in_array($item, $test, true)) {
+                        // One missing value is enough to drop the page, there is nothing left to test.
                         $collection->remove($page->path());
+                        break;
                     }
                 }
             }
@@ -750,6 +907,9 @@ class Pages
             $sort_flags = $params['order']['sort_flags'] ?? null;
 
             if (is_array($sort_flags)) {
+                // The names come from page frontmatter and from collection() calls in page content, so only names of
+                // sort flags (SORT_NATURAL, Collator::SORT_STRING, ...) are resolved; anything else is ignored.
+                $sort_flags = array_filter($sort_flags, static fn($flag) => is_string($flag) && preg_match('/^(Collator::)?SORT_[A-Z_]+$/D', $flag) && defined($flag));
                 $sort_flags = array_map('constant', $sort_flags); //transform strings to constant value
                 $sort_flags = array_reduce($sort_flags, static fn($a, $b) => $a | $b, 0); //merge constant values using bit or
             }
@@ -795,9 +955,13 @@ class Pages
             // Format: @command.param: { attr1: value1, attr2: value2 }
             $cmd = (string)key($value);
             $params = (array)current($value);
+        } elseif (!is_array($value)) {
+            // Neither a command nor a list of commands: it selects nothing. Cast to a list,
+            // a number or a boolean would hold itself and be evaluated again without end.
+            return new Collection();
         } else {
             $result = [];
-            foreach ((array)$value as $key => $val) {
+            foreach ($value as $key => $val) {
                 if (is_int($key)) {
                     $result = $result + $this->evaluate($val, $self)->toArray();
                 } else {
@@ -888,7 +1052,9 @@ class Pages
                 }
                 break;
             case 'descendants':
-                $collection = $this->all($page)->remove($page->path())->pages();
+                // Keep the children index flags on each item, so the module and published
+                // filters that follow don't load every descendant to ask it.
+                $collection = (new Collection($this->allItems($page, true), [], $this))->remove($page->path())->pages();
                 break;
             default:
                 // Unknown type; return empty collection.
@@ -931,11 +1097,15 @@ class Pages
             return $children;
         }
 
-        if (!isset($this->sortOf($path)[$order_by])) {
-            $this->buildSort($path, $children, $order_by, $page->orderManual(), $sort_flags);
+        // Explicit sort flags get a per-request memo of their own, so they neither
+        // reuse nor replace the folder's stored order.
+        $key = $sort_flags === null ? $path : hash('xxh128', serialize([$path, $sort_flags]));
+        $built = $sort_flags === null ? $this->sortOf($path) : ($this->sort[$key] ?? []);
+        if (!isset($built[$order_by])) {
+            $this->buildSort($key, $children, $order_by, $page->orderManual(), $sort_flags);
         }
 
-        $sort = $this->sort[$path][$order_by];
+        $sort = $this->sort[$key][$order_by];
 
         if ($order_dir !== 'asc') {
             $sort = array_reverse($sort);
@@ -960,8 +1130,10 @@ class Pages
             return [];
         }
 
-        $lookup = md5(json_encode($items) . json_encode($orderManual) . $orderBy . $orderDir);
-        if (!isset($this->sortOf($lookup)[$orderBy])) {
+        // The lookup key is a per-request memo, never a stored folder path, so
+        // check memory only: asking the index store for it is always a miss.
+        $lookup = hash('xxh128', serialize([$items, $orderManual, $orderBy, $orderDir, $sort_flags]));
+        if (!isset($this->sort[$lookup][$orderBy])) {
             $this->buildSort($lookup, $items, $orderBy, $orderManual, $sort_flags);
         }
 
@@ -1015,22 +1187,8 @@ class Pages
             $instance = $this->loadIndexedPage($path);
         } elseif (is_string($instance)) {
             if ($this->directory) {
-                /** @var Language $language */
-                $language = $this->grav['language'];
-                $lang = $language->getActive();
-                if ($lang) {
-                    $languages = $language->getFallbackLanguages($lang, true);
-                    $key = $instance;
-                    $instance = null;
-                    foreach ($languages as $code) {
-                        $test = $code ? $key . ':' . $code : $key;
-                        if (($instance = $this->directory->getObject($test, 'flex_key')) !== null) {
-                            break;
-                        }
-                    }
-                } else {
-                    $instance = $this->directory->getObject($instance, 'flex_key');
-                }
+                // The key names the translation picked for the active language when the index was built.
+                $instance = $this->directory->getObject($instance, 'flex_key');
             }
 
             if ($instance instanceof PageInterface) {
@@ -1064,9 +1222,7 @@ class Pages
     protected function loadIndexedPage(string $path): ?PageInterface
     {
         $payload = $this->index_store ? $this->index_store->read($path) : null;
-        $instance = is_string($payload)
-            ? @unserialize($payload, ['allowed_classes' => [Page::class, \stdClass::class]])
-            : null;
+        $instance = is_string($payload) ? @unserialize($payload) : null;
         if ($instance instanceof PageInterface) {
             return $instance;
         }
@@ -1183,6 +1339,81 @@ class Pages
     }
 
     /**
+     * Find a page by the id of its folder (see PageIdentity).
+     *
+     * Answers from the pages index, so it only knows ids while
+     * `system.pages.uuid` is on (otherwise it returns null) and only for
+     * folders that had their id when the pages were last indexed.
+     *
+     * @param string $uuid
+     * @return PageInterface|null
+     */
+    public function findByUuid(string $uuid): ?PageInterface
+    {
+        $path = $this->uuidPath($uuid);
+
+        return $path !== null ? $this->get($path) : null;
+    }
+
+    /**
+     * Whether the pages are initialized with an index of page ids (page ids
+     * are on), so uuidPath() knows every indexed folder's id.
+     *
+     * @return bool
+     */
+    public function hasUuidIndex(): bool
+    {
+        return $this->initialized && $this->uuid_index;
+    }
+
+    /**
+     * Folder the pages index holds for a page id, or null when the pages
+     * aren't initialized, ids are off, or no folder had the id when the
+     * pages were indexed. A folder that has lost the id since is not returned.
+     *
+     * @param string $uuid
+     * @return string|null
+     */
+    public function uuidPath(string $uuid): ?string
+    {
+        if (!$this->initialized || !$this->uuid_index || !PageIdentity::isValid($uuid)) {
+            return null;
+        }
+
+        $path = $this->uuids[strtolower($uuid)] ?? null;
+        if ($path === null || PageIdentity::read($path) !== strtolower($uuid)) {
+            return null;
+        }
+
+        return $path;
+    }
+
+    /**
+     * Record a page folder's id while indexing. When two folders hold the
+     * same id, the one PageIdentity::keeper() picks is kept.
+     *
+     * @param string $uuid
+     * @param string $path
+     * @return void
+     */
+    protected function registerUuid(string $uuid, string $path): void
+    {
+        $existing = $this->uuids[$uuid] ?? null;
+        if ($existing === null || $existing === $path) {
+            $this->uuids[$uuid] = $path;
+
+            return;
+        }
+
+        $keeper = PageIdentity::keeper([$existing, $path]);
+        $this->uuids[$uuid] = $keeper;
+
+        /** @var Debugger $debugger */
+        $debugger = $this->grav['debugger'];
+        $debugger->addMessage(sprintf('Page id %s is held by both %s and %s; %s keeps it', $uuid, $existing, $path, $keeper), 'debug');
+    }
+
+    /**
      * Check site based routes.
      *
      * @param string $route
@@ -1234,9 +1465,31 @@ class Pages
      * @return PageInterface|null
      * @throws Exception
      */
+    /**
+     * Whether the current request asks for a page in a specific output format
+     * (`.md`, `.rss`, `.json`…) by its URL extension.
+     *
+     * @return bool
+     */
+    protected function isFormatRequest(): bool
+    {
+        /** @var Uri $uri */
+        $uri = $this->grav['uri'];
+        $extension = $uri->extension();
+
+        return is_string($extension) && $uri->isValidExtension($extension);
+    }
+
     public function dispatch($route, $all = false, $redirect = true)
     {
         $page = $this->find($route, true);
+
+        // `/index.<ext>` is the home page in that output format: the URL
+        // Page::url() builds for it, since `/.<ext>` is a hidden file to every
+        // web server. A root page really called `index` still wins.
+        if (($page === null || !$page->routable()) && $route === '/index' && $this->isFormatRequest()) {
+            $page = $this->find('/', true);
+        }
 
         // If we want all pages or are in admin, return what we already have.
         if ($all || isset($this->grav['admin'])) {
@@ -1246,8 +1499,9 @@ class Pages
         if ($page) {
             $routable = $page->routable();
             if ($redirect) {
-                if ($page->redirect()) {
-                    // Follow a redirect page.
+                if ($page->redirect() && $page->published()) {
+                    // Follow a redirect page. It does not need to be routable (a folder that
+                    // only forwards), but it has to be published, like any page that is found.
                     $this->grav->redirectLangSafe($page->redirect());
                 }
 
@@ -1293,7 +1547,11 @@ class Pages
                     /** @var string $found */
                     $found = preg_replace($pattern, (string) $replace, $source_url);
                     if ($found && $found !== $source_url) {
-                        $this->grav->redirectLangSafe($found);
+                        // Keep the configured destination after applying the request path.
+                        $found = $this->filterSiteRedirect((string) $replace, $found);
+                        if ($found !== null && $found !== $source_url) {
+                            $this->grav->redirectLangSafe($found);
+                        }
                     }
                 } catch (ErrorException $e) {
                     $this->grav['log']->error('site.redirects: ' . $pattern . '-> ' . $e->getMessage());
@@ -1302,6 +1560,32 @@ class Pages
         }
 
         return $page;
+    }
+
+    /**
+     * Keep the result of a `site.redirects` rule on the host the rule was written for.
+     *
+     * @param string $replace Redirect target as written in the configuration.
+     * @param string $found Redirect target after the request URL has been applied to it.
+     * @return string|null Redirect target, or null if the rule should not be followed for this request.
+     */
+    protected function filterSiteRedirect(string $replace, string $found): ?string
+    {
+        if (!Uri::isExternal($replace)) {
+            return '/' . ltrim($found, '/\\');
+        }
+
+        // Everything in front of the path: scheme, user info, host and port.
+        $regex = '{^(?:[a-z][a-z0-9+.-]*:)?(?://)?[^/?#]*}i';
+        preg_match($regex, $replace, $expected);
+        preg_match($regex, $found, $actual);
+
+        // A rule which builds that part from its own captures has asked for it.
+        if (strpbrk($expected[0], '$\\') !== false) {
+            return $found;
+        }
+
+        return $actual[0] === $expected[0] ? $found : null;
     }
 
     /**
@@ -1336,6 +1620,16 @@ class Pages
             $this->blueprints = new Blueprints(self::getTypes());
         }
 
+        // The type is content: a page names it in its `template` header. It is
+        // looked up among the page types, but Blueprint::getFiles() also takes a
+        // stream URI or the path of an existing file as the blueprint itself,
+        // which would let a file uploaded as page media define the page's fields.
+        // A URI of any other scheme must not reach is_file() either: PHP's own
+        // wrappers (ftp://) answer it by connecting to the host it names.
+        if (str_contains((string) $type, '://') || $this->grav['locator']->isStream($type) || is_file((string) $type)) {
+            $type = 'default';
+        }
+
         try {
             $blueprint = $this->blueprints->get($type);
         } catch (RuntimeException) {
@@ -1358,20 +1652,96 @@ class Pages
      */
     public function all(?PageInterface $current = null)
     {
-        $all = new Collection();
+        return new Collection($this->allItems($current ?: $this->root(), false), [], $this);
+    }
 
-        /** @var PageInterface $current */
-        $current = $current ?: $this->root();
-
+    /**
+     * The items of all(): the page and everything below it, depth first.
+     *
+     * With $withInfo each item keeps the flags and sort keys the children index
+     * holds for it (as children() collections do), so filters and sorts on the
+     * result don't have to load every page. all() itself keeps its items to the
+     * slug alone, as it always has.
+     *
+     * @param PageInterface $current
+     * @param bool $withInfo
+     * @return array<string,array>
+     */
+    protected function allItems(PageInterface $current, bool $withInfo): array
+    {
+        $items = [];
         if (!$current->root()) {
-            $all[$current->path()] = ['slug' => $current->slug()];
+            $items[$current->path()] = ['slug' => $current->slug()];
         }
 
-        foreach ($current->children() as $next) {
-            $all->append($this->all($next));
+        if (!$this->directory && $current instanceof Page) {
+            // With a lazy index, load the children lists a level at a time in batches
+            // instead of one query per folder during the walk below.
+            if ($this->children_lazy && $this->index_store) {
+                $level = [(string)$current->path()];
+                while ($level) {
+                    $this->prefetchChildren($level);
+                    $next = [];
+                    foreach ($level as $path) {
+                        foreach ($this->children[$path] ?? [] as $childPath => $info) {
+                            $next[] = (string)$childPath;
+                        }
+                    }
+                    $level = $next;
+                }
+            }
+
+            // Regular pages: walk the children index by path, depth first in children order,
+            // which is the order the recursive walk produced. Pages are not loaded just to find
+            // their children: the slug comes from the page when it is already in memory and
+            // from the children index otherwise.
+            $stack = [];
+            foreach (array_reverse($this->childrenOf((string)$current->path()), true) as $path => $info) {
+                $stack[] = [(string)$path, $info];
+            }
+
+            while ($stack) {
+                [$path, $info] = array_pop($stack);
+
+                $page = $this->instances[$path] ?? $this->index[$path] ?? null;
+                $slug = $page instanceof PageInterface ? $page->slug() : ($info['slug'] ?? null);
+                if ($slug === null) {
+                    $page = $this->get($path);
+                    $slug = $page ? $page->slug() : null;
+                }
+                $items[$path] = $withInfo && is_array($info) ? ['slug' => $slug] + $info : ['slug' => $slug];
+
+                foreach (array_reverse($this->childrenOf($path), true) as $childPath => $childInfo) {
+                    $stack[] = [(string)$childPath, $childInfo];
+                }
+            }
+        } else {
+            // Flex pages and other page types may not take their children from the children
+            // index, so ask each page for them, depth first like the regular walk.
+            $iterate = static function ($children): \Generator {
+                foreach ($children as $child) {
+                    yield $child;
+                }
+            };
+
+            $stack = [$iterate($current->children())];
+            while ($stack) {
+                $iterator = end($stack);
+                if (!$iterator->valid()) {
+                    array_pop($stack);
+                    continue;
+                }
+
+                $next = $iterator->current();
+                $iterator->next();
+                if ($next instanceof PageInterface) {
+                    $items[$next->path()] = ['slug' => $next->slug()];
+                    $stack[] = $iterate($next->children());
+                }
+            }
         }
 
-        return $all;
+        return $items;
     }
 
     /**
@@ -1582,20 +1952,32 @@ class Pages
     /**
      * Get template types based on page type (standard or modular)
      *
+     * In classic admin the list honours its hide_page_types / hide_modular_page_types settings
+     * and keeps the edited page's own template.
+     *
      * @param string|null $type
+     * @param PageInterface|null $page
      * @return array
      */
-    public static function pageTypes($type = null)
+    public static function pageTypes($type = null, $page = null)
     {
-        if (null === $type && isset(Grav::instance()['admin'])) {
-            /** @var Admin $admin */
-            $admin = Grav::instance()['admin'];
+        $grav = Grav::instance();
+        $admin = $grav['admin'] ?? null;
 
+        if (null === $type && $admin) {
             /** @var PageInterface|null $page */
-            $page = $admin->page();
+            $page = $page ?? $admin->page();
 
             $type = $page && $page->isModule() ? 'modular' : 'standard';
         }
+
+        if (($type === 'standard' || $type === 'modular')
+            && $admin instanceof \Grav\Plugin\Admin\Admin
+            && is_callable(['Grav\Plugin\AdminPlugin', 'pageTemplateTypes'])
+        ) {
+            return \Grav\Plugin\AdminPlugin::pageTemplateTypes($page, $type === 'modular');
+        }
+
         return match ($type) {
             'standard' => static::types(),
             'modular' => static::modularTypes(),
@@ -1642,6 +2024,19 @@ class Pages
         $rawRoutes = false;
 
         return self::getParents($rawRoutes);
+    }
+
+    /**
+     * Check that a route set in a page header (`routes.default`) is a path on this site: an empty route, or one that
+     * starts with a single slash. Anything else (`javascript:...`, `//host`, `/\host`) is read by a browser as a URL
+     * of its own once it is used as the target of a link.
+     *
+     * @param string $route
+     * @return bool
+     */
+    public static function isLocalRoute(string $route): bool
+    {
+        return $route === '' || preg_match('#^/(?![/\\\\])(?!.*[\x00-\x1f])#s', $route) === 1;
     }
 
     /**
@@ -1773,12 +2168,16 @@ class Pages
         /** @var Language $language */
         $language = $this->grav['language'];
 
-        $this->pages_cache_id = 'pages-' . md5($collection->getCacheChecksum() . $language->getActive() . $config->checksum());
+        // Admin scope shares the Flex index cache with the site, but pages built there must never be the ones
+        // the site loads (see setPagesCacheId()).
+        $this->pages_cache_id = 'pages-' . md5($collection->getCacheChecksum() . $language->getActive() . $config->checksum() . (Utils::isAdminPlugin() ? 'admin' : ''));
 
         $cached = $cache->get($this->pages_cache_id);
 
-        if ($cached && $this->getVersion() === $cached[0]) {
+        // An index cached while page ids were off has no ids to give.
+        if ($cached && $this->getVersion() === $cached[0] && (!$this->uuid_index || is_array($cached[6] ?? null))) {
             [, $this->index, $this->routes, $this->children, $taxonomy_map, $this->sort] = $cached;
+            $this->uuids = $this->uuid_index ? $cached[6] : [];
 
             /** @var Taxonomy $taxonomy */
             $taxonomy = $this->grav['taxonomy'];
@@ -1790,6 +2189,9 @@ class Pages
         /** @var Debugger $debugger */
         $debugger = $this->grav['debugger'];
         $debugger->addMessage('Page cache missed, rebuilding Flex Pages..');
+
+        // Pages waiting for a publishing date shorten the cache lifetime while they are built.
+        $lifetime = $this->grav['cache']->getLifetime();
 
         $root = $collection->getRoot();
         $root_path = $root->path();
@@ -1807,7 +2209,10 @@ class Pages
         foreach ($collection as $page) {
             $path = $page->path();
             if (null === $path) {
-                throw new RuntimeException('Internal error');
+                // A folder the page storage cannot address has no path: leave that page out instead of failing
+                // the page tree for every request.
+                $this->grav['log']->warning(sprintf('Flex page %s has no path, skipped', $page->rawRoute()));
+                continue;
             }
 
             if ($page instanceof FlexTranslateInterface) {
@@ -1845,6 +2250,15 @@ class Pages
             $this->routes[$route] = $path;
             $this->instances[$path] = $page;
             $this->index[$path] = $page->getFlexKey();
+            if ($this->uuid_index) {
+                // Flex page storage reads the id while it lists the folder.
+                // An index listed before ids were on has no `uuid`, so read it.
+                $meta = $page->getMetaData();
+                $uuid = array_key_exists('uuid', $meta) ? $meta['uuid'] : PageIdentity::read($path);
+                if (is_string($uuid) && $uuid !== '') {
+                    $this->registerUuid($uuid, $path);
+                }
+            }
             // FIXME: ... better...
             $this->children[$parent][$path] = ['slug' => $page->slug()];
             if (!isset($this->children[$path])) {
@@ -1874,8 +2288,16 @@ class Pages
             $taxonomy = $this->grav['taxonomy'];
             $taxonomy_map = $taxonomy->taxonomy();
 
+            // Expire the cached taxonomy and lists when the next page is published or unpublished.
+            $ttl = null;
+            $next = $this->grav['cache']->getLifetime();
+            if ($next < $lifetime) {
+                $configured = (int)$directory->getConfig('object.cache.index.lifetime', 60);
+                $ttl = $configured > 0 ? min($configured, $next) : $next;
+            }
+
             // save pages, routes, taxonomy, and sort to cache
-            $cache->set($this->pages_cache_id, [$this->getVersion(), $this->index, $this->routes, $this->children, $taxonomy_map, $this->sort]);
+            $cache->set($this->pages_cache_id, [$this->getVersion(), $this->index, $this->routes, $this->children, $taxonomy_map, $this->sort, $this->uuid_index ? $this->uuids : null], $ttl);
         }
     }
 
@@ -1913,9 +2335,6 @@ class Pages
         /** @var Config $config */
         $config = $this->grav['config'];
 
-        /** @var UniformResourceLocator $locator */
-        $locator = $this->grav['locator'];
-
         /** @var Language $language */
         $language = $this->grav['language'];
 
@@ -1925,55 +2344,123 @@ class Pages
         $this->active_lang = $language->getActive();
 
         if ($config->get('system.cache.enabled')) {
-            /** @var Language $language */
-            $language = $this->grav['language'];
-
             $interval = (int)$config->get('system.cache.check.interval', 0);
-            $hash = $this->resolvePagesHash($pages_dirs, $interval, (string)$this->check_method);
-
-            $this->simple_pages_hash = json_encode($pages_dirs) . $hash . $config->checksum();
-            $this->pages_cache_id = md5($this->simple_pages_hash . $language->getActive());
+            $method = (string)$this->check_method;
+            $this->setPagesCacheId($pages_dirs, $this->resolvePagesHash($pages_dirs, $interval, $method));
 
             /** @var Cache $cache */
             $cache = $this->grav['cache'];
-            $cached = $cache->fetch($this->pages_cache_id);
-            if ($cached && $this->getVersion() === $cached[0]) {
-                // A lazy index stores true-markers instead of Page objects; the pages
-                // themselves live in the per-page index store and hydrate on access.
-                $lazy = !empty($cached[6]);
-                $store = $lazy ? $this->openIndexStore($pages_dirs) : null;
-
-                if (!$lazy || ($store && $store->isValid($this->pages_cache_id))) {
-                    $this->index_store = $store;
-                    [, $this->index, $this->routes, $this->children, $taxonomy_map, $this->sort] = $cached;
-
-                    /** @var Taxonomy $taxonomy */
-                    $taxonomy = $this->grav['taxonomy'];
-                    if ($lazy) {
-                        // Routes, children lists, sort orders and the taxonomy map
-                        // live in the index store and load on first use.
-                        $this->routes_lazy = true;
-                        $this->children_lazy = true;
-                        $this->sort_lazy = true;
-                        $taxonomy->setLoader(
-                            fn() => $this->index_store ? $this->index_store->readTaxonomy() : [],
-                            fn(string $type, string $value) => $this->index_store ? $this->index_store->readTaxonomyValue($type, $value) : [],
-                            $language->getLanguage()
-                        );
-                    } else {
-                        $taxonomy->taxonomy($taxonomy_map);
-                    }
-
-                    return;
-                }
+            if ($this->loadCachedPages($cache, $pages_dirs)) {
+                return;
             }
 
-            $this->grav['debugger']->addMessage('Page cache missed, rebuilding pages..');
-        } else {
-            $this->grav['debugger']->addMessage('Page cache disabled, rebuilding pages..');
+            // Only one request rebuilds at a time. The others wait for it and then read the
+            // cache it wrote; if it takes too long, they rebuild the pages themselves.
+            $waited = false;
+            $lock = self::$rebuilding ? null : $this->acquireLock('rebuild-' . md5(json_encode($pages_dirs) . $this->active_lang), static::REBUILD_LOCK_TIMEOUT, $waited);
+            $rebuilding = self::$rebuilding;
+            self::$rebuilding = true;
+            try {
+                if ($waited) {
+                    $this->setPagesCacheId($pages_dirs, $this->resolvePagesHash($pages_dirs, $interval, $method));
+                    if ($this->loadCachedPages($cache, $pages_dirs)) {
+                        return;
+                    }
+                }
+
+                $this->grav['debugger']->addMessage('Page cache missed, rebuilding pages..');
+                $this->resetPages($pages_dirs);
+            } finally {
+                self::$rebuilding = $rebuilding;
+                $this->releaseLock($lock);
+            }
+
+            return;
         }
 
+        $this->grav['debugger']->addMessage('Page cache disabled, rebuilding pages..');
         $this->resetPages($pages_dirs);
+    }
+
+    /**
+     * Load the pages index from the cache entry for the current pages cache id.
+     *
+     * @param Cache $cache
+     * @param array $pages_dirs
+     * @return bool True if the cached index was used.
+     */
+    protected function loadCachedPages(Cache $cache, array $pages_dirs): bool
+    {
+        $cached = $this->isIndexShared() ? $cache->fetchShared($this->pages_cache_id) : $cache->fetch($this->pages_cache_id);
+        if (!$cached || $this->getVersion() !== $cached[0]) {
+            return false;
+        }
+
+        // An index cached while page ids were off has no ids to give.
+        if ($this->uuid_index && !is_array($cached[7] ?? null)) {
+            return false;
+        }
+
+        // A lazy index stores true-markers instead of Page objects; the pages
+        // themselves live in the per-page index store and hydrate on access.
+        $lazy = !empty($cached[6]);
+        $store = $lazy ? $this->openIndexStore($pages_dirs) : null;
+        if ($lazy && !($store && $store->isValid($this->pages_cache_id))) {
+            return false;
+        }
+
+        $this->index_store = $store;
+        [, $this->index, $this->routes, $this->children, $taxonomy_map, $this->sort] = $cached;
+        $this->uuids = $this->uuid_index ? $cached[7] : [];
+
+        /** @var Taxonomy $taxonomy */
+        $taxonomy = $this->grav['taxonomy'];
+        if ($lazy) {
+            /** @var Language $language */
+            $language = $this->grav['language'];
+
+            // Routes, children lists, sort orders and the taxonomy map
+            // live in the index store and load on first use.
+            $this->routes_lazy = true;
+            $this->children_lazy = true;
+            $this->sort_lazy = true;
+            $taxonomy->setLoader(
+                fn() => $this->index_store ? $this->index_store->readTaxonomy() : [],
+                fn(string $type, string $value) => $this->index_store ? $this->index_store->readTaxonomyValue($type, $value) : [],
+                $language->getLanguage()
+            );
+        } else {
+            $taxonomy->taxonomy($taxonomy_map);
+        }
+
+        return true;
+    }
+
+    /**
+     * Frontmatter Twig may put request-specific values into the page index.
+     */
+    protected function isIndexShared(): bool
+    {
+        return $this->grav['config']->get('system.pages.frontmatter.process_twig') !== true;
+    }
+
+    /**
+     * Set the pages cache id from the pages hash, the change stamp, the configuration, the language and the scope.
+     *
+     * @param array $pages_dirs
+     * @param string|int $hash
+     * @return void
+     */
+    protected function setPagesCacheId(array $pages_dirs, $hash): void
+    {
+        /** @var Language $language */
+        $language = $this->grav['language'];
+
+        $this->simple_pages_hash = json_encode($pages_dirs) . $hash . $this->getChangeStamp() . $this->grav['config']->checksum();
+
+        // Page::header() builds a page differently in admin scope: frontmatter.yaml is not merged and
+        // frontmatter Twig is not processed. Pages built there must never be the ones the site loads.
+        $this->pages_cache_id = md5($this->simple_pages_hash . $language->getActive() . (Utils::isAdminPlugin() ? 'admin' : ''));
     }
 
     protected function getPagesPaths(): array
@@ -2006,22 +2493,83 @@ class Pages
         $this->children_lazy = false;
         $this->sort_lazy = false;
         $this->sort = [];
+        $this->uuids = [];
 
         /** @var Taxonomy $taxonomy */
         $taxonomy = $this->grav['taxonomy'];
         $taxonomy->setLoader(null);
 
-        foreach ($pages_dirs as $dir) {
-            $this->recurse($dir);
+        /** @var Config $config */
+        $config = $this->grav['config'];
+        $cache_enabled = (bool)$config->get('system.cache.enabled');
+        $method = (string)$this->check_method;
+
+        // Record what the scan sees, so the change check can stat these paths instead of walking the tree.
+        $check = $cache_enabled && $this->pages_cache_id && $method !== 'none' && $method !== 'off';
+        $this->scan_paths = $check ? [] : null;
+
+        // Page files skip the per-file compiled cache during the scan, and the scan reuses what the last one
+        // read where the files and folders are unchanged: the parsed header of each page file whose time and
+        // size are the same, and the listing of each folder whose time is the same. Every page is still built
+        // and every page event still fires; only the file reads and folder listings are skipped.
+        $state_file = $this->getScanFile('scan-' . md5(json_encode($pages_dirs) . $this->active_lang . (CompiledMarkdownFile::$nativeYaml ? '-native' : '') . GRAV_VERSION));
+        $state = $state_file ? ($this->readScanFile($state_file) ?? []) : [];
+        $scanning = CompiledMarkdownFile::beginScan((array)($state['headers'] ?? []), (array)($state['files'] ?? []));
+        $reuse = $scanning && $state_file;
+        if ($reuse) {
+            $this->scan_folders_previous = (array)($state['folders'] ?? []);
+            $this->scan_folders = [];
+            $this->scan_started = time();
+        }
+        try {
+            foreach ($pages_dirs as $dir) {
+                $this->recurse($dir);
+            }
+        } finally {
+            if ($scanning) {
+                $headers = CompiledMarkdownFile::endScan($changed, $files);
+                if ($reuse && ($changed || $files !== ($state['files'] ?? null) || $this->scan_folders !== $this->scan_folders_previous)) {
+                    $this->writeScanFile($state_file, ['headers' => $headers, 'files' => $files, 'folders' => $this->scan_folders]);
+                }
+            }
+            if ($reuse) {
+                $this->scan_folders = $this->scan_folders_previous = null;
+            }
         }
 
         $this->buildRoutes();
         $this->enrichChildrenIndex();
 
+        if ($this->scan_paths !== null) {
+            // Cache the pages under the hash of what the scan saw rather than the hash the request
+            // started with, so a cached index always matches the tree it was built from. Without
+            // a saved scan state the next check could not reproduce that hash, so keep the old one.
+            $hash = $this->hashScanPaths($this->scan_paths);
+            $state_file = $this->getScanFile('check-' . md5(json_encode($pages_dirs) . $method));
+            if ($state_file && $this->writeScanFile($state_file, ['hash' => $hash, 'paths' => $this->scan_paths])) {
+                $interval = (int)$config->get('system.cache.check.interval', 0);
+                if ($interval > 0) {
+                    $this->grav['cache']->saveShared($this->getPagesHashKey($pages_dirs, $method), $hash, $interval);
+                }
+
+                $this->setPagesCacheId($pages_dirs, $hash);
+            }
+            $this->scan_paths = null;
+        }
+
         // cache if needed
-        if ($this->grav['config']->get('system.cache.enabled')) {
+        if ($cache_enabled) {
             /** @var Cache $cache */
             $cache = $this->grav['cache'];
+
+            // Leave the raw frontmatter text out of the cache. It is a second copy of the header
+            // and Page::frontmatter() reads it from the file when it is asked for. Clearing it
+            // here costs far less than a __sleep() on every page would.
+            foreach ($this->index as $page) {
+                if ($page instanceof Page) {
+                    $page->freeFrontmatter();
+                }
+            }
 
             // Store each page as its own row - along with the route, children, sort
             // and taxonomy maps - so warm requests hydrate only what they touch,
@@ -2030,7 +2578,8 @@ class Pages
             $index = $this->index;
             $lazy = false;
             if ($this->pages_cache_id) {
-                $store = $this->index_store ?? $this->openIndexStore($pages_dirs);
+                $wanted = $this->lazyIndexEnabled(count($this->index));
+                $store = $wanted ? ($this->index_store ?? $this->openIndexStore($pages_dirs)) : null;
                 if ($store && $store->rebuild($this->pages_cache_id, [
                     'pages' => $this->serializeIndex(),
                     'routes' => $this->routes,
@@ -2041,14 +2590,26 @@ class Pages
                     $this->index_store = $store;
                     $lazy = true;
                     $index = array_fill_keys(array_keys($this->index), true);
+                } elseif ($wanted) {
+                    $this->logIndexStoreUnavailable(count($this->index), $store !== null);
                 }
             }
 
-            // save pages, routes, taxonomy, and sort to cache
+            if (!$lazy) {
+                // The pages this request built are all in memory; don't keep a store from an earlier load.
+                $this->index_store = null;
+            }
+
+            // Save pages, routes, taxonomy, sort and UUIDs to the selected cache.
             if ($lazy) {
-                $cache->save($this->pages_cache_id, [$this->getVersion(), $index, [], [], [], [], true]);
+                $cached = [$this->getVersion(), $index, [], [], [], [], true, $this->uuid_index ? $this->uuids : null];
             } else {
-                $cache->save($this->pages_cache_id, [$this->getVersion(), $index, $this->routes, $this->children, $taxonomy->taxonomy(), $this->sort, false]);
+                $cached = [$this->getVersion(), $index, $this->routes, $this->children, $taxonomy->taxonomy(), $this->sort, false, $this->uuid_index ? $this->uuids : null];
+            }
+            if ($this->isIndexShared()) {
+                $cache->saveShared($this->pages_cache_id, $cached);
+            } else {
+                $cache->save($this->pages_cache_id, $cached);
             }
         }
     }
@@ -2085,6 +2646,7 @@ class Pages
                         'modified' => $child->modified(),
                         'publish_date' => $child->publishDate(),
                         'folder' => $child->folder(),
+                        'template' => $child->template(),
                     ];
                 }
             }
@@ -2106,19 +2668,79 @@ class Pages
     }
 
     /**
-     * Open the per-page index store backing the lazy regular pages index.
-     * Returns null when not opted in, when Flex pages are active, or when no
-     * supported database engine (pdo_sqlite or YetiSQL) is available.
+     * Whether the regular pages use the lazy page index (system.pages.lazy_index).
      *
-     * The lazy index is an experimental opt-in (system.pages.lazy_index);
-     * without it the classic single-blob pages cache is used unchanged.
+     * true turns it on, false keeps the classic single-blob pages cache, and
+     * 'auto' (the default) turns it on for sites with at least LAZY_INDEX_AUTO_PAGES
+     * pages. $pageCount is the size of the index being built; null means an
+     * existing lazy cache is being opened, which 'auto' accepts as it is.
+     *
+     * @param int|null $pageCount
+     * @return bool
+     */
+    protected function lazyIndexEnabled(?int $pageCount = null): bool
+    {
+        if ($this->directory) {
+            return false;
+        }
+
+        // The per-page store is shared by every host, but rendered frontmatter
+        // Twig can depend on the host (uri.base, absolute url()).
+        if (!$this->isIndexShared()) {
+            return false;
+        }
+
+        $setting = $this->grav['config']->get('system.pages.lazy_index', 'auto');
+        if ($setting === 'auto') {
+            return $pageCount === null || $pageCount >= static::LAZY_INDEX_AUTO_PAGES;
+        }
+
+        return $setting && $setting !== 'false';
+    }
+
+    /**
+     * Say why a rebuild that should have written the lazy page index wrote the full pages cache instead.
+     *
+     * Only rebuilds get here, so this is logged once per change to the pages, not on every request.
+     *
+     * @param int $count Pages in the index.
+     * @param bool $opened True when the store opened but the rebuild could not be written.
+     * @return void
+     */
+    protected function logIndexStoreUnavailable(int $count, bool $opened): void
+    {
+        $setting = $this->grav['config']->get('system.pages.lazy_index', 'auto');
+        $setting = is_bool($setting) ? ($setting ? 'true' : 'false') : (string)$setting;
+
+        if ($opened) {
+            $reason = 'the index could not be written to cache/compiled/pages';
+        } elseif (PageIndexStore::engine() === null) {
+            $reason = 'no database engine is available: install the PHP pdo_sqlite extension (often packaged as php-sqlite3 or php-pdo_sqlite), or the database-yetisql plugin';
+        } else {
+            $reason = 'the index could not be opened in cache/compiled/pages';
+        }
+
+        $this->grav['log']->warning(sprintf(
+            'Pages: the lazy page index (system.pages.lazy_index: %s) is not used for these %d pages because %s. Every request loads the full pages cache instead.',
+            $setting,
+            $count,
+            $reason
+        ));
+    }
+
+    /**
+     * Open the per-page index store backing the lazy regular pages index.
+     * Returns null when the lazy index is off (see lazyIndexEnabled()), when
+     * Flex pages are active, or when no supported database engine (pdo_sqlite,
+     * or YetiSQL from the database-yetisql plugin) is available.
      *
      * @param array $pagesDirs
+     * @param int|null $pageCount
      * @return PageIndexStore|null
      */
-    protected function openIndexStore(array $pagesDirs): ?PageIndexStore
+    protected function openIndexStore(array $pagesDirs, ?int $pageCount = null): ?PageIndexStore
     {
-        if ($this->directory || !$this->grav['config']->get('system.pages.lazy_index', false)) {
+        if (!$this->lazyIndexEnabled($pageCount)) {
             return null;
         }
 
@@ -2131,9 +2753,49 @@ class Pages
 
         // Stable name per page dirs + language; content changes are detected via
         // the cache id stored inside the file, so the file gets rewritten in place.
-        $name = 'index-' . md5(json_encode($pagesDirs) . (string)$this->active_lang);
+        // Admin scope keeps its own file, or the two scopes would rewrite each other's index.
+        $name = 'index-' . md5(json_encode($pagesDirs) . (string)$this->active_lang . (Utils::isAdminPlugin() ? 'admin' : ''));
 
         return PageIndexStore::open($dir, $name);
+    }
+
+    /**
+     * List a folder for the pages scan: entry name => 'd' for folders, 'f' for everything else.
+     *
+     * Broken symlinks are left out. When the last scan recorded this folder with the same
+     * modification time, and the folder was not modified in the second that scan listed it,
+     * its listing is reused instead of reading the folder again: adding, removing or renaming
+     * an entry always changes the folder's time.
+     *
+     * @param string $directory
+     * @param int|false $time Folder modification time, taken before listing.
+     * @param bool $reused Set to true when the listing comes from the last scan.
+     * @return array<string,string>
+     */
+    protected function listFolder(string $directory, $time, bool &$reused = false): array
+    {
+        $reused = false;
+        $known = $this->scan_folders_previous[$directory] ?? null;
+        if ($time !== false && is_array($known) && ($known[0] ?? null) === $time && $time < ($known[1] ?? 0) && is_array($known[2] ?? null)) {
+            $reused = true;
+            $entries = $known[2];
+        } else {
+            $entries = [];
+            foreach (new FilesystemIterator($directory) as $file) {
+                // Skip broken symlinks.
+                if ($file->isLink() && $file->getRealPath() === false) {
+                    continue;
+                }
+                $entries[$file->getFilename()] = $file->isDir() ? 'd' : 'f';
+            }
+            $known = [$time, $this->scan_started, $entries];
+        }
+
+        if ($this->scan_folders !== null && $time !== false) {
+            $this->scan_folders[$directory] = $known;
+        }
+
+        return $entries;
     }
 
     /**
@@ -2150,25 +2812,70 @@ class Pages
         $directory = rtrim($directory, DS);
         $page = new Page;
 
-        /** @var Config $config */
-        $config = $this->grav['config'];
-
-        /** @var Language $language */
-        $language = $this->grav['language'];
-
-        // Stuff to do at root page
-        // Fire event for memory and time consuming plugins...
-        if ($parent === null && $this->fire_events) {
-            $this->grav->fireEvent('onBuildPagesInitialized');
+        // Take the folder time before listing it, so an entry added during the scan still counts as a change.
+        $scan = $this->scan_paths !== null ? (string)$this->check_method : null;
+        $folder_time = @filemtime($directory);
+        if ($scan !== null) {
+            $this->scan_paths[$directory] = $folder_time;
         }
 
+        $ownContext = ($parent === null || null === $this->recurseContext);
+        $prevContext = $this->recurseContext;
+        if ($ownContext) {
+            /** @var Config $config */
+            $config = $this->grav['config'];
+
+            /** @var Language $language */
+            $language = $this->grav['language'];
+
+            // Stuff to do at root page
+            // Fire event for memory and time consuming plugins...
+            if ($parent === null && $this->fire_events) {
+                $this->grav->fireEvent('onBuildPagesInitialized');
+            }
+
+            $forceLowercase = (bool)$config->get('system.force_lowercase_urls');
+            $homeAlias = (string)$config->get('system.home.alias');
+            $rawProcess = $config->get('system.pages.process');
+            if ($rawProcess !== null && !is_array($rawProcess)) {
+                $rawProcess = [];
+            }
+            $pageScanConfig = [
+                'active_lang' => (string)($language->getLanguage() ?: ''),
+                'hide_home_route' => (bool)$config->get('system.home.hide_in_urls', false),
+                'home_alias' => $homeAlias,
+                'home_route' => $forceLowercase ? mb_strtolower($homeAlias) : $homeAlias,
+                'force_lowercase_urls' => $forceLowercase,
+                'is_admin' => Utils::isAdminPlugin(),
+                'process_frontmatter_twig' => $config->get('system.pages.frontmatter.process_twig') === true,
+                'publish_dates' => (bool)$config->get('system.pages.publish_dates'),
+                'append_url_extension' => (string)$config->get('system.pages.append_url_extension', ''),
+                'process' => \Grav\Common\Security::applyProcessDefaults((array)$rawProcess),
+            ];
+            Page::setScanConfig($pageScanConfig);
+
+            $this->recurseContext = [
+                'order_dir' => $config->get('system.pages.order.dir'),
+                'order_by' => $config->get('system.pages.order.by'),
+                'param_sep' => (string)$config->get('system.param_sep', ':'),
+                'hide_empty_folders' => (bool)$config->get('system.pages.hide_empty_folders'),
+                'page_extensions' => array_flip($language->getFallbackPageExtensions()),
+                'ignore_files' => array_flip($this->ignore_files),
+                'ignore_folders' => array_flip($this->ignore_folders),
+                'events' => $this->grav['events'],
+                'page_scan_config' => $pageScanConfig,
+            ];
+        }
+        $ctx = $this->recurseContext;
+
+        try {
         $page->path($directory);
         if ($parent) {
             $page->parent($parent);
         }
 
-        $page->orderDir($config->get('system.pages.order.dir'));
-        $page->orderBy($config->get('system.pages.order.by'));
+        $page->orderDir($ctx['order_dir']);
+        $page->orderBy($ctx['order_by']);
 
         // Add into instances
         if (!isset($this->index[$page->path()])) {
@@ -2181,37 +2888,44 @@ class Pages
             throw new RuntimeException('Fatal error when creating page instances.');
         }
 
-        $page_extensions = array_flip($language->getFallbackPageExtensions());
+        $page_extensions = $ctx['page_extensions'];
         
         // $regex = $this->page_extension_regex;
 
         $folders = [];
         $page_found = null;
         $page_extension = '.md';
+        $page_modified = 0;
+        $has_frontmatter_yaml = false;
         $last_modified = 0;
 
-        $ignore_files = array_flip($this->ignore_files);
-        $ignore_folders = array_flip($this->ignore_folders);
+        $ignore_files = $ctx['ignore_files'];
+        $ignore_folders = $ctx['ignore_folders'];
 
-        $iterator = new FilesystemIterator($directory);
-        foreach ($iterator as $file) {
-            $filename = $file->getFilename();
+        $reused = false;
+        foreach ($this->listFolder($directory, $folder_time, $reused) as $filename => $type) {
+            $filename = (string)$filename;
+
+            // The page id file is never a page file or media. With ids on, record the id.
+            if ($filename === PageIdentity::FILE) {
+                if ($this->uuid_index && $parent && $type === 'f' && ($uuid = PageIdentity::read($directory)) !== null) {
+                    $this->registerUuid($uuid, $directory);
+                }
+                continue;
+            }
 
             // Ignore all hidden files if set.
             if ($this->ignore_hidden && $filename && str_starts_with($filename, '.')) {
                 continue;
             }
 
-            // Skip broken symlinks.
-            if ($file->isLink() && $file->getRealPath() === false) {
-                continue;
-            }
+            $pathname = $directory . DS . $filename;
 
             // Handle folders later.
-            if ($file->isDir()) {
+            if ($type === 'd') {
                 // But ignore all folders in ignore list.
                 if (!isset($ignore_folders[$filename])) {
-                    $folders[] = $file;
+                    $folders[] = $filename;
                 }
                 continue;
             }
@@ -2222,9 +2936,25 @@ class Pages
             }
 
             // Update last modified date to match the last updated file in the folder.
-            $modified = $file->getMTime();
+            $modified = @filemtime($pathname);
+            if ($modified === false) {
+                // A listing reused from the last scan can name a symlink that has broken since.
+                continue;
+            }
             if ($modified > $last_modified) {
                 $last_modified = $modified;
+            }
+
+            // The folder method checks folders only; hash checks every file; file checks pages and YAML.
+            if ($scan !== null && $scan !== 'folder') {
+                $lower = strtolower($filename);
+                if ($scan === 'hash' || str_ends_with($lower, '.md') || str_ends_with($lower, '.yaml')) {
+                    $this->scan_paths[$pathname] = $modified;
+                }
+            }
+
+            if ($filename === 'frontmatter.yaml') {
+                $has_frontmatter_yaml = true;
             }
 
             // Page is the one that matches to $page_extensions list with the lowest index number.
@@ -2234,49 +2964,65 @@ class Pages
                 $ext = substr($filename, $pos);
                 if (isset($page_extensions[$ext])) {
                     if ($page_found === null || $page_extensions[$ext] < $page_extensions[$page_extension]) {
-                        $page_found = $file;
+                        $page_found = $pathname;
                         $page_extension = $ext;
+                        $page_modified = $modified;
                     }
                 }
             }
         }
 
+        // Under a parent that is unpublished and cascades (`cascade_unpublish`), or one already unpublished
+        // by such an ancestor, this page is unpublished too. Set before init() so onPageProcessed sees it.
+        if ($parent instanceof Page) {
+            $unpublishedBy = $parent->unpublishedBy()
+                ?? (!$parent->published() && $parent->cascadesUnpublish() ? $parent->rawRoute() : null);
+            if (null !== $unpublishedBy) {
+                $page->unpublishedBy($unpublishedBy);
+            }
+        }
+
         $content_exists = false;
         if ($parent && $page_found) {
-            $page->init($page_found, $page_extension);
+            $page->initFromScan($page_found, $page_extension, $page_modified, $has_frontmatter_yaml);
 
             $content_exists = true;
 
-            if ($this->fire_events) {
+            if ($this->fire_events && $ctx['events']->hasListeners('onPageProcessed')) {
                 $this->grav->fireEvent('onPageProcessed', new Event(['page' => $page]));
             }
         }
 
         // Now handle all the folders under the page.
-        /** @var FilesystemIterator $file */
-        foreach ($folders as $file) {
-            $filename = $file->getFilename();
-
+        $param_sep = $ctx['param_sep'];
+        foreach ($folders as $filename) {
             // if folder contains separator, continue
-            if (Utils::contains($file->getFilename(), $config->get('system.param_sep', ':'))) {
+            if ($param_sep !== '' && str_contains($filename, $param_sep)) {
+                continue;
+            }
+
+            $path = $directory . DS . $filename;
+
+            // A listing reused from the last scan can name a folder symlink that has broken since.
+            if ($reused && !is_dir($path)) {
                 continue;
             }
 
             if (!$page->path()) {
-                $page->path($file->getPath());
+                $page->path($directory);
             }
 
-            $path = $directory . DS . $filename;
             $child = $this->recurse($path, $page);
 
-            if (preg_match('/^(\d+\.)_/', $filename)) {
+            $digitLen = strspn($filename, '0123456789');
+            if ($digitLen > 0 && isset($filename[$digitLen + 1]) && $filename[$digitLen] === '.' && $filename[$digitLen + 1] === '_') {
                 $child->routable(false);
                 $child->modularTwig(true);
             }
 
             $this->children[$page->path()][$child->path()] = ['slug' => $child->slug()];
 
-            if ($this->fire_events) {
+            if ($this->fire_events && $ctx['events']->hasListeners('onFolderProcessed')) {
                 $this->grav->fireEvent('onFolderProcessed', new Event(['page' => $page]));
             }
         }
@@ -2286,30 +3032,44 @@ class Pages
             $page->routable(false);
 
             // Hide empty folders if option set
-            if ($config->get('system.pages.hide_empty_folders')) {
+            if ($ctx['hide_empty_folders']) {
                 $page->visible(false);
             }
         }
 
         // Override the modified time if modular
         if ($page->template() === 'modular') {
-            foreach ($page->collection() as $child) {
-                $modified = $child->modified();
+            try {
+                foreach ($page->collection() as $child) {
+                    $modified = $child->modified();
 
-                if ($modified > $last_modified) {
-                    $last_modified = $modified;
+                    if ($modified > $last_modified) {
+                        $last_modified = $modified;
+                    }
                 }
+            } catch (Throwable $e) {
+                // The collection is set in the page header and is only read here for the modified time.
+                // One that cannot be evaluated is an error of that page, not a reason to stop indexing the site.
+                $this->grav['log']->error(sprintf('Skipping the collection of modular page %s: %s', $page->path(), $e->getMessage()));
             }
         }
 
         // Override the modified and ID so that it takes the latest change into account
-        $page->modified($last_modified);
-        $page->id($last_modified . md5($page->filePath() ?? ''));
+        if (!$content_exists || $last_modified !== $page->modified()) {
+            $page->modified($last_modified);
+            $page->id($last_modified . md5($page->filePath() ?? ''));
+        }
 
         // Sort based on Defaults or Page Overridden sort order
         $this->children[$page->path()] = $this->sort($page);
 
         return $page;
+        } finally {
+            if ($ownContext) {
+                $this->recurseContext = $prevContext;
+                Page::setScanConfig($prevContext['page_scan_config'] ?? null);
+            }
+        }
     }
 
     /**
@@ -2322,6 +3082,8 @@ class Pages
 
         // Get the home route
         $home = self::resetHomeRoute();
+        // The claim each route is held with, and the pages whose route starts from a `routes.default` header.
+        $claims = $defaults = [];
         // Build routes and taxonomy map.
         /** @var PageInterface|string|bool $page */
         foreach ($this->index as $path => $page) {
@@ -2343,40 +3105,31 @@ class Pages
 
             $route = $page->route();
             $raw_route = $page->rawRoute();
+            // Only a page that can be visited holds its routes against the `routes` headers of other pages.
+            $routable = $page->routable();
 
             // add regular route
             if ($route) {
-                if (isset($this->routes[$route]) && $this->routes[$route] !== $page_path) {
-                    $this->grav['debugger']->addMessage("Route '{$route}' already exists: {$this->routes[$route]}, overwriting with {$page_path}");
-                }
-                $this->routes[$route] = $page_path;
+                $claim = $routable && !$this->hasDefaultRoute($page, $defaults) ? self::ROUTE_CLAIM_PAGE : self::ROUTE_CLAIM_HEADER;
+                $this->addRoute($route, $page_path, $claim, 'Route', $claims);
             }
 
             // add raw route
             if ($raw_route) {
-                if (isset($this->routes[$raw_route]) && $this->routes[$route] !== $page_path) {
-                    $this->grav['debugger']->addMessage("Raw Route '{$raw_route}' already exists: {$this->routes[$raw_route]}, overwriting with {$page_path}");
-                }
-                $this->routes[$raw_route] = $page_path;
+                $this->addRoute($raw_route, $page_path, $routable ? self::ROUTE_CLAIM_PAGE : self::ROUTE_CLAIM_HEADER, 'Raw Route', $claims);
             }
 
             // add canonical route
             $route_canonical = $page->routeCanonical();
             if ($route_canonical) {
-                if (isset($this->routes[$route_canonical]) && $this->routes[$route_canonical] !== $page_path) {
-                    $this->grav['debugger']->addMessage("Canonical Route '{$route_canonical}' already exists: {$this->routes[$route_canonical]}, overwriting with {$page_path}");
-                }
-                $this->routes[$route_canonical] = $page_path;
+                $this->addRoute($route_canonical, $page_path, self::ROUTE_CLAIM_HEADER, 'Canonical Route', $claims);
             }
 
             // add aliases to routes list if they are provided
             $route_aliases = $page->routeAliases();
             if ($route_aliases) {
                 foreach ($route_aliases as $alias) {
-                    if (isset($this->routes[$alias]) && $this->routes[$alias] !== $page_path) {
-                        $this->grav['debugger']->addMessage("Alias Route '{$alias}' already exists: {$this->routes[$alias]}, overwriting with {$page_path}");
-                    }
-                    $this->routes[$alias] = $page_path;
+                    $this->addRoute($alias, $page_path, self::ROUTE_CLAIM_HEADER, 'Alias Route', $claims);
                 }
             }
         }
@@ -2390,6 +3143,59 @@ class Pages
                 $home->route('/');
             }
         }
+    }
+
+    /**
+     * Give a route to a page, unless another page holds it with a stronger claim.
+     *
+     * A routable page claims the routes it has by its place in the page tree: the route made of its folders and
+     * the one made of its slugs and the slugs of its parents. `routes.default`, `routes.canonical` and
+     * `routes.aliases` are weaker: anyone who can edit a single page can write any route there, so they only get
+     * routes which no page has by its place in the page tree. Between equal claims the page indexed last has the
+     * route, as before.
+     *
+     * @param string $route
+     * @param string $page_path
+     * @param int $claim One of the ROUTE_CLAIM_* constants.
+     * @param string $type Name of the route type for the debugger.
+     * @param array<string,int> $claims Claim of the page holding each route.
+     * @internal
+     */
+    protected function addRoute($route, string $page_path, int $claim, string $type, array &$claims): void
+    {
+        $current = $this->routes[$route] ?? null;
+        if (null !== $current && $current !== $page_path) {
+            if ($claim < ($claims[$route] ?? 0)) {
+                $this->grav['debugger']->addMessage("{$type} '{$route}' already exists: {$current}, not overwriting with {$page_path}");
+
+                return;
+            }
+            $this->grav['debugger']->addMessage("{$type} '{$route}' already exists: {$current}, overwriting with {$page_path}");
+        }
+
+        $this->routes[$route] = $page_path;
+        $claims[$route] = max($claim, $claims[$route] ?? 0);
+    }
+
+    /**
+     * Whether the route of a page starts from a `routes.default` header, its own or the one of a parent page.
+     *
+     * @param PageInterface $page
+     * @param array<string,bool> $known Answers for the pages already looked at, by page path.
+     * @return bool
+     * @internal
+     */
+    protected function hasDefaultRoute(PageInterface $page, array &$known): bool
+    {
+        $path = (string)$page->path();
+        if (!isset($known[$path])) {
+            $routes = (array)($page->header()->routes ?? null);
+            $parent = $page->parent();
+
+            $known[$path] = is_string($routes['default'] ?? null) || ($parent && !$parent->root() && $this->hasDefaultRoute($parent, $known));
+        }
+
+        return $known[$path];
     }
 
     /**
@@ -2412,6 +3218,24 @@ class Pages
             $query = explode('|', str_replace('header.', '', $order_by), 2);
             $header_query = array_shift($query) ?? '';
             $header_default = array_shift($query);
+        }
+
+        // Load in batches the pages whose sort value isn't in the children index.
+        if ($this->index_store) {
+            $stored = match ($order_by) {
+                'title', 'date', 'modified', 'publish_date', 'slug', 'folder' => $order_by,
+                'unpublish_date' => null,
+                default => is_string($header_query) ? null : false,
+            };
+            if ($stored !== false) {
+                $load = [];
+                foreach ($pages as $key => $info) {
+                    if ($stored === null || !isset($info[$stored])) {
+                        $load[] = $key;
+                    }
+                }
+                $this->prefetch($load);
+            }
         }
 
         foreach ($pages as $key => $info) {
@@ -2469,7 +3293,8 @@ class Pages
                         }
                         $header_value = $child_header->get($header_query);
                         if (is_array($header_value)) {
-                            $list[$key] = implode(',', $header_value);
+                            // Only the scalar values of a list can be sorted by: a nested list or map has no text.
+                            $list[$key] = implode(',', array_filter($header_value, 'is_scalar'));
                         } elseif ($header_value) {
                             $list[$key] = $header_value;
                         } else {
@@ -2497,6 +3322,7 @@ class Pages
                 $col = Collator::create($locale);
                 if ($col) {
                     $col->setAttribute(Collator::NUMERIC_COLLATION, Collator::ON);
+                    $collator_flags = $sort_flags;
                     if (($sort_flags & SORT_NATURAL) === SORT_NATURAL) {
                         $list = preg_replace_callback('~([0-9]+)\.~', static fn($number) => sprintf('%032d.', $number[0]), $list);
                         if (!is_array($list)) {
@@ -2505,13 +3331,20 @@ class Pages
 
                         $list_vals = array_values($list);
                         if (is_numeric(array_shift($list_vals))) {
-                            $sort_flags = Collator::SORT_REGULAR;
+                            $collator_flags = Collator::SORT_REGULAR;
                         } else {
-                            $sort_flags = Collator::SORT_STRING;
+                            $collator_flags = Collator::SORT_STRING;
                         }
                     }
 
-                    $col->asort($list, $sort_flags);
+                    try {
+                        $sorted = $col->asort($list, $collator_flags);
+                    } catch (\IntlException) {
+                        $sorted = false;
+                    }
+                    if (!$sorted) {
+                        asort($list, $sort_flags);
+                    }
                 } else {
                     asort($list, $sort_flags);
                 }
@@ -2567,7 +3400,18 @@ class Pages
     }
 
     /**
-     * Resolve filesystem hash for pages with optional throttling to avoid expensive scans every request.
+     * Resolve the hash that tells whether the pages changed since they were cached.
+     *
+     * The check stats the folders and files the last rebuild saw instead of walking the whole
+     * tree. A folder's time changes when an entry is added, removed or renamed in it, and a
+     * file's time when it is edited, so this finds deleted and renamed pages as well as edits.
+     * The result is kept for `system.cache.check.interval` seconds, and while one request
+     * checks, the others keep using the last result.
+     *
+     * @param array $pagesDirs
+     * @param int $interval
+     * @param string $method
+     * @return string|int
      */
     protected function resolvePagesHash(array $pagesDirs, int $interval, string $method): string|int
     {
@@ -2575,36 +3419,226 @@ class Pages
             return 0;
         }
 
-        $resolver = static function () use ($pagesDirs, $method) {
-            return match ($method) {
-                'folder' => Folder::lastModifiedFolder($pagesDirs),
-                'hash' => Folder::hashAllFiles($pagesDirs),
-                default => Folder::lastModifiedFile($pagesDirs),
-            };
-        };
-
-        if ($interval <= 0) {
-            return $resolver();
-        }
-
         /** @var Cache $cache */
         $cache = $this->grav['cache'];
-        if (!$cache) {
-            return $resolver();
+        $cacheKey = $this->getPagesHashKey($pagesDirs, $method);
+        if ($interval > 0) {
+            $cached = $cache->fetchShared($cacheKey);
+            if ($cached !== false) {
+                return $cached;
+            }
         }
 
-        $configChecksum = $this->grav['config']->checksum();
-        $cacheKey = 'pages-hash-' . $method . '-' . md5(json_encode($pagesDirs) . $configChecksum);
+        $key = md5(json_encode($pagesDirs) . $method);
+        $file = $this->getScanFile('check-' . $key);
+        $state = $file ? $this->readScanFile($file) : null;
+        $known = isset($state['hash'], $state['paths']) && is_array($state['paths']);
 
-        $cached = $cache->fetch($cacheKey);
-        if ($cached !== false) {
-            return $cached;
+        $lock = $interval > 0 ? $this->acquireLock('check-' . $key) : null;
+        if ($lock === false && $known) {
+            return $state['hash'];
         }
 
-        $hash = $resolver();
-        $cache->save($cacheKey, $hash, $interval);
+        try {
+            if ($known) {
+                clearstatcache();
+                $current = [];
+                $changed = false;
+                foreach ($state['paths'] as $path => $modified) {
+                    $current[$path] = $now = @filemtime($path);
+                    if ($now !== $modified) {
+                        $changed = true;
+                    }
+                }
+                $hash = $changed ? $this->hashScanPaths($current) : $state['hash'];
+            } else {
+                // Nothing scanned yet (or the scan state cannot be saved): walk the tree. A
+                // rebuild records the paths it sees, and later checks only stat those.
+                $hash = match ($method) {
+                    'folder' => Folder::lastModifiedFolder($pagesDirs),
+                    'hash' => Folder::hashAllFiles($pagesDirs),
+                    default => Folder::lastModifiedFile($pagesDirs),
+                };
+            }
+
+            if ($interval > 0) {
+                $cache->saveShared($cacheKey, $hash, $interval);
+            }
+        } finally {
+            $this->releaseLock($lock);
+        }
 
         return $hash;
+    }
+
+    /**
+     * Tell Grav that page files changed, so the next request rebuilds the pages cache instead of
+     * waiting for the change check to notice. Call it after saving, moving or deleting pages.
+     *
+     * @return void
+     */
+    public function markChanged(): void
+    {
+        // A file rather than the cache driver, so a change made from the CLI (file cache) is
+        // seen by web requests using another driver such as APCu.
+        $file = $this->getScanFile(static::CHANGE_STAMP_FILE, '');
+        if ($file === null) {
+            return;
+        }
+
+        $tmp = $file . '.' . bin2hex(random_bytes(4)) . '.tmp';
+        if (@file_put_contents($tmp, bin2hex(random_bytes(8))) === false || !@rename($tmp, $file)) {
+            @unlink($tmp);
+        }
+    }
+
+    /**
+     * The stamp markChanged() last wrote, or an empty string if there is none.
+     *
+     * @return string
+     */
+    protected function getChangeStamp(): string
+    {
+        /** @var UniformResourceLocator $locator */
+        $locator = $this->grav['locator'];
+        $dir = $locator->findResource('cache://compiled/pages', true, true);
+        if (!is_string($dir)) {
+            return '';
+        }
+
+        $file = $dir . '/' . static::CHANGE_STAMP_FILE;
+        if (!is_file($file)) {
+            return '';
+        }
+
+        $stamp = @file_get_contents($file);
+
+        return is_string($stamp) ? trim($stamp) : '';
+    }
+
+    /**
+     * @param array $pagesDirs
+     * @param string $method
+     * @return string
+     */
+    protected function getPagesHashKey(array $pagesDirs, string $method): string
+    {
+        return 'pages-hash-' . $method . '-' . md5(json_encode($pagesDirs) . $this->grav['config']->checksum());
+    }
+
+    /**
+     * @param array<string,int|false> $paths
+     * @return string
+     */
+    protected function hashScanPaths(array $paths): string
+    {
+        return hash('xxh128', serialize($paths));
+    }
+
+    /**
+     * @param string $name
+     * @param string $extension
+     * @return string|null
+     */
+    protected function getScanFile(string $name, string $extension = '.ser'): ?string
+    {
+        /** @var UniformResourceLocator $locator */
+        $locator = $this->grav['locator'];
+        $dir = $locator->findResource('cache://compiled/pages', true, true);
+        if (!is_string($dir) || (!is_dir($dir) && !@mkdir($dir, 0777, true) && !is_dir($dir))) {
+            return null;
+        }
+
+        return $dir . '/' . $name . $extension;
+    }
+
+    /**
+     * @param string $file
+     * @return array|null
+     */
+    protected function readScanFile(string $file): ?array
+    {
+        if (!is_file($file)) {
+            return null;
+        }
+
+        $raw = @file_get_contents($file);
+        $data = $raw ? @unserialize($raw, ['allowed_classes' => false]) : null;
+
+        return is_array($data) ? $data : null;
+    }
+
+    /**
+     * Write a scan file in one step, so a request reading it never sees a partial file.
+     *
+     * @param string $file
+     * @param array $data
+     * @return bool
+     */
+    protected function writeScanFile(string $file, array $data): bool
+    {
+        $tmp = $file . '.' . bin2hex(random_bytes(4)) . '.tmp';
+        if (@file_put_contents($tmp, serialize($data)) === false || !@rename($tmp, $file)) {
+            @unlink($tmp);
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Take an exclusive lock, waiting up to $timeout seconds for it.
+     *
+     * The lock is an flock on a file in cache/compiled/pages, so the operating system releases
+     * it when the process that holds it ends, even if that process crashed.
+     *
+     * @param string $name
+     * @param float $timeout Seconds to wait; 0 means do not wait.
+     * @param bool $waited Set to true if another process held the lock.
+     * @return resource|false|null The lock, false if it is busy, or null if locking is not available.
+     */
+    protected function acquireLock(string $name, float $timeout = 0, bool &$waited = false)
+    {
+        $file = $this->getScanFile($name, '.lock');
+        $handle = $file ? @fopen($file, 'c') : false;
+        if (!$handle) {
+            return null;
+        }
+
+        $deadline = microtime(true) + $timeout;
+        while (true) {
+            $wouldBlock = 0;
+            if (flock($handle, LOCK_EX | LOCK_NB, $wouldBlock)) {
+                return $handle;
+            }
+            if (!$wouldBlock) {
+                // The filesystem does not support locks: carry on without one.
+                fclose($handle);
+
+                return null;
+            }
+
+            $waited = true;
+            if (microtime(true) >= $deadline) {
+                fclose($handle);
+
+                return false;
+            }
+            usleep(25000);
+        }
+    }
+
+    /**
+     * @param resource|false|null $lock
+     * @return void
+     */
+    protected function releaseLock($lock): void
+    {
+        if (is_resource($lock)) {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
     }
 
     /**

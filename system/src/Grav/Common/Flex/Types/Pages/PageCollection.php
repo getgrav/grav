@@ -93,6 +93,7 @@ class PageCollection extends FlexPageCollection implements PageCollectionInterfa
                 'nonRoutable' => true,
                 'ofType' => true,
                 'ofOneOfTheseTypes' => true,
+                'notOfType' => true,
                 'ofOneOfTheseAccessLevels' => true,
                 'withOrdered' => true,
                 'withModules' => true,
@@ -169,8 +170,7 @@ class PageCollection extends FlexPageCollection implements PageCollectionInterfa
      * Merge another collection with the current collection
      *
      * @param PageCollectionInterface $collection
-     * @return static
-     * @phpstan-return static<T>
+     * @return never
      */
     public function merge(PageCollectionInterface $collection): never
     {
@@ -181,8 +181,7 @@ class PageCollection extends FlexPageCollection implements PageCollectionInterfa
      * Intersect another collection with the current collection
      *
      * @param PageCollectionInterface $collection
-     * @return static
-     * @phpstan-return static<T>
+     * @return never
      */
     public function intersect(PageCollectionInterface $collection): never
     {
@@ -239,8 +238,7 @@ class PageCollection extends FlexPageCollection implements PageCollectionInterfa
      * Append new elements to the list.
      *
      * @param array $items Items to be appended. Existing keys will be overridden with the new values.
-     * @return static
-     * @phpstan-return static<T>
+     * @return never
      */
     public function append($items): never
     {
@@ -348,7 +346,8 @@ class PageCollection extends FlexPageCollection implements PageCollectionInterfa
                         $child_header = $child->header();
                         $header_value = $child_header->get($header_query);
                         if (is_array($header_value)) {
-                            $list[$key] = implode(',', $header_value);
+                            // Only the scalar values of a list can be sorted by: a nested list or map has no text.
+                            $list[$key] = implode(',', array_filter($header_value, 'is_scalar'));
                         } elseif ($header_value) {
                             $list[$key] = $header_value;
                         } else {
@@ -372,6 +371,7 @@ class PageCollection extends FlexPageCollection implements PageCollectionInterfa
             $col = Collator::create($locale);
             if ($col) {
                 $col->setAttribute(Collator::NUMERIC_COLLATION, Collator::ON);
+                $collator_flags = $sort_flags;
                 if (($sort_flags & SORT_NATURAL) === SORT_NATURAL) {
                     $list = preg_replace_callback('~([0-9]+)\.~', static fn($number) => sprintf('%032d.', $number[0]), $list);
                     if (!is_array($list)) {
@@ -380,13 +380,20 @@ class PageCollection extends FlexPageCollection implements PageCollectionInterfa
 
                     $list_vals = array_values($list);
                     if (is_numeric(array_shift($list_vals))) {
-                        $sort_flags = Collator::SORT_REGULAR;
+                        $collator_flags = Collator::SORT_REGULAR;
                     } else {
-                        $sort_flags = Collator::SORT_STRING;
+                        $collator_flags = Collator::SORT_STRING;
                     }
                 }
 
-                $col->asort($list, $sort_flags);
+                try {
+                    $sorted = $col->asort($list, $collator_flags);
+                } catch (\IntlException) {
+                    $sorted = false;
+                }
+                if (!$sorted) {
+                    asort($list, $sort_flags);
+                }
             } else {
                 asort($list, $sort_flags);
             }
@@ -455,7 +462,7 @@ class PageCollection extends FlexPageCollection implements PageCollectionInterfa
                 continue;
             }
 
-            $date = $field ? strtotime((string) $object->getNestedProperty($field)) : $object->date();
+            $date = $field ? Utils::strtotime($object->getNestedProperty($field)) : $object->date();
 
             if ((!$start || $date >= $start) && (!$end || $date <= $end)) {
                 $entries[$key] = $object;
@@ -510,10 +517,6 @@ class PageCollection extends FlexPageCollection implements PageCollectionInterfa
     public function pages()
     {
         $entries = [];
-        /**
-         * @var int|string $key
-         * @var PageInterface|null $object
-         */
         foreach ($this as $key => $object) {
             if ($object && !$object->isModule()) {
                 $entries[$key] = $object;
@@ -532,10 +535,6 @@ class PageCollection extends FlexPageCollection implements PageCollectionInterfa
     public function modules()
     {
         $entries = [];
-        /**
-         * @var int|string $key
-         * @var PageInterface|null $object
-         */
         foreach ($this as $key => $object) {
             if ($object && $object->isModule()) {
                 $entries[$key] = $object;
@@ -678,6 +677,26 @@ class PageCollection extends FlexPageCollection implements PageCollectionInterfa
     }
 
     /**
+     * Creates new collection excluding pages of the specified type(s)
+     *
+     * @param string|string[] $type
+     * @return static The collection
+     * @phpstan-return static<T>
+     */
+    public function notOfType($type)
+    {
+        $entries = [];
+        $types = (array) $type;
+        foreach ($this as $key => $object) {
+            if ($object && !in_array($object->template(), $types, true)) {
+                $entries[$key] = $object;
+            }
+        }
+
+        return $this->createFrom($entries);
+    }
+
+    /**
      * Creates new collection with only pages of one of the specified access levels
      *
      * @param array $accessLevels
@@ -695,8 +714,12 @@ class PageCollection extends FlexPageCollection implements PageCollectionInterfa
 
                     foreach ($object->header()->access as $index => $accessLevel) {
                         if (is_array($accessLevel)) {
+                            // Nested rule (`site: {login: true}`): the level is the rule's name (`site.login` or `login`), not its value.
                             foreach ($accessLevel as $innerIndex => $innerAccessLevel) {
-                                if (in_array($innerAccessLevel, $accessLevels)) {
+                                if (Utils::isPositive($innerAccessLevel)
+                                    && (in_array("{$index}.{$innerIndex}", $accessLevels, true)
+                                        || in_array((string)$innerIndex, $accessLevels, true))
+                                ) {
                                     $valid = true;
                                 }
                             }
@@ -711,7 +734,7 @@ class PageCollection extends FlexPageCollection implements PageCollectionInterfa
                     }
                 } else {
                     //Single value for access
-                    if (in_array($object->header()->access, $accessLevels)) {
+                    if (in_array($object->header()->access, $accessLevels, true)) {
                         $entries[$key] = $object;
                     }
                 }

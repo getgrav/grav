@@ -3,6 +3,7 @@
 use Codeception\Util\Fixtures;
 use Grav\Common\Grav;
 use Grav\Common\Assets;
+use Grav\Common\Page\Page;
 
 /**
  * Class AssetsTest
@@ -587,6 +588,260 @@ class AssetsTest extends \PHPUnit\Framework\TestCase
         self::assertMatchesRegularExpression('#<link href=\"\/assets\/(.*).css\" type=\"text\/css\" rel=\"stylesheet\">#', $css);
     }
 
+    public function testCssMinificationFailureFallsBackForWholeGroup(): void
+    {
+        $this->assets->reset();
+        $this->assets->setCssPipeline(true);
+        $this->assets->config(['css_minify' => true]);
+        $this->assets->addCss('/tests/unit/data/assets/broken-unterminated-string.css');
+        $this->assets->addCss('/tests/unit/data/assets/valid.css');
+
+        $css = $this->assets->css();
+
+        // Bundling the good asset and rendering the broken one separately
+        // afterward would put the broken one's CSS after the good one's in
+        // the cascade regardless of which came first in the pipeline — so
+        // the whole group falls back to one unminified bundle instead of a
+        // partial bundle plus a reordered failure. It still renders as a
+        // single cached link, just like the successful-minify case.
+        self::assertMatchesRegularExpression('#<link href="/assets/[a-f0-9]+\.css" type="text/css" rel="stylesheet">#', $css);
+
+        preg_match('#/assets/([a-f0-9]+)\.css#', $css, $matches);
+        $bundled = file_get_contents(GRAV_ROOT . '/assets/' . $matches[1] . '.css');
+
+        // An unterminated string ends at the line break. Minifying would join
+        // the lines and let it swallow the rules after it, so the file fails
+        // and the group keeps its line breaks.
+        self::assertStringContainsString('content: "unterminated;', $bundled);
+        self::assertStringContainsString('color: blue', $bundled);
+        self::assertLessThan(
+            strpos($bundled, 'color: blue'),
+            strpos($bundled, 'content: "unterminated;')
+        );
+    }
+
+    public function testCssMinificationSucceedsWhenNoAssetFails(): void
+    {
+        $this->assets->reset();
+        $this->assets->setCssPipeline(true);
+        $this->assets->config(['css_minify' => true]);
+        $this->assets->addCss('/tests/unit/data/assets/valid.css');
+
+        $css = $this->assets->css();
+
+        self::assertMatchesRegularExpression('#<link href="/assets/[a-f0-9]+\.css" type="text/css" rel="stylesheet">#', $css);
+    }
+
+    public function testCssMinificationKeepsSpaceSeparatedColors(): void
+    {
+        $this->assets->reset();
+        $this->assets->setCssPipeline(true);
+        $this->assets->config(['css_minify' => true]);
+        $this->assets->addCss('/tests/unit/data/assets/modern-colors.css');
+
+        $css = $this->assets->css();
+
+        preg_match('#/assets/([a-f0-9]+)\.css#', $css, $matches);
+        $bundled = file_get_contents(GRAV_ROOT . '/assets/' . $matches[1] . '.css');
+
+        // Minified, not the unminified fallback, and every colour passed
+        // through exactly as written (#4305).
+        self::assertStringContainsString('.rgb{color:rgb(10 20 30)}', $bundled);
+        self::assertStringContainsString('.orange{color:rgb(255 128 0)}', $bundled);
+        self::assertStringContainsString('.percent{color:rgb(10% 20% 30%)}', $bundled);
+        self::assertStringContainsString('.gradient{background:linear-gradient(to right,rgb(10 20 30) 0%,rgb(255 128 0) 100%)}', $bundled);
+        self::assertStringContainsString('.hsl{color:hsl(210 40% 50%)}', $bundled);
+        self::assertStringContainsString('.alpha{color:rgb(10 20 30 / 50%)}', $bundled);
+        self::assertStringContainsString('.neg{color:hsl(-150 40% 40%)}', $bundled);
+    }
+
+    /**
+     * Each file is minified onto one line before @import is hoisted, so the
+     * hoisting has to stop at the import's own ';' whatever form the import
+     * takes, and leave strings and comments that mention @import alone. Only
+     * the first @charset survives, at the very top (#4330).
+     */
+    public function testPipelineHoistsCharsetAndImportsIntact(): void
+    {
+        $this->assets->reset();
+        $this->assets->setCssPipeline(true);
+        $this->assets->config(['css_minify' => true]);
+        $this->assets->addCss('/tests/unit/data/assets/imports-first.css');
+        $this->assets->addCss('/tests/unit/data/assets/imports-second.css');
+
+        $css = $this->assets->css();
+
+        preg_match('#/assets/([a-f0-9]+)\.css#', $css, $matches);
+        $bundled = file_get_contents(GRAV_ROOT . '/assets/' . $matches[1] . '.css');
+
+        self::assertSame(
+            '@charset "UTF-8";' . "\n"
+            . '@import url(//fonts.example.com/css?family=Montserrat:400|Muli:300,400);' . "\n"
+            . '@import url("/tests/unit/data/assets/print.css") print;' . "\n"
+            . "\n"
+            . '.first{content:"a; b { c }"}' . "\n"
+            . '#chapter h3{font-family:"Muli","Helvetica","Tahoma",sans-serif}'
+            . '.second::before{content:"@import \'/not-an-import.css\';"}'
+            . '.third{color:red}' . "\n",
+            $bundled
+        );
+    }
+
+    public function testPipelineHoistsCharsetAndImportsWithoutMinify(): void
+    {
+        $this->assets->reset();
+        $this->assets->setCssPipeline(true);
+        $this->assets->config(['css_minify' => false]);
+        $this->assets->addCss('/tests/unit/data/assets/imports-first.css');
+        $this->assets->addCss('/tests/unit/data/assets/imports-second.css');
+
+        $css = $this->assets->css();
+
+        preg_match('#/assets/([a-f0-9]+)\.css#', $css, $matches);
+        $bundled = file_get_contents(GRAV_ROOT . '/assets/' . $matches[1] . '.css');
+
+        self::assertStringStartsWith(
+            '@charset "UTF-8";' . "\n"
+            . '@import url(//fonts.example.com/css?family=Montserrat:400|Muli:300,400);' . "\n"
+            . '@import url("/tests/unit/data/assets/print.css") print;' . "\n\n",
+            $bundled
+        );
+        self::assertSame(1, substr_count($bundled, '@charset'));
+
+        // The commented-out import and the one inside a string stay put.
+        self::assertStringContainsString('/* @import "/commented-out.css"; */', $bundled);
+        self::assertStringContainsString('content: "@import \'/not-an-import.css\';";', $bundled);
+
+        // Every rule is intact and in its original order.
+        $order = [
+            'content: "a; b { c }";',
+            'font-family: "Muli", "Helvetica", "Tahoma", sans-serif;',
+            'content: "@import \'/not-an-import.css\';";',
+            'color: red;',
+        ];
+        $last = -1;
+        foreach ($order as $needle) {
+            $pos = strpos($bundled, $needle);
+            self::assertNotFalse($pos, $needle);
+            self::assertGreaterThan($last, $pos, $needle);
+            $last = $pos;
+        }
+    }
+
+    /**
+     * A minified file's @import has no quotes left in url(), which the old
+     * import matcher needed, so it ran on to the next quote in the file and
+     * hoisted a slice of the rules along with it (#4330, learn2).
+     */
+    public function testCssMinificationHoistsImportsWithoutTakingRules(): void
+    {
+        foreach ([true, false] as $minify) {
+            $this->assets->reset();
+            $this->assets->setCssPipeline(true);
+            $this->assets->config(['css_minify' => $minify]);
+            $this->assets->addCss('/tests/unit/data/assets/import-base.css');
+            $this->assets->addCss('/tests/unit/data/assets/import-theme.css');
+
+            $css = $this->assets->css();
+
+            preg_match('#/assets/([a-f0-9]+)\.css#', $css, $matches);
+            $bundled = file_get_contents(GRAV_ROOT . '/assets/' . $matches[1] . '.css');
+            $label = $minify ? 'minified' : 'unminified';
+
+            self::assertStringStartsWith('@charset "UTF-8";', $bundled, $label);
+            self::assertSame(1, substr_count($bundled, '@charset'), $label);
+
+            // Both imports come first, and each is only its own statement.
+            $imports = [];
+            preg_match_all('/@import[^;]*;/', $bundled, $imports);
+            self::assertCount(2, $imports[0], $label);
+            foreach ($imports[0] as $import) {
+                self::assertStringNotContainsString('{', $import, $label);
+            }
+            $base = strpos($bundled, '.base');
+            self::assertLessThan($base, strrpos($bundled, '@import'), $label);
+
+            // Every rule stays whole and in its original order.
+            $order = [];
+            foreach (['.base', '.first', '.second', '#chapter h3', '.last'] as $selector) {
+                $pos = strpos($bundled, $selector);
+                self::assertNotFalse($pos, "$label: $selector");
+                $order[] = $pos;
+            }
+            $sorted = $order;
+            sort($sorted);
+            self::assertSame($sorted, $order, $label);
+            self::assertStringContainsString('a;b', $bundled, $label);
+        }
+    }
+
+    public function testClockworkScriptBypassesPipeline(): void
+    {
+        $this->assets->reset();
+        $this->assets->setJsPipeline(true);
+        $this->assets->addJs('/system/assets/jquery/jquery-3.x.min.js');
+
+        $this->grav['config']->set('system.debugger.enabled', true);
+        $this->grav['config']->set('system.debugger.provider', 'clockwork');
+        $page = new Page();
+        $page->templateFormat('html');
+        $this->grav['page'] = $page;
+
+        $debugger = $this->grav['debugger'];
+        $debugger->init();
+        $debugger->addAssets();
+
+        $js = $this->assets->js();
+
+        self::assertMatchesRegularExpression(
+            '#<script\b(?=[^>]*\bsrc="/system/assets/debugger/clockwork\.js")(?=[^>]*\bid="clockwork-script")(?=[^>]*\bdata-route="https://github\.com/getgrav/grav-plugin-clockwork-web")[^>]*></script>#',
+            $js
+        );
+        self::assertMatchesRegularExpression('#<script src="/assets/[a-f0-9]+\.js"></script>#', $js);
+    }
+
+    public function testJsMinificationFailureFallsBackForWholeGroup(): void
+    {
+        $this->assets->reset();
+        $this->assets->setJsPipeline(true);
+        $this->assets->config(['js_minify' => true]);
+        $this->assets->addJs('/tests/unit/data/assets/broken-unclosed-string.js');
+        $this->assets->addJs('/tests/unit/data/assets/valid.js');
+
+        $js = $this->assets->js();
+
+        // Bundling the good asset and rendering the broken one separately
+        // afterward would move the broken one's code after the good one's,
+        // regardless of which came first in the pipeline. For JS that changes
+        // execution order (e.g. a dependency loading after code that expects
+        // it), so the whole group falls back to one unminified bundle instead
+        // of a partial bundle plus a reordered failure. It still renders as a
+        // single cached script tag, just like the successful-minify case.
+        self::assertMatchesRegularExpression('#<script src="/assets/[a-f0-9]+\.js"></script>#', $js);
+
+        preg_match('#/assets/([a-f0-9]+)\.js#', $js, $matches);
+        $bundled = file_get_contents(GRAV_ROOT . '/assets/' . $matches[1] . '.js');
+
+        self::assertStringContainsString("var broken = 'unterminated;", $bundled);
+        self::assertStringContainsString("var valid = 'ok';", $bundled);
+        self::assertLessThan(
+            strpos($bundled, "var valid = 'ok';"),
+            strpos($bundled, "var broken = 'unterminated;")
+        );
+    }
+
+    public function testJsMinificationSucceedsWhenNoAssetFails(): void
+    {
+        $this->assets->reset();
+        $this->assets->setJsPipeline(true);
+        $this->assets->config(['js_minify' => true]);
+        $this->assets->addJs('/tests/unit/data/assets/valid.js');
+
+        $js = $this->assets->js();
+
+        self::assertMatchesRegularExpression('#<script src="/assets/[a-f0-9]+\.js"></script>#', $js);
+    }
+
     public function testPipelineWithTimestamp(): void
     {
         $this->assets->reset();
@@ -633,6 +888,48 @@ class AssetsTest extends \PHPUnit\Framework\TestCase
         $css = $this->assets->css('head', ['loading' => 'inline']);
         self::assertStringContainsString('font-family:\'Roboto\';', $css);
         self::assertStringContainsString('div.phpdebugbar', $css);
+    }
+
+    /**
+     * A local asset is read into the page or a bundle only when it is a stylesheet or a script
+     * below the Grav root, however the link got there.
+     */
+    public function testLocalAssetContentsOnlyComeFromAssetFiles(): void
+    {
+        // A file that is no asset, named directly and reached with `..` from a fragment.
+        $this->assets->reset();
+        $this->assets->addCss('/system/config/site.yaml', ['loading' => 'inline']);
+        $this->assets->addCss('/system/assets/debugger/phpdebugbar.css#/../../../config/site.yaml', ['loading' => 'inline']);
+        self::assertStringNotContainsString('John Appleseed', $this->assets->css());
+
+        // The same through the pipeline, with and without minifying.
+        foreach ([true, false] as $minify) {
+            $this->assets->reset();
+            $this->assets->setJsPipeline(true);
+            $this->assets->config(['js_minify' => $minify]);
+            $this->assets->addJs('/system/assets/jquery/jquery-3.x.min.js');
+            $this->assets->addJs('/recaptcha/api.js#/../../system/config/site.yaml');
+            $this->assets->addJs('/system/assets/jquery/jquery-3.x.min.js#/../../../config/site.yaml');
+            $js = $this->assets->js('head', ['loading' => 'inline']);
+            self::assertStringContainsString('"jquery",[],function()', $js);
+            self::assertStringNotContainsString('John Appleseed', $js);
+        }
+
+        // A stylesheet outside the Grav root.
+        $outside = sys_get_temp_dir() . '/grav-asset-' . uniqid() . '.css';
+        file_put_contents($outside, '.outside-the-root{color:red}');
+        try {
+            $this->assets->reset();
+            $this->assets->addCss('/system/assets' . str_repeat('/..', substr_count(GRAV_ROOT, '/') + 2) . $outside, ['loading' => 'inline']);
+            self::assertStringNotContainsString('outside-the-root', $this->assets->css());
+        } finally {
+            @unlink($outside);
+        }
+
+        // `..` that stays on an asset below the root still works.
+        $this->assets->reset();
+        $this->assets->addCss('/system/assets/jquery/../debugger/phpdebugbar.css', ['loading' => 'inline']);
+        self::assertStringContainsString('div.phpdebugbar', $this->assets->css());
     }
 
     public function testAddAsyncJs(): void
@@ -884,6 +1181,42 @@ class AssetsTest extends \PHPUnit\Framework\TestCase
         self::assertSame('<script>' . PHP_EOL . 'alert("test")' . PHP_EOL . '</script>' . PHP_EOL, $js);
     }
 
+    /**
+     * `loading` is a Grav directive, not an HTML attribute. async and defer pass through as
+     * boolean attributes, but inline only picks how the asset renders and never reaches the
+     * tag (#4373).
+     *
+     * @dataProvider inlineLoadingProvider
+     */
+    public function testInlineLoadingIsNotRenderedAsAnAttribute(string $method, array $options, bool $pipeline, string $tag, bool $inline): void
+    {
+        $this->assets->reset();
+        $this->assets->setJsPipeline($pipeline);
+        $this->assets->$method('/tests/unit/data/assets/valid.js', $options);
+
+        $js = $this->assets->js($options['group'] ?? 'head');
+
+        self::assertStringStartsWith($tag, $js);
+        self::assertStringNotContainsString('inline', $js);
+        if ($inline) {
+            self::assertMatchesRegularExpression("/var valid ?= ?'ok'/", $js);
+        }
+    }
+
+    public function inlineLoadingProvider(): array
+    {
+        $src = '<script src="/tests/unit/data/assets/valid.js"';
+
+        return [
+            'js, no pipeline' => ['addJs', ['loading' => 'inline'], false, "<script>\n", true],
+            'js, after the pipeline, bottom group' => ['addJs', ['loading' => 'inline', 'position' => 'after', 'group' => 'bottom'], true, "<script>\n", true],
+            'js, pipelined' => ['addJs', ['loading' => 'inline'], true, "<script>\n", true],
+            'js module, no pipeline' => ['addJsModule', ['loading' => 'inline'], false, "<script type=\"module\">\n", true],
+            'async still renders' => ['addJs', ['loading' => 'async'], false, $src . ' async></script>', false],
+            'defer still renders' => ['addJs', ['loading' => 'defer'], false, $src . ' defer></script>', false],
+        ];
+    }
+
     public function testGetCollections(): void
     {
         self::assertIsArray($this->assets->getCollections());
@@ -1015,5 +1348,74 @@ class AssetsTest extends \PHPUnit\Framework\TestCase
         self::assertGreaterThan(0, (array) $this->assets->getCss());
         self::assertIsArray($this->assets->getJs());
         self::assertGreaterThan(0, (array) $this->assets->getJs());
+    }
+
+    /**
+     * The CSS pipeline runs cssRewrite() per file, minifies it, and then hoists
+     * @import to the top with moveImports(). Modern colour syntax and calc() inside
+     * an at-rule prelude have to come through all three steps intact.
+     */
+    public function testPipelineMinifiesModernCss(): void
+    {
+        $this->assets->reset();
+        $this->assets->setCssPipeline(true);
+        $this->assets->config(['css_minify' => true]);
+        $this->assets->addCss('/tests/unit/data/assets/minify-modern.css', null, true);
+
+        $css = $this->assets->css();
+        self::assertMatchesRegularExpression('#<link href="/assets/[a-f0-9]+\.css"#', $css);
+
+        $files = glob(GRAV_ROOT . '/assets/*.css') ?: [];
+        self::assertCount(1, $files);
+        $out = file_get_contents($files[0]);
+
+        // @import is hoisted to the very top of the bundle, media qualifier intact.
+        self::assertStringStartsWith('@import "/tests/unit/data/assets/minify-imported.css" screen;', $out);
+
+        // Relative url() is rewritten before minification.
+        self::assertStringContainsString('url(/tests/unit/data/images/dot.png)', $out);
+
+        // Space-separated colour syntax survives (tubalmartin/cssmin threw on this).
+        self::assertStringContainsString('hsl(210 40% 50%)', $out);
+        self::assertStringContainsString('rgb(255 0 0 / 50%)', $out);
+        self::assertStringContainsString('oklch(62.8% 0.25 29.2)', $out);
+        self::assertStringContainsString('color-mix(in oklab,red 40%,blue)', $out);
+
+        // calc() keeps the whitespace around '+' in a rule body and in an at-rule prelude.
+        self::assertStringContainsString('calc(100% - 2rem)', $out);
+        self::assertStringContainsString('@media (min-width:calc(400px + 2rem))', $out);
+        self::assertStringContainsString('@media (min-width:calc(100px + 2rem))', $out);
+        self::assertStringContainsString('calc(100px + 1px)', $out);
+        self::assertStringContainsString('calc(300px + 1rem)', $out);
+
+        // Nesting and layer statements are passed through untouched.
+        self::assertStringContainsString('&:hover{color:blue}', $out);
+        self::assertStringContainsString('@layer base,components;', $out);
+
+        // Quoted strings keep their internal spacing and any comment markers,
+        // license comments survive, ordinary comments do not.
+        self::assertStringContainsString('content:"one, two: three"', $out);
+        self::assertStringContainsString('.greeting::before{content:"Hello, world"}', $out);
+        self::assertStringContainsString('.marker::before{content:"/* x */"}', $out);
+        self::assertStringContainsString('/*! minify-modern.css', $out);
+        self::assertStringNotContainsString('an ordinary comment', $out);
+
+        self::assertSame(substr_count($out, '{'), substr_count($out, '}'));
+    }
+
+    public function testInlinePipelineMinifiesModernCss(): void
+    {
+        $this->assets->reset();
+        $this->assets->setCssPipeline(true);
+        $this->assets->config(['css_minify' => true]);
+        $this->assets->addCss('/tests/unit/data/assets/minify-modern.css', null, true);
+
+        $css = $this->assets->css('head', ['loading' => 'inline']);
+
+        self::assertStringStartsWith('<style>', $css);
+        self::assertStringContainsString('hsl(210 40% 50%)', $css);
+        self::assertStringContainsString('calc(400px + 2rem)', $css);
+        self::assertStringContainsString('url(/tests/unit/data/images/dot.png)', $css);
+        self::assertStringNotContainsString('<link', $css);
     }
 }

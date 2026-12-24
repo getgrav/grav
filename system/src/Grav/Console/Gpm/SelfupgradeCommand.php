@@ -128,7 +128,7 @@ class SelfupgradeCommand extends GpmCommand
 
             $local = $this->upgrader->getLocalVersion();
             $remote = $this->upgrader->getRemoteVersion();
-            $release = strftime('%c', strtotime($this->upgrader->getReleaseDate()));
+            $release = date('D M j H:i:s Y', (int)strtotime($this->upgrader->getReleaseDate()));
 
             if (!$this->upgrader->meetsRequirements()) {
                 $io->writeln('<red>ATTENTION:</red>');
@@ -145,6 +145,16 @@ class SelfupgradeCommand extends GpmCommand
             if (!$this->overwrite && !$this->upgrader->isUpgradable()) {
                 $io->writeln("You are already running the latest version of <green>Grav v{$local}</green>");
                 $io->writeln("which was released on {$release}");
+
+                if ($this->upgrader->isNextMajorAvailable()) {
+                    $next = $this->upgrader->getNextMajorVersion();
+                    $io->newLine();
+                    $io->writeln("Grav <green>v{$next}</green> is out as a new major version, which selfupgrade does not install.");
+                    $url = $this->upgrader->getMigrationUrl();
+                    if ($url) {
+                        $io->writeln("How to move to it: <white>{$url}</white>");
+                    }
+                }
 
                 $config = Grav::instance()['config'];
                 $schema = $config->get('versions.core.grav.schema');
@@ -221,6 +231,10 @@ class SelfupgradeCommand extends GpmCommand
 
                 if (!$answer) {
                     $io->writeln('Aborting...');
+                    if (!$input->isInteractive()) {
+                        // -n takes each prompt's default answer, and for this one that is No (#4459).
+                        $io->writeln('Prompts are off (-n), so the default answer [N] was used. Run <cyan>bin/gpm selfupgrade -y</cyan> to upgrade without being asked.');
+                    }
 
                     return 1;
                 }
@@ -246,8 +260,16 @@ class SelfupgradeCommand extends GpmCommand
                 $io->newLine();
             }
 
+            // The upgrade is done by now: a temporary folder that can't be removed (an open file,
+            // or a VirtualBox shared folder's stale paths) is reported, not failed on (#4457).
             if ($this->tmp && is_dir($this->tmp)) {
-                Folder::delete($this->tmp);
+                try {
+                    Folder::delete($this->tmp);
+                } catch (\Throwable $e) {
+                    $io->writeln("  |- <yellow>Could not remove the temporary folder {$this->tmp}, delete it by hand:</yellow>");
+                    $io->writeln('  |  ' . $e->getMessage());
+                    $this->logUpgrade('warning', 'Could not remove the temporary folder: ' . $e->getMessage());
+                }
             }
 
             return $error;
@@ -297,17 +319,8 @@ class SelfupgradeCommand extends GpmCommand
         $incompatibleTarget = $incompatible['target'] ?? '';
         $isMajorMinorUpgrade = $preflight['is_major_minor_upgrade'] ?? null;
         if ($isMajorMinorUpgrade === null && $this->upgrader) {
-            $local = $this->upgrader->getLocalVersion();
-            $remote = $this->upgrader->getRemoteVersion();
-            $localParts = explode('.', $local);
-            $remoteParts = explode('.', $remote);
-
-            $localMajor = (int)($localParts[0] ?? 0);
-            $localMinor = (int)($localParts[1] ?? 0);
-            $remoteMajor = (int)($remoteParts[0] ?? 0);
-            $remoteMinor = (int)($remoteParts[1] ?? 0);
-
-            $isMajorMinorUpgrade = ($localMajor !== $remoteMajor) || ($localMinor !== $remoteMinor);
+            $isMajorMinorUpgrade = Upgrader::family($this->upgrader->getLocalVersion())
+                !== Upgrader::family($this->upgrader->getRemoteVersion());
         }
         $isMajorMinorUpgrade = (bool)$isMajorMinorUpgrade;
 

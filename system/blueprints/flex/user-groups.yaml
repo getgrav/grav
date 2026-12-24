@@ -2,6 +2,9 @@ title: User Groups
 description: Manage your User Groups in Flex.
 type: flex-objects
 
+# Display name of an object in relations (falls back to the list title field, then the key)
+label: '{{ object.readableName }}'
+
 # Extends user group
 extends@:
   type: group

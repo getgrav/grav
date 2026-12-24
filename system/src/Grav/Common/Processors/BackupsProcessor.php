@@ -31,10 +31,15 @@ class BackupsProcessor extends ProcessorBase
      */
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
-        $this->startTimer();
-        $backups = $this->container['backups'];
-        $backups->init();
-        $this->stopTimer();
+        // Scheduler::initializeJobs() ensures Backups::init() runs whenever scheduled jobs
+        // are needed, so skip building Backups on web requests unless a plugin listens to
+        // onBackupsInitialized.
+        if ($this->container['events']->hasListeners('onBackupsInitialized')) {
+            $this->startTimer();
+            $backups = $this->container['backups'];
+            $backups->init();
+            $this->stopTimer();
+        }
 
         return $handler->handle($request);
     }

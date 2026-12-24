@@ -597,6 +597,22 @@ abstract class AbstractMedia implements ExportInterface, MediaCollectionInterfac
     }
 
     /**
+     * Highest `@Nx` filename suffix treated as a retina alternative of its base
+     * image. Above it, `photo@1000x.png` is a regular file with `@` in its name.
+     * 1.7 grouped any scale, and `@5x`/`@6x` sets exist in the wild.
+     */
+    public const MAX_RETINA_SCALE = 10;
+
+    /**
+     * Highest scale a missing retina step is rendered for. Media::init() and
+     * GlobalMedia::addMedium() render one image for every missing step below
+     * the largest file, and that filename can come from an upload, so this
+     * bounds the work: steps above it are only used when the file exists.
+     * Matches the `images.cls.retina_scale` options and debug overlays.
+     */
+    public const MAX_GENERATED_RETINA_SCALE = 4;
+
+    /**
      * Get filename, extension and meta part.
      *
      * @param  string $filename
@@ -604,7 +620,8 @@ abstract class AbstractMedia implements ExportInterface, MediaCollectionInterfac
      */
     protected function getFileParts($filename)
     {
-        if (preg_match('/(.*)@(\d+)x\.(.*)$/', $filename, $matches)) {
+        // Above the limit `photo@1000x.png` is a regular file which has `@` in its name.
+        if (preg_match('/(.*)@(\d+)x\.(.*)$/', $filename, $matches) && (int) $matches[2] <= static::MAX_RETINA_SCALE) {
             $name = $matches[1];
             $extension = $matches[3];
             $extra = (int) $matches[2];
@@ -623,7 +640,10 @@ abstract class AbstractMedia implements ExportInterface, MediaCollectionInterfac
             $type = 'base';
 
             while (($part = array_shift($fileParts)) !== null) {
-                if ($part !== 'meta' && $part !== 'thumb') {
+                // Only `<file>.meta.yaml` is a sidecar; any other `.meta.<ext>`
+                // file is an ordinary medium of its own.
+                $isMeta = $part === 'meta' && $fileParts === ['yaml'];
+                if (!$isMeta && $part !== 'thumb') {
                     if (null !== $extension) {
                         $name .= '.' . $extension;
                     }

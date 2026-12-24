@@ -13,6 +13,7 @@ use DateTime;
 use Exception;
 use FilesystemIterator;
 use GlobIterator;
+use Grav\Common\Config\Env;
 use Grav\Common\Filesystem\Archiver;
 use Grav\Common\Filesystem\Folder;
 use Grav\Common\Inflector;
@@ -38,6 +39,24 @@ class Backups
     protected const BACKUP_FILENAME_REGEXZ = "#(.*)--(\d*).zip#";
 
     protected const BACKUP_DATE_FORMAT = 'YmdHis';
+
+    /**
+     * For a full-site backup when the site folder can't be opened by its own path (#4455). The
+     * archiver first lists the site folder through one of these folders ("<root>/system/.."), which
+     * finds everything. Only if that fails too does it archive just these names: the top level of a
+     * Grav install, the server and host files that sit beside it, and common files sites add there.
+     */
+    protected const ROOT_ENTRIES = [
+        // Grav
+        'assets', 'backup', 'bin', 'cache', 'images', 'logs', 'system', 'tmp', 'user', 'vendor', 'webserver-configs',
+        'index.php', '.htaccess', 'robots.txt', 'composer.json', 'composer.lock', 'now.json', '.dependencies',
+        'CHANGELOG.md', 'CODE_OF_CONDUCT.md', 'CONTRIBUTING.md', 'LICENSE.txt', 'README.md', 'SECURITY.md',
+        '.editorconfig', '.gitignore', '.env', '.env.dist', '.env.local', '.env.example',
+        // Web server and PHP
+        'web.config', '.user.ini', 'php.ini', 'nginx.conf', 'Caddyfile', 'lighttpd.conf', '.htpasswd',
+        // Common site files
+        '.well-known', 'favicon.ico', 'ads.txt', 'app-ads.txt', 'humans.txt', 'sitemap.xml',
+    ];
 
     /** @var string */
     protected static $backup_dir;
@@ -96,12 +115,18 @@ class Backups
         /** @var Inflector $inflector */
         $inflector = $grav['inflector'];
 
-        $status = $grav['config']->get('scheduler.status');
+        foreach ((array) static::getBackupProfiles() as $id => $profile) {
+            // A profile added in the admin and saved without a name has no job id to go by, and
+            // the missing key broke every scheduler listing and run on the web
+            // (grav-plugin-scheduler-webhook#10). A profile with no schedule would run every
+            // minute. Leave either out of the schedule.
+            $name = is_array($profile) ? $inflector::hyphenize(trim((string) ($profile['name'] ?? ''))) : '';
+            $at = is_array($profile) ? trim((string) ($profile['schedule_at'] ?? '')) : '';
+            if ($name === '' || $at === '') {
+                continue;
+            }
 
-        foreach (static::getBackupProfiles() as $id => $profile) {
-            $at = $profile['schedule_at'];
-            $name = $inflector::hyphenize($profile['name']);
-            $logs = 'logs/backup-' . $name . '.out';
+            $logs = 'log://backup-' . $name . '.out';
             $environment = $profile['schedule_environment'] ?? null;
             /** @var Job $job */
             $job = $scheduler->addFunction('Grav\Common\Backup\Backups::backup', [$id, null, $environment], $name);
@@ -109,13 +134,13 @@ class Backups
             $job->output($logs);
             $job->backlink('/tools/backups');
 
-            // Always register the job so it stays visible in the scheduler. The
-            // profile `schedule` flag seeds the default enabled state (out of
-            // rotation when false), while an explicit scheduler `status` entry
-            // set via the Enabled/Disabled toggle always wins.
-            if (!isset($status[$name])) {
-                $job->setEnabled((bool)($profile['schedule'] ?? false));
-            }
+            // Always register the job so it stays visible in the scheduler, but let the
+            // profile's Scheduled Backup switch alone decide whether it runs. A
+            // `scheduler.status` entry for the job is not consulted: classic admin wrote one
+            // for every job whenever its Scheduler page was saved (`disabled` from 1.9.18 to
+            // 1.10.49.3, `enabled` since), so a leftover entry overrode the switch and the
+            // backup stopped with it on, or ran with it off (grav#4397).
+            $job->setEnabled((bool) ($profile['schedule'] ?? false));
         }
     }
 
@@ -211,6 +236,25 @@ class Backups
     }
 
     /**
+     * Names in the site folder that a full-site backup archives when that folder can't be listed.
+     *
+     * @return string[]
+     */
+    public static function getRootEntries(): array
+    {
+        $entries = static::ROOT_ENTRIES;
+
+        // The .env layers for the current environment (see Env::load()).
+        $environment = Env::get(Env::ENV_KEY);
+        if ($environment !== null && $environment !== '') {
+            $entries[] = '.env.' . $environment;
+            $entries[] = '.env.' . $environment . '.local';
+        }
+
+        return array_values(array_unique($entries));
+    }
+
+    /**
      * Backup
      *
      * @param int $id
@@ -256,9 +300,10 @@ class Backups
             throw new RuntimeException("Backup location: {$backup_root} does not exist...");
         }
 
-        // Security: Resolve real path and ensure it's within GRAV_ROOT to prevent path traversal
-        $realBackupRoot = realpath($backup_root);
-        $realGravRoot = realpath(GRAV_ROOT);
+        // Security: Resolve real path and ensure it's within GRAV_ROOT to prevent path traversal.
+        // Folder::realpath() still resolves `..` where realpath() fails on Windows hosts (#4455).
+        $realBackupRoot = Folder::realpath($backup_root);
+        $realGravRoot = Folder::realpath(GRAV_ROOT);
 
         if ($realBackupRoot === false || $realGravRoot === false) {
             throw new RuntimeException("Invalid backup location: {$backup_root}");
@@ -270,9 +315,7 @@ class Backups
         // /opt, /mnt, /srv) still fell through and had its contents archived. Comparing
         // against GRAV_ROOT with a trailing separator also prevents a sibling directory
         // (e.g. `/var/www/site-evil` next to `/var/www/site`) from matching by prefix.
-        $isWithinGravRoot = $realBackupRoot === $realGravRoot
-            || strpos($realBackupRoot, $realGravRoot . DIRECTORY_SEPARATOR) === 0;
-        if (!$isWithinGravRoot) {
+        if (!Folder::isWithin($realBackupRoot, $realGravRoot)) {
             throw new RuntimeException("Backup location not allowed (outside site root): {$backup_root}");
         }
 
@@ -282,6 +325,11 @@ class Backups
             'exclude_files' => static::convertExclude($backup->exclude_files ?? ''),
             'exclude_paths' => static::convertExclude($backup->exclude_paths ?? ''),
         ];
+
+        // A backup of the whole site still runs where the site folder can't be listed (#4455).
+        if (Folder::isWithin($realGravRoot, $realBackupRoot)) {
+            $options['root_entries'] = static::getRootEntries();
+        }
 
         $archiver = Archiver::create('zip');
         $archiver->setArchive($destination)->setOptions($options)->compress($backup_root, $status)->addEmptyFolders($options['exclude_paths'], $status);

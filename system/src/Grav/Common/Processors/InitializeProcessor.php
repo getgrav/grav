@@ -9,13 +9,16 @@
 
 namespace Grav\Common\Processors;
 
+use Grav\Common\Config\CompiledBase;
 use Grav\Common\Config\Config;
 use Grav\Common\Debugger;
 use Grav\Common\Errors\Errors;
 use Grav\Common\Grav;
+use Grav\Common\Helpers\JsonBody;
 use Grav\Common\Page\Pages;
 use Grav\Common\Plugins;
 use Grav\Common\Session;
+use Grav\Common\Service\RequestServiceProvider;
 use Grav\Common\Uri;
 use Grav\Common\Utils;
 use Grav\Framework\File\Formatter\YamlFormatter;
@@ -29,6 +32,7 @@ use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
+use Throwable;
 use function defined;
 use function in_array;
 
@@ -69,34 +73,69 @@ class InitializeProcessor extends ProcessorBase
     {
         $this->startTimer('_init', 'Initialize');
 
-        // Load configuration.
-        $config = $this->initializeConfig();
-
-        // Initialize logger.
-        $this->initializeLogger($config);
-
-        // Initialize error handlers.
-        $this->initializeErrors();
-
-        // Initialize debugger.
-        $debugger = $this->initializeDebugger();
-
-        // Debugger can return response right away.
-        $response = $this->handleDebuggerRequest($debugger, $request);
-        if ($response) {
-            $this->stopTimer('_init');
-
-            return $response;
+        // PHP has a form POST body before the script starts, but any other body (a JSON POST
+        // included) is received from the client as it is read. Receive a JSON body, decoded
+        // below, now: a client sending it slowly waits here and not with the plugin folders
+        // locked, where it would hold off GPM for as long as the connection lasts. A body
+        // declared larger than the default limit is left unread, as the configured limits
+        // (not loaded yet) refuse it from its Content-Length alone.
+        if (JsonBody::isJsonRequest($request) && !JsonBody::declaredOverLimit($request, JsonBody::DEFAULTS)) {
+            $body = $request->getBody();
+            if ($body->isSeekable()) {
+                $body->getContents();
+                $body->rewind();
+            }
         }
 
-        // Initialize output buffering.
-        $this->initializeOutputBuffering($config);
+        // Keep GPM from swapping a plugin folder while this request reads the plugins'
+        // configuration and loads them, so it never runs with one missing (a missing Login
+        // would leave access-restricted pages open).
+        $lock = Plugins::lockFolders();
+        try {
+            // Load configuration.
+            $config = $this->initializeConfig();
+            $request = RequestServiceProvider::applyForwardedProtocol($request, (bool)$config->get('system.http_x_forwarded.protocol'));
+            // A JSON body is decoded here, once, within the configured limits.
+            $request = JsonBody::parseRequest($request, JsonBody::limits($config));
+            unset($this->container['request']);
+            $this->container['request'] = $request;
 
-        // Set timezone, locale.
-        $this->initializeLocale($config);
+            // Initialize logger.
+            $this->initializeLogger($config);
 
-        // Load plugins.
-        $this->initializePlugins();
+            // Initialize error handlers.
+            $this->initializeErrors();
+
+            // Initialize debugger.
+            $debugger = $this->initializeDebugger();
+
+            // A JSON body over the limits is refused before plugins and pages load.
+            $response = JsonBody::rejection($request);
+            if ($response) {
+                $this->stopTimer('_init');
+
+                return $response;
+            }
+
+            // Debugger can return response right away.
+            $response = $this->handleDebuggerRequest($debugger, $request);
+            if ($response) {
+                $this->stopTimer('_init');
+
+                return $response;
+            }
+
+            // Initialize output buffering.
+            $this->initializeOutputBuffering($config);
+
+            // Set timezone, locale.
+            $this->initializeLocale($config);
+
+            // Load plugins.
+            $this->initializePlugins();
+        } finally {
+            Plugins::unlockFolders($lock);
+        }
 
         // Load pages.
         $this->initializePages($config);
@@ -188,22 +227,35 @@ class InitializeProcessor extends ProcessorBase
                 ];
                 $config->set('versions', $versions);
 
-                $file = new YamlFile($filename, new YamlFormatter(['inline' => 4]));
-                $file->save($versions);
+                // Non-fatal: the value is already set in memory for this request
+                // and the write is retried on the next one. A read-only
+                // user/config must not be able to take the site down here, before
+                // the logger, the error handler and the Problems plugin exist to
+                // report it. (#3688, same window as #4260)
+                try {
+                    $file = new YamlFile($filename, new YamlFormatter(['inline' => 4]));
+                    $file->save($versions);
+                } catch (Throwable $e) {
+                    CompiledBase::logCacheWriteFailure($filename, $e->getMessage());
+                }
             }
         }
 
-        // Override configuration using the environment.
+        // Override configuration using the environment. The gate has to read
+        // exactly what the loop below reads: a SAPI that populates only
+        // $_SERVER (Apache SetEnv, nginx fastcgi_param) would otherwise skip
+        // the whole feature with nothing logged, and an empty value must fall
+        // through rather than shadow a working getenv(). (#4279)
         $prefix = 'GRAV_CONFIG';
-        $env = getenv($prefix);
-        if ($env) {
+        $vars = $_ENV + $_SERVER;
+        if (!empty($vars[$prefix]) || getenv($prefix)) {
             $cPrefix = $prefix . '__';
             $aPrefix = $prefix . '_ALIAS__';
             $cLen = strlen($cPrefix);
             $aLen = strlen($aPrefix);
 
             $keys = $aliases = [];
-            $env = $_ENV + $_SERVER;
+            $env = $vars;
             foreach ($env as $key => $value) {
                 if (!str_starts_with((string) $key, $prefix)) {
                     continue;
@@ -221,6 +273,7 @@ class InitializeProcessor extends ProcessorBase
                 foreach ($aliases as $alias => $real) {
                     $key = str_replace($alias, $real, $key);
                 }
+                $value = static::castEnvironmentValue($value);
                 $list[$key] = $value;
                 $config->set($key, $value);
             }
@@ -424,12 +477,115 @@ class InitializeProcessor extends ProcessorBase
         $path = $uri->getPath() ?: '/';
         $root = $this->container['uri']->rootUrl();
 
+        // The raw PSR-7 path is the path PHP was reached at, which is not necessarily
+        // the URL the visitor typed. With `system.custom_base_url` the public base can
+        // differ from the physical one, and behind a proxy that strips the base before
+        // forwarding, the request carries no base at all -- so building the redirect
+        // target from the raw path drops it and sends visitors outside the site (#3822).
+        //
+        // Uri has already resolved this: `init()` maps the physical base onto the public
+        // one, so `uri(true)` is the public path. Prefer it, and only prepend the base
+        // when it genuinely is not there -- prepending onto an already-remapped path
+        // would double it up.
+        if ($root !== '' && $root !== '/' && str_starts_with($root, '/')) {
+            $publicPath = explode('?', $this->container['uri']->uri(true), 2)[0] ?: '/';
+
+            if (!static::pathHasBase($publicPath, $root)) {
+                $publicPath = rtrim($root, '/') . $publicPath;
+            }
+
+            $path = $publicPath;
+            $uri = $uri->withPath($path);
+        }
+
         if ($path !== $root && $path !== $root . '/' && Utils::endsWith($path, '/')) {
+            // A real folder, such as user/pages. The web server adds this slash itself
+            // (Apache's mod_dir, nginx, Caddy), so taking it off again sends the visitor
+            // round in a redirect loop (#4325). Leave it and let the request 404.
+            if (static::isFolderOnDisk(substr(rtrim($path, '/'), strlen(rtrim($root, '/'))))) {
+                return null;
+            }
+
             // Use permanent redirect for SEO reasons.
             return $this->container->getRedirectResponse((string)$uri->withPath(rtrim($path, '/')), $code);
         }
 
         return null;
+    }
+
+    /**
+     * Is `$relative` (a URL path below the site root) a real folder in the web root?
+     *
+     * `..` is refused so the check cannot be used to probe for folders outside the site.
+     *
+     * @param string $relative
+     * @return bool
+     */
+    protected static function isFolderOnDisk(string $relative): bool
+    {
+        $relative = trim(rawurldecode($relative), '/');
+        if ($relative === '' || in_array('..', explode('/', $relative), true)) {
+            return false;
+        }
+
+        // Walk down one segment at a time so a path is never built below a file:
+        // with open_basedir set, is_dir('<root>/index.php/de') raises a warning that
+        // Grav's error handler turns into a 500 (#4441).
+        $path = GRAV_WEBROOT;
+        foreach (explode('/', $relative) as $segment) {
+            $path .= '/' . $segment;
+            if (!is_dir($path)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Does `$path` lie at, or under, the base path `$base`?
+     *
+     * Compares whole path segments rather than raw text. A plain prefix test would
+     * report `/subscribe` as already being under a base of `/sub`, which silently
+     * skips restoring the base for every page whose first segment merely starts with
+     * the same letters -- the original bug, still present but only on those routes.
+     *
+     * @param string $path
+     * @param string $base
+     * @return bool
+     */
+    protected static function pathHasBase(string $path, string $base): bool
+    {
+        $base = rtrim($base, '/');
+
+        return $path === $base || str_starts_with($path, $base . '/');
+    }
+
+    /**
+     * Coerce a `GRAV_CONFIG__*` environment override to the type it plainly means.
+     *
+     * Environment variables are always strings, so `GRAV_CONFIG__system__cache__enabled=false`
+     * would otherwise reach the config as the string `"false"` -- and the `(bool)` casts
+     * used throughout core (e.g. `Cache::init()`) treat any non-empty, non-`"0"` string
+     * as true, silently doing the opposite of what was asked. Only the two boolean
+     * literals are coerced, case-insensitively; numbers and every other string are
+     * passed through unchanged, matching the previous behaviour.
+     *
+     * @param mixed $value
+     * @return mixed
+     */
+    protected static function castEnvironmentValue(mixed $value): mixed
+    {
+        if (is_string($value)) {
+            if (strcasecmp($value, 'true') === 0) {
+                return true;
+            }
+            if (strcasecmp($value, 'false') === 0) {
+                return false;
+            }
+        }
+
+        return $value;
     }
 
     /**
@@ -446,11 +602,23 @@ class InitializeProcessor extends ProcessorBase
 
             try {
                 $session->init();
-            } catch (SessionException) {
-                $session->init();
-                $message = 'Session corruption detected, restarting session...';
-                $this->addMessage($message);
-                $this->container['messages']->add($message, 'error');
+            } catch (SessionException $e) {
+                // init() only runs once per request, so retry with start(). An unusable session
+                // (bad user object, obsolete id) has been destroyed by now and a fresh one starts;
+                // if PHP itself can't start sessions (e.g. session.save_path is missing), the retry
+                // fails the same way and the site carries on without a session.
+                try {
+                    $session->start((bool) $config->get('system.session.read_and_close', false));
+
+                    $this->container['log']->warning('Session could not be resumed, started a new one: ' . $e->getMessage());
+                    $message = 'Session corruption detected, restarting session...';
+                    $this->addMessage($message);
+                    $this->container['messages']->add($message, 'error');
+                } catch (SessionException $e) {
+                    // Nothing a visitor can do about this, so it goes to the log, not the page.
+                    $this->container['log']->error('PHP sessions are not working, check session.save_path: ' . $e->getMessage());
+                    $this->addMessage('Session could not be started: ' . $e->getMessage(), 'error');
+                }
             }
 
             $this->stopTimer('_init_session');

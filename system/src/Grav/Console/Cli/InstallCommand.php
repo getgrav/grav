@@ -55,6 +55,12 @@ class InstallCommand extends GravCommand
                 InputOption::VALUE_REQUIRED,
                 'Install theme (symlink)'
             )
+            ->addOption(
+                'dev',
+                null,
+                InputOption::VALUE_NONE,
+                'Keep Composer dev dependencies when installing vendor packages'
+            )
             ->addArgument(
                 'destination',
                 InputArgument::OPTIONAL,
@@ -116,7 +122,7 @@ class InstallCommand extends GravCommand
         if (!$symlink) {
             // Updates composer first
             $io->writeln("\nInstalling vendor dependencies");
-            $io->writeln($this->composerUpdate(GRAV_ROOT, 'install'));
+            $io->writeln($this->composerUpdate(GRAV_ROOT, 'install', (bool) $input->getOption('dev')));
 
             $error = $this->gitclone();
         } else {
@@ -152,14 +158,23 @@ class InstallCommand extends GravCommand
                 // .dependencies file gains command injection when an admin runs install.
                 // The bare `--` blocks option-injection in url/path positions
                 // (e.g. a `path` value like `--upload-pack=evil`).
-                $cmd = sprintf(
+                $branch = (string) $data['branch'];
+                $clone = fn (string $branch): string => sprintf(
                     'cd %s && git clone -b %s --depth 1 -- %s %s',
                     escapeshellarg($this->destination),
-                    escapeshellarg((string) $data['branch']),
+                    escapeshellarg($branch),
                     escapeshellarg((string) $data['url']),
                     escapeshellarg((string) $data['path'])
                 );
-                exec($cmd, $output, $return);
+                exec($clone($branch), $output, $return);
+
+                // The Grav repos renamed their stable branch from master to main,
+                // so a .dependencies file written before that names a branch that
+                // no longer exists. Try the other name before giving up.
+                $alternate = ['master' => 'main', 'main' => 'master'][$branch] ?? null;
+                if ($return && $alternate !== null && !file_exists($path)) {
+                    exec($clone($alternate), $output, $return);
+                }
 
                 if (!$return) {
                     $io->writeln('<green>SUCCESS</green> cloned <magenta>' . $data['url'] . '</magenta> -> <cyan>' . $path . '</cyan>');

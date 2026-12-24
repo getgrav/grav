@@ -2,6 +2,7 @@
 
 use Grav\Common\Grav;
 use Grav\Common\Security;
+use Grav\Common\Twig\Sandbox\SandboxConfig;
 use Grav\Common\Twig\Sandbox\SandboxDefaults;
 use Twig\Sandbox\SecurityNotAllowedFilterError;
 use Twig\Sandbox\SecurityNotAllowedFunctionError;
@@ -66,7 +67,6 @@ class SandboxDefaultsMergeTest extends \PHPUnit\Framework\TestCase
         foreach (['twigSandboxPolicy', 'twigSandboxPolicyKey'] as $prop) {
             if ($reflection->hasProperty($prop)) {
                 $p = $reflection->getProperty($prop);
-                $p->setAccessible(true);
                 $p->setValue(null, null);
             }
         }
@@ -227,6 +227,41 @@ class SandboxDefaultsMergeTest extends \PHPUnit\Framework\TestCase
 
     // config_denied_paths additive ------------------------------------------
 
+    public function testDebuggerTokenIsDeniedByDefault(): void
+    {
+        self::assertContains('system.debugger.token', SandboxDefaults::configDeniedPaths());
+    }
+
+    public function testSessionOptionsAreDeniedByDefault(): void
+    {
+        self::assertContains('system.session.options', SandboxDefaults::configDeniedPaths());
+
+        // system.session.options is handed to PHP's session.* settings, and a
+        // Redis save_path holds the session store's password.
+        $config = Grav::instance()['config'];
+        $previous = $config->get('system.session.options');
+        $config->set('system.session.options', [
+            'save_handler' => 'redis',
+            'save_path' => 'tcp://127.0.0.1:6379?auth=S3CRET-session',
+        ]);
+
+        try {
+            $filtered = new SandboxConfig($config, Security::effectiveConfigDeniedPaths($config));
+
+            self::assertNull($filtered->get('system.session.options.save_path'));
+            self::assertNull($filtered->get('system.session.options'));
+            self::assertStringNotContainsString('S3CRET-session', (string) json_encode($filtered->get('system')));
+            // The rest of system.session stays readable.
+            self::assertSame($config->get('system.session.timeout'), $filtered->get('system.session.timeout'));
+        } finally {
+            if ($previous === null) {
+                $config->undef('system.session.options');
+            } else {
+                $config->set('system.session.options', $previous);
+            }
+        }
+    }
+
     public function testConfigDeniedPaths_DefaultsPlusUserAdditions(): void
     {
         $effective = Security::effectiveConfigDeniedPaths();
@@ -280,6 +315,25 @@ class SandboxDefaultsMergeTest extends \PHPUnit\Framework\TestCase
         $classes = array_column($plan['denied_methods'], 'class');
         self::assertContains('Grav\Common\Page\Pages', $classes, 'omitted class denied');
         self::assertNotContains('Grav\Common\Taxonomy', $classes, 'kept class not denied');
+    }
+
+    public function testMigration_AdditionsListIsNotReadAsAReplacement(): void
+    {
+        // Written for the additive model (a plugin's function, or what the
+        // migrate-grav wizard found in page content). Reading it as a
+        // replacement list would deny nearly every default.
+        $plan = Security::planSandboxDefaultsMigration([
+            'allowed_functions' => ['unite_gallery', 'my_shortcode_fn', 'date'],
+            'allowed_filters' => ['my_filter'],
+            'allowed_methods' => [['class' => 'Grav\Common\Page\Pages', 'methods' => 'mycustomfinder, anotherone']],
+        ]);
+        self::assertSame([], $plan);
+    }
+
+    public function testMigration_UnguardedPlanStillAvailableForTheRepair(): void
+    {
+        $plan = Security::planSandboxDefaultsMigration(['allowed_filters' => ['my_filter']], false);
+        self::assertContains('escape', $plan['denied_filters']);
     }
 
     /**

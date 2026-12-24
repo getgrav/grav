@@ -272,4 +272,167 @@ class DetectXssTest extends \PHPUnit\Framework\TestCase
             'GHSA-c2q3 real attack payload must still be flagged via on_events'
         );
     }
+
+    // =========================================================================
+    // premium#619: the invalid_protocols rule matched any word ENDING in a
+    // protocol name, and the all-whitespace-stripped subject glued a
+    // line-ending colon onto the next line, defeating the `\S` guard that is
+    // supposed to require a URI body. A Hungarian sentence ending in
+    // "mondata:" therefore read as `data:Ez...` and blocked the save.
+    // =========================================================================
+
+    /**
+     * @dataProvider providerPremium619_PlainProse
+     */
+    public function testDetectXss_Premium619_PlainProseNotFlagged(string $content, string $description): void
+    {
+        self::assertNull(
+            Security::detectXss($content),
+            "Plain prose must not be flagged: $description"
+        );
+    }
+
+    public static function providerPremium619_PlainProse(): array
+    {
+        return [
+            ["A dokumentum egyik legismertebb mondata:\n\nEz a következő bekezdés.", 'premium#619 report: Hungarian "mondata:" at end of line'],
+            ['The metadata: value is here.', 'English word ending in "data"'],
+            ["metadata:\n  description: hello", 'YAML-ish key ending in "data"'],
+            ['Subscribe to the feed: https://example.com/feed', 'word "feed" followed by a colon and a space'],
+            ["See the data:\nbelow", 'bare "data:" at end of line, next line glued by the URL strip'],
+            ["Foo bar.\ndata: baz", 'sentence break before a bare "data:"'],
+            ['Errata: none. Stratadata: none.', 'two words ending in a protocol name'],
+            ['Numbers (data: 2024) show a trend.', 'bare "data:" plus a space after an opening parenthesis'],
+            ['Learn javascript: a practical guide', 'bare "javascript:" plus a space in running text'],
+            ['user-data://flex-objects/flex.sqlite', 'Grav user-data:// stream path'],
+            ['<a href="user-data://files/a.pdf">a</a>', 'user-data:// stream in an href'],
+            ['<a href="x.data:foo">a</a> <a href="x-javascript:foo">b</a>', 'longer schemes that end in a protocol name'],
+        ];
+    }
+
+    /**
+     * The boundary fix must not cost any real detection. Every one of these is
+     * a scheme sitting in a URL position, including the forms that only the
+     * tab/LF/CR strip can reassemble.
+     *
+     * @dataProvider providerPremium619_RealProtocolPayloads
+     */
+    public function testDetectXss_Premium619_RealProtocolPayloadsStillFlagged(string $payload, string $description): void
+    {
+        self::assertSame(
+            'invalid_protocols',
+            Security::detectXss($payload),
+            "Should still flag invalid_protocols for: $description"
+        );
+    }
+
+    public static function providerPremium619_RealProtocolPayloads(): array
+    {
+        return [
+            ['<a href="javascript:alert(1)">x</a>', 'quoted javascript: href'],
+            ['<a href=javascript:alert(1)>x</a>', 'unquoted javascript: href'],
+            ['<a href=" javascript:alert(1)">x</a>', 'leading space before the scheme'],
+            ['<a href="JaVaScRiPt:alert(1)">x</a>', 'mixed case'],
+            ['<a href="javascript&#58;alert(1)">x</a>', 'entity-encoded colon'],
+            ['<a href="&#106;avascript:alert(1)">x</a>', 'entity-encoded first character'],
+            ['<a href="%6a%61%76%61%73%63%72%69%70%74:alert(1)">x</a>', 'percent-encoded scheme'],
+            ["<a href=\"java\nscript:alert(1)\">x</a>", 'newline inside the scheme'],
+            ["<a href=\"java\tscript:alert(1)\">x</a>", 'tab inside the scheme'],
+            ['<a href="java&#10;script:alert(1)">x</a>', 'entity newline inside the scheme'],
+            ['<img src="data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==">', 'data: URI in src'],
+            ["<img src=\"data:\ntext/html,<b>x</b>\">", 'data: URI split by a newline after the colon'],
+            ['<a href=\'vbscript:msgbox(1)\'>x</a>', 'vbscript: scheme'],
+            ['url(javascript:alert(1))', 'scheme inside a CSS url()'],
+            ['[link](javascript:alert(1))', 'scheme as a markdown link target'],
+            ['<a href="javascript: alert(1)">x</a>', 'space after the colon in an attribute value'],
+            ["<a href='vbscript: msgbox(1)'>x</a>", 'space after the colon, single-quoted vbscript'],
+            ['<a href="javascript&#x3a; alert(1)">x</a>', 'hex-entity colon followed by a space'],
+            ['<a href =  "  javascript: alert(1)">x</a>', 'space after the colon, whitespace on both sides of the quote'],
+            ['<a href=  javascript: alert(1)>x</a>', 'space after the colon, unquoted value after whitespace'],
+            ['<a href="javascript&#x3a;alert(1)">x</a> &#xff;', 'hex-entity colon with a hex reference above 0x7F elsewhere'],
+            ['<a href="javascript&#x3a;alert(1)">x</a> %ff', 'hex-entity colon with a percent-encoded invalid byte elsewhere'],
+            ['<a href="&#x6a;avascript:alert(1)">x</a> \\xff;', 'hex-escaped first character with a backslash-hex byte elsewhere'],
+        ];
+    }
+
+    /**
+     * The attribute-value protocol rule must stay linear on `=` followed by a
+     * long run of whitespace with no scheme behind it.
+     */
+    public function testDetectXss_LongWhitespaceRunAfterEqualsIsLinear(): void
+    {
+        $started = microtime(true);
+
+        self::assertNull(Security::detectXss('=' . str_repeat(' ', 100000)));
+        self::assertNull(Security::detectXss('=' . str_repeat(' ', 50000) . '"' . str_repeat(' ', 50000)));
+        self::assertLessThan(2.0, microtime(true) - $started);
+    }
+
+    /**
+     * The tag-body scan of the on_events and xmlns rules must not depend on how
+     * many ways a tag body can be read. A double-quoted and a single-quoted
+     * value around the same `>` can each be the one that is stepped over, and
+     * the regex that used to do the scan tried every combination: 14 such pairs
+     * in front of 64 KB took seconds, a few more hit the backtrack limit and
+     * were reported as a handler that is not there.
+     */
+    public function testDetectXss_OverlappingQuotedValuesAreScannedOnce(): void
+    {
+        $pair = "=\"='>\"'";
+        $started = microtime(true);
+
+        foreach ([14, 40, 4000] as $pairs) {
+            $payload = '<' . str_repeat($pair, $pairs) . '=">' . str_repeat('a', 64000);
+            self::assertNull(Security::detectXss($payload), "$pairs overlapping pairs, no handler");
+            self::assertNull(Security::detectXss($payload, ['enabled_rules' => ['xmlns' => true]]));
+        }
+        self::assertLessThan(2.0, microtime(true) - $started);
+    }
+
+    /**
+     * Either reading of such a pair can be the one that leads to the handler,
+     * so both have to be followed.
+     *
+     * @dataProvider providerOverlappingQuotedValues
+     */
+    public function testDetectXss_OverlappingQuotedValuesStillReachTheHandler(string $payload, string $description): void
+    {
+        self::assertSame('on_events', Security::detectXss($payload), "Should flag: $description");
+    }
+
+    public function providerOverlappingQuotedValues(): array
+    {
+        return [
+            'only the single-quoted value covers the second >' => ["<x =\"='>\">' onclick=alert(1)>", 'single-quoted reading'],
+            'only the double-quoted value covers the second >' => ["<x ='=\">'>\" onclick=alert(1)>", 'double-quoted reading'],
+            'handler after many pairs' => ['<x ' . str_repeat("=\"='>\"'", 40) . ' onerror=alert(1)>', 'any reading'],
+            'handler glued to the last pair' => ['<x ' . str_repeat("=\"='>\"'", 40) . 'onerror=alert(1)>', 'closing quote as the separator'],
+            'handler glued to a quoted <' => ['<img title="a<b"onerror=alert(1)>', 'scan restarts at the inner <'],
+            'handler glued to a quoted > then <' => ['<img title="a>b<c"onerror=alert(1)>', 'quoted value stepped over as one unit'],
+        ];
+    }
+
+    /**
+     * What is left once the last reading is stuck at a bare `>` is not in a tag,
+     * and neither is a quoted value that no tag leads up to.
+     */
+    public function testDetectXss_OverlappingQuotedValuesDoNotLeakPastTheTag(): void
+    {
+        self::assertNull(Security::detectXss("<x =\"='>\"> onclick=alert(1)"));
+        self::assertNull(Security::detectXss("<x ='=\">'> onclick=alert(1)"));
+        self::assertNull(Security::detectXss('<b>bold</b> title=">"onclick=alert(1)'));
+    }
+
+    /**
+     * The handler pattern is looked for in the whole value now and only then
+     * checked against the tags, so a long run of blank lines or letters behind
+     * an "on" in plain text must not run it into the backtrack limit, which
+     * the fail-closed check reads as a hit.
+     */
+    public function testDetectXss_LongRunAfterOnOutsideATagIsNotAHit(): void
+    {
+        self::assertNull(Security::detectXss('<p>Switch it on' . str_repeat("\n", 1100000) . 'again</p>'));
+        self::assertNull(Security::detectXss('<p>Switch it on ' . str_repeat('a', 1100000) . '</p>'));
+        self::assertSame('on_events', Security::detectXss('<p on' . str_repeat("\n", 1100000) . 'click=alert(1)>'));
+    }
 }

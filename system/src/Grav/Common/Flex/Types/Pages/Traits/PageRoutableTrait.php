@@ -51,11 +51,12 @@ trait PageRoutableTrait
 
         $filesystem = Filesystem::getInstance(false);
 
-        // FIXME: this does not work, needs to use $pages->get() with cached parent id!
-        $key = $this->getKey();
-        $parent_route = $filesystem->dirname('/' . $key);
+        // Parent is the folder the page is in. Its route does not tell which one that is: any page can claim a route.
+        $path = $this->path();
+        $parent = null !== $path ? $pages->get($filesystem->dirname($path)) : null;
 
-        return $parent_route !== '/' ? $pages->find($parent_route) : $pages->root();
+        // New pages have no folder yet, and a folder which shares its raw route with another one is not in pages.
+        return $parent ?? parent::parent();
     }
 
     /**
@@ -84,9 +85,9 @@ trait PageRoutableTrait
     {
         $grav = Grav::instance();
         $uri_path = rtrim(urldecode($grav['uri']->path()), '/') ?: '/';
-        $routes = $grav['pages']->routes();
+        $path = $grav['pages']->routePath($uri_path);
 
-        return isset($routes[$uri_path]) && $routes[$uri_path] === $this->path();
+        return null !== $path && $path === $this->path();
     }
 
     /**
@@ -98,25 +99,10 @@ trait PageRoutableTrait
     public function activeChild(): bool
     {
         $grav = Grav::instance();
-        /** @var Uri $uri */
-        $uri = $grav['uri'];
         /** @var Pages $pages */
         $pages = $grav['pages'];
-        $uri_path = rtrim(urldecode($uri->path()), '/');
-        $routes = $pages->routes();
+        $path = $this->path();
 
-        if (isset($routes[$uri_path])) {
-            $page = $pages->find($uri->route());
-            /** @var PageInterface|null $child_page */
-            $child_page = $page ? $page->parent() : null;
-            while ($child_page && !$child_page->root()) {
-                if ($this->path() === $child_page->path()) {
-                    return true;
-                }
-                $child_page = $child_page->parent();
-            }
-        }
-
-        return false;
+        return null !== $path && isset($pages->activeTrail()[$path]);
     }
 }

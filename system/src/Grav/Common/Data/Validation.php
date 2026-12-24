@@ -12,6 +12,7 @@ namespace Grav\Common\Data;
 use ArrayAccess;
 use Countable;
 use DateTime;
+use DateTimeInterface;
 use Grav\Common\Config\Config;
 use Grav\Common\Grav;
 use Grav\Common\Language\Language;
@@ -24,6 +25,7 @@ use Traversable;
 use function count;
 use function is_array;
 use function is_bool;
+use function is_finite;
 use function is_float;
 use function is_int;
 use function is_string;
@@ -43,6 +45,16 @@ class Validation
      * @var array<int,string>
      */
     protected static array $unexpectedValues = [];
+
+    /**
+     * Length rule that failed during the most recent type-validation call, as
+     * `['rule' => 'min'|'max', 'limit' => int, 'length' => int]`. Set by
+     * typeText() and consumed by validate() so a value that is merely too long
+     * says so, instead of reporting the same "Invalid input" as a malformed one.
+     *
+     * @var array{rule: string, limit: int, length: int}|null
+     */
+    protected static ?array $lengthFailure = null;
 
     /**
      * Validate value against a blueprint field definition.
@@ -88,6 +100,7 @@ class Validation
         $messages = [];
 
         self::$unexpectedValues = [];
+        self::$lengthFailure = null;
         $success = method_exists(self::class, $method) ? self::$method($value, $validate, $field) : true;
         if (!$success) {
             // When the failure is an option-membership rejection (checkboxes,
@@ -95,6 +108,13 @@ class Validation
             // debuggable rather than just "Invalid input in <field>".
             if (self::$unexpectedValues) {
                 $message .= ' ' . $language->translate(['GRAV.FORM.UNEXPECTED_VALUES', implode(', ', self::$unexpectedValues)]);
+            }
+            // A value that is simply too long (or too short) is otherwise
+            // indistinguishable from a malformed one, which sent people
+            // bisecting their own content to find the limit (#3643).
+            if (self::$lengthFailure) {
+                $key = self::$lengthFailure['rule'] === 'min' ? 'GRAV.FORM.LENGTH_TOO_SHORT' : 'GRAV.FORM.LENGTH_TOO_LONG';
+                $message .= ' ' . $language->translate([$key, self::$lengthFailure['length'], self::$lengthFailure['limit']]);
             }
             $messages[$field['name']][] = $message;
         }
@@ -162,14 +182,39 @@ class Validation
                     $messages[$name][] = $language->translate(['GRAV.FORM.XSS_ISSUES', $language->translate($name)], null, true);
                 }
             } elseif (is_array($value)) {
-                $violations = Security::detectXssFromArray($value, "{$name}.", $options);
-                if ($violations) {
+                if (static::arrayHasXss($value, $options)) {
                     $messages[$name][] = $language->translate(['GRAV.FORM.XSS_ISSUES', $language->translate($name)], null, true);
                 }
             }
         }
 
         return $messages;
+    }
+
+    /**
+     * Tells if Security::detectXss() flags any value of the array, however deep.
+     *
+     * checkSafety() only needs a yes or no. Security::detectXssFromArray() answers with
+     * the key path of every flagged value, and with keys taken from the request that list
+     * costs key length times item count. This stops at the first hit and builds no paths.
+     *
+     * @param array $array
+     * @param array $options
+     * @return bool
+     */
+    protected static function arrayHasXss(array $array, array $options): bool
+    {
+        foreach ($array as $value) {
+            if (is_array($value)) {
+                if (static::arrayHasXss($value, $options)) {
+                    return true;
+                }
+            } elseif (Security::detectXss($value, $options)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -254,23 +299,42 @@ class Validation
             $value = trim($value);
         }
 
+        // PCRE refuses to run a /u pattern on a subject that is not valid UTF-8:
+        // preg_replace() returns null, not the string. Cast to '' it had length 0
+        // and no line break, so `max` and the single-line rule passed unchecked,
+        // while `required` looked at the raw, non-empty bytes and passed too.
+        // Such a value is not text: refuse it before anything is measured.
         $value = preg_replace("/\r\n|\r/um", "\n", $value);
-        $len = mb_strlen((string) $value);
+        if ($value === null) {
+            return false;
+        }
+        $len = mb_strlen($value);
 
-        $min = (int)($params['min'] ?? 0);
+        // `minlength`/`maxlength` are the field-level spelling of validate.min/max, and are
+        // already emitted as the HTML attributes of the same name. Honour them server side too.
+        $min = (int)($params['min'] ?? $field['minlength'] ?? 0);
         if ($min && $len < $min) {
+            self::$lengthFailure = ['rule' => 'min', 'limit' => $min, 'length' => $len];
+
             return false;
         }
 
         $multiline = isset($params['multiline']) && $params['multiline'];
 
-        $max = (int)($params['max'] ?? ($multiline ? 65536 : 2048));
+        // The defaults are runaway guards, not storage limits: Grav writes this
+        // value to a flat file, so the only thing worth stopping is a payload no
+        // human typed. Real content must never hit them -- a multiline default of
+        // 65536 used to reject ordinary long pages (#3643). Set `max: 0` on a
+        // field to opt out of the check entirely.
+        $max = (int)($params['max'] ?? $field['maxlength'] ?? ($multiline ? 2000000 : 2048));
         if ($max && $len > $max) {
+            self::$lengthFailure = ['rule' => 'max', 'limit' => $max, 'length' => $len];
+
             return false;
         }
 
         $step = (int)($params['step'] ?? 0);
-        if ($step && ($len - $min) % $step === 0) {
+        if ($step && ($len - $min) % $step !== 0) {
             return false;
         }
 
@@ -298,7 +362,11 @@ class Validation
             $value = trim($value);
         }
 
-        return preg_replace("/\r\n|\r/um", "\n", $value);
+        // Not a /u pattern: on bytes that are not valid UTF-8 it returns null, which
+        // emptied a value that validation had just accepted as filled in. Types
+        // without a type method (`tel`, `search`...) never go through typeText(),
+        // but they are all filtered here.
+        return str_replace(["\r\n", "\r"], "\n", $value);
     }
 
     /**
@@ -321,7 +389,7 @@ class Validation
      */
     protected static function filterCommaList(mixed $value, array $params, array $field)
     {
-        return is_array($value) ? $value : preg_split('/\s*,\s*/', (string) $value, -1, PREG_SPLIT_NO_EMPTY);
+        return is_array($value) ? $value : preg_split('/\s*,\s*/', trim((string) $value), -1, PREG_SPLIT_NO_EMPTY);
     }
 
     /**
@@ -339,13 +407,139 @@ class Validation
     }
 
     /**
+     * Relation field (`type: relation`): the key of an object in the `to` directory, or a list of keys with
+     * `multiple: true`. Every key has to exist in the target directory when that directory is registered and
+     * enabled. An unknown key fails with the generic message, which never says which keys exist. A required
+     * relation needs at least one key (`''`, `','` and `['']` hold none).
+     *
+     * @param mixed $value
+     * @param array $params
+     * @param array $field
+     * @return bool
+     */
+    public static function typeRelation(mixed $value, array $params, array $field)
+    {
+        // Validation runs before the filter: accept what filterRelation() turns into keys (a list or a
+        // comma-separated string for a multiple relation, a string or number for a single one).
+        $multiple = !empty($field['multiple']);
+        if ($multiple) {
+            if (!is_array($value) && !is_string($value)) {
+                return false;
+            }
+            foreach ((array)$value as $item) {
+                if (!is_scalar($item) || is_bool($item)) {
+                    return false;
+                }
+            }
+        } elseif (!is_scalar($value) || is_bool($value)) {
+            return false;
+        }
+
+        $keys = \Grav\Framework\Flex\FlexRelation::keysFromValue($value, $multiple);
+        if (!$keys) {
+            return $multiple && ($params['required'] ?? false) !== true;
+        }
+
+        $to = $field['to'] ?? null;
+        $grav = Grav::instance();
+        if (!is_string($to) || !isset($grav['flex'])) {
+            return true;
+        }
+
+        /** @var \Grav\Framework\Flex\Flex $flex */
+        $flex = $grav['flex'];
+        $target = $flex->getDirectory($to);
+        if (null === $target || !$target->isEnabled()) {
+            return true;
+        }
+
+        $found = $target->getIndex($keys, 'key')->getKeys();
+
+        return !array_diff($keys, array_map('strval', $found));
+    }
+
+    /**
+     * Relation field: a single relation becomes a string (or null), a multiple one a list of trimmed, unique,
+     * non-empty strings in the order given. A comma-separated string is accepted for a multiple relation.
+     *
+     * @param mixed $value
+     * @param array $params
+     * @param array $field
+     * @return string|string[]|null
+     */
+    protected static function filterRelation(mixed $value, array $params, array $field)
+    {
+        $multiple = !empty($field['multiple']);
+        $keys = \Grav\Framework\Flex\FlexRelation::keysFromValue($value, $multiple);
+
+        return $multiple ? $keys : ($keys[0] ?? null);
+    }
+
+    /**
+     * Blueprint field: media
+     *
+     * A media pick is stored as a plain string — a page-media filename, a
+     * `media://` stream path, or an external URL. With `multiple: true` the
+     * field stores an ordered list of those strings instead. Without this
+     * filter the type falls through to filterText(), which stringifies the
+     * list and saves an empty value.
+     *
+     * @param  mixed  $value   Value to be filtered.
+     * @param  array  $params  Filter parameters.
+     * @param  array  $field   Blueprint for the field.
+     * @return array|string|null
+     */
+    protected static function filterMedia(mixed $value, array $params, array $field)
+    {
+        if (empty($field['multiple'])) {
+            return is_string($value) ? trim($value) : '';
+        }
+
+        // Tolerate a comma-joined string as well as a proper list — that is how
+        // the classic filepicker stored its multi values.
+        if (is_string($value)) {
+            $value = preg_split('/\s*,\s*/', $value, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        }
+
+        $values = [];
+        foreach ((array) $value as $item) {
+            if (!is_string($item)) {
+                continue;
+            }
+            $item = trim($item);
+            if ($item !== '') {
+                $values[] = $item;
+            }
+        }
+
+        return $values ?: null;
+    }
+
+    /**
+     * Blueprint field: media
+     *
+     * @param  mixed  $value   Value to be validated.
+     * @param  array  $params  Validation parameters.
+     * @param  array  $field   Blueprint for the field.
+     * @return bool   True if validation succeeded.
+     */
+    public static function typeMedia(mixed $value, array $params, array $field)
+    {
+        if (!empty($field['multiple'])) {
+            return is_array($value) || is_string($value);
+        }
+
+        return self::typeText($value, $params, $field);
+    }
+
+    /**
      * @param array $params
      * @param array $field
      * @return array|array[]|false|string[]
      */
     protected static function filterLines(mixed $value, array $params, array $field)
     {
-        return is_array($value) ? $value : preg_split('/\s*[\r\n]+\s*/', (string) $value, -1, PREG_SPLIT_NO_EMPTY);
+        return is_array($value) ? $value : preg_split('/\s*[\r\n]+\s*/', trim((string) $value), -1, PREG_SPLIT_NO_EMPTY);
     }
 
     /**
@@ -536,11 +730,16 @@ class Validation
             return false;
         }
 
+        // Keep the decimal text: the step check below is exact on it and is not on
+        // the binary float it converts to.
+        $raw = trim((string)$value);
         $value = (float)$value;
 
         $min = 0;
+        $rawMin = '0';
         if (isset($params['min'])) {
             $min = (float)$params['min'];
+            $rawMin = trim((string)$params['min']);
             if ($value < $min) {
                 return false;
             }
@@ -553,15 +752,129 @@ class Validation
             }
         }
 
-        if (isset($params['step'])) {
-            $step = (float)$params['step'];
-            // Count of how many steps we are above/below the minimum value.
-            $pos = ($value - $min) / $step;
-            $pos = round($pos, 10);
-            return is_int(static::filterNumber($pos, $params, $field));
+        $step = $params['step'] ?? null;
+        if (null === $step || !is_scalar($step)) {
+            return true;
         }
 
-        return true;
+        // `any` is the HTML spec's own opt-out, and it is ASCII case-insensitive.
+        // Without this it casts to zero and the division below is a fatal rather
+        // than a failed validation.
+        if (strcasecmp((string)$step, 'any') === 0) {
+            return true;
+        }
+
+        // Decide this on the decimal text the blueprint and the form actually gave
+        // us. Scaling value, min and step to a common power of ten makes it integer
+        // arithmetic, which has an exact answer; going through binary floats does
+        // not, and rejected ordinary input such as 81.96 on a step of 0.0000001.
+        $exact = static::matchesStepGrid($raw, $rawMin, trim((string)$step));
+        if (null !== $exact) {
+            return $exact;
+        }
+
+        // A step that does not parse as a positive number is not a grid either. The
+        // spec falls back to the default step rather than erroring, so never divide
+        // by it.
+        $step = (float)$step;
+        if ($step <= 0.0) {
+            return true;
+        }
+
+        // Not decimal text, or a scale past anything worth computing: fall back to
+        // the float comparison rather than refusing to validate at all.
+        $pos = ($value - $min) / $step;
+        $pos = round($pos, 10);
+
+        return is_int(static::filterNumber($pos, $params, $field));
+    }
+
+    /**
+     * Is `$value` an exact number of `$step`s away from `$min`?
+     *
+     * Answered on the decimal text rather than on floats: each number is split into
+     * a digit string and a power of ten, all three are lifted to a common scale, and
+     * the remainder is taken in integer arithmetic. Native integers cover every range
+     * and step a blueprint realistically uses; bcmath takes anything larger when it
+     * is installed.
+     *
+     * Returns null when the question cannot be answered this way and the caller
+     * should fall back - a non-decimal input, a zero step, or an absurd scale.
+     *
+     * @param string $value
+     * @param string $min
+     * @param string $step
+     * @return bool|null
+     */
+    protected static function matchesStepGrid(string $value, string $min, string $step): ?bool
+    {
+        $v = static::decomposeDecimal($value);
+        $m = static::decomposeDecimal($min);
+        $s = static::decomposeDecimal($step);
+        if (null === $v || null === $m || null === $s) {
+            return null;
+        }
+        if (ltrim($s[0], '-') === '0') {
+            return null;
+        }
+
+        // Bound the spread between the scales as well as the largest one. A positive
+        // exponent is a negative scale, and lifting it to the common scale appends
+        // that many zeros. Beyond the bound the caller uses the float comparison.
+        $scale = max($v[1], $m[1], $s[1]);
+        if ($scale > 100 || $scale - min($v[1], $m[1], $s[1]) > 100) {
+            return null;
+        }
+
+        $lift = static function (array $d) use ($scale): string {
+            $pad = $scale - $d[1];
+
+            return $pad > 0 ? $d[0] . str_repeat('0', $pad) : $d[0];
+        };
+
+        $scaledValue = $lift($v);
+        $scaledMin = $lift($m);
+        $scaledStep = ltrim($lift($s), '-');
+
+        if (strlen(ltrim($scaledValue, '-')) <= 18
+            && strlen(ltrim($scaledMin, '-')) <= 18
+            && strlen($scaledStep) <= 18) {
+            return ((int)$scaledValue - (int)$scaledMin) % (int)$scaledStep === 0;
+        }
+
+        if (function_exists('bcmod')) {
+            return bccomp(bcmod(bcsub($scaledValue, $scaledMin, 0), $scaledStep, 0), '0', 0) === 0;
+        }
+
+        return null;
+    }
+
+    /**
+     * Split decimal text into `[digits, scale]`, where the number is `digits * 10**-scale`.
+     *
+     * @param string $number
+     * @return array|null
+     */
+    protected static function decomposeDecimal(string $number): ?array
+    {
+        if (!preg_match('/^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/', trim($number), $matches)) {
+            return null;
+        }
+
+        $int = $matches[2];
+        $frac = $matches[3] ?? '';
+        if ($int === '' && $frac === '') {
+            return null;
+        }
+
+        $digits = ltrim($int . $frac, '0');
+        $sign = $matches[1] === '-' ? '-' : '';
+        if ($digits === '') {
+            $digits = '0';
+            $sign = '';
+        }
+
+        return [$sign . $digits, strlen($frac) - (int)($matches[4] ?? 0)];
     }
 
     /**
@@ -571,7 +884,13 @@ class Validation
      */
     protected static function filterNumber(mixed $value, array $params, array $field)
     {
-        return (string)(int)$value !== (string)(float)$value ? (float)$value : (int)$value;
+        $float = (float)$value;
+        // Out of int range (or INF/NAN): an int cast would be wrong, and PHP 8.5 warns about it.
+        if (!is_finite($float) || $float >= PHP_INT_MAX || $float < PHP_INT_MIN) {
+            return $float;
+        }
+
+        return (string)(int)$value !== (string)$float ? $float : (int)$value;
     }
 
     /**
@@ -583,6 +902,22 @@ class Validation
     {
         $format = Grav::instance()['config']->get('system.pages.dateformat.default');
         if ($format) {
+            // Timestamps get here as well as strings, for the same reason
+            // typeDatetime() has to accept them. DateTime's constructor cannot
+            // parse a bare number ("1773765000" is a malformed time string to
+            // it), so normalize those the way the page objects do instead of
+            // throwing on a value validation just accepted.
+            if ($value instanceof DateTimeInterface) {
+                return $value->format($format);
+            }
+            if (is_int($value) || is_float($value)) {
+                return date($format, (int) Utils::date2timestamp($value));
+            }
+
+            if (!is_string($value) || strlen($value) > Utils::DATE_MAX_LENGTH) {
+                return '';
+            }
+
             $converted = new DateTime($value);
             return $converted->format($format);
         }
@@ -622,7 +957,7 @@ class Validation
      */
     public static function typeColor(mixed $value, array $params, array $field)
     {
-        return (bool)preg_match('/^\#[0-9a-fA-F]{3}[0-9a-fA-F]{3}?$/u', (string) $value);
+        return (bool)preg_match('/^\#(?:[0-9a-fA-F]{3}){1,2}$/u', (string) $value);
     }
 
     /**
@@ -641,6 +976,16 @@ class Validation
 
         if (!isset($params['max'])) {
             $params['max'] = 320;
+        }
+
+        // A list of addresses is only valid for a `multiple` field. Everywhere else the
+        // address is a single string, which is what the code reading it back expects
+        // (account look-ups by e-mail cast the stored value to string).
+        // One string is a list as well once it has a comma or whitespace inside it: that is
+        // how it is split below and by the code sending mail to it, and the value is stored
+        // as posted, not as normalized here.
+        if (empty($field['multiple']) && (is_array($value) || strpbrk(trim((string) $value), ", \t\n\r\v\f") !== false)) {
+            return false;
         }
 
         $values = !is_array($value) ? explode(',', (string) preg_replace('/\s+/', '', (string) $value)) : $value;
@@ -681,17 +1026,32 @@ class Validation
      */
     public static function typeDatetime(mixed $value, array $params, array $field)
     {
-        if ($value instanceof DateTime) {
+        if ($value instanceof DateTimeInterface) {
             return true;
         }
-        if (!is_string($value)) {
+
+        // A Unix timestamp is already an unambiguous point in time, and it is
+        // how Grav itself stores dates: YAML reads an unquoted
+        // `date: 2026-03-17T16:30:00` as an integer, so every page header date
+        // written the way the docs show it comes back out as a number rather
+        // than a string. Utils::date2timestamp(), which is what the page
+        // objects actually call, takes int and float straight through, so
+        // rejecting them here only meant a value the form never touched failed
+        // to save when it was posted back exactly as it had been stored.
+        if (is_int($value) || (is_float($value) && is_finite($value))) {
+            return true;
+        }
+
+        if (!is_string($value) || strlen($value) > Utils::DATE_MAX_LENGTH) {
             return false;
         }
         if (!isset($params['format'])) {
-            return false !== strtotime($value);
+            return false !== Utils::strtotime($value);
         }
 
-        $dateFromFormat = DateTime::createFromFormat($params['format'], $value);
+        // The `!` resets the parts which are missing in the format. Without it they are taken from the
+        // current date, and on the 31st `2026-02` becomes the 31st of February, which is in March.
+        $dateFromFormat = DateTime::createFromFormat('!' . $params['format'], $value);
 
         return $dateFromFormat && $value === date($params['format'], $dateFromFormat->getTimestamp());
     }
@@ -800,8 +1160,13 @@ class Validation
                 return false;
             }
 
-            $min = $params['min'] ?? 0;
-            if (isset($params['step']) && (count($value) - $min) % $params['step'] === 0) {
+            $min = (int)($params['min'] ?? 0);
+            // A count is whole, so only a whole step means anything here. Casting
+            // first also keeps `step: any` and `step: 0` from turning a failed
+            // validation into a fatal: `int % 'any'` is a TypeError and `int % 0`
+            // is a DivisionByZeroError. Same rule typeText() already uses.
+            $step = (int)($params['step'] ?? 0);
+            if ($step > 0 && (count($value) - $min) % $step !== 0) {
                 return false;
             }
         }
@@ -976,6 +1341,11 @@ class Validation
         if (isset($field['fields'])) {
             foreach ($value as $key => $item) {
                 foreach ($field['fields'] as $subKey => $subField) {
+                    // A container with no leaf beneath it has no rule to check.
+                    if (!is_array($subField)) {
+                        continue;
+                    }
+
                     $subKey = trim((string) $subKey, '.');
                     $subValue = $item[$subKey] ?? null;
                     self::validate($subValue, $subField);
@@ -1075,7 +1445,8 @@ class Validation
      */
     public static function validatePattern(mixed $value, $params)
     {
-        return (bool) preg_match("`^{$params}$`u", (string) $value);
+        // The group keeps the anchors for all alternatives of a pattern like `foo|bar`.
+        return (bool) preg_match("`^(?:{$params})$`u", (string) $value);
     }
 
     // Internal types
@@ -1203,6 +1574,7 @@ class Validation
      */
     public static function validateJson(mixed $value, mixed $params)
     {
-        return (bool) (@json_decode((string) $value));
+        // A posted array (`field[]=…`) is not a JSON document, and casting it would raise a warning.
+        return is_scalar($value) && json_validate((string) $value);
     }
 }

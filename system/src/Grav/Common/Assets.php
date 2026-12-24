@@ -108,6 +108,113 @@ class Assets extends PropertyObject
     protected $timestamp;
     /** @var array Keeping track for order counts (for sorting) */
     protected $order = [];
+    /** @var array[] Assets added while recording (see startRecording()), one list per recording in progress. */
+    protected $recording = [];
+    /** @var int Depth of addType() calls, so only the outermost call of an addition is recorded. */
+    protected $addDepth = 0;
+
+    /**
+     * Start recording the assets added from now on, so they can be added again later without
+     * running the code that added them. Page uses it for modules whose output it caches.
+     *
+     * @return void
+     * @internal
+     */
+    public function startRecording(): void
+    {
+        $this->recording[] = [];
+    }
+
+    /**
+     * Stop recording and return the additions recorded since startRecording().
+     *
+     * @return array<int,array{0:string,1:string,2:string|string[],3:array}>
+     * @internal
+     */
+    public function stopRecording(): array
+    {
+        $recorded = array_pop($this->recording) ?? [];
+
+        // A recording inside another one: the outer render made these additions too.
+        if ($this->recording) {
+            $outer = array_key_last($this->recording);
+            $this->recording[$outer] = array_merge($this->recording[$outer], $recorded);
+        }
+
+        return $recorded;
+    }
+
+    /**
+     * Add again the assets returned by stopRecording(), in the same order and with the same
+     * options, so the asset list ends up as if the recorded code had run again.
+     *
+     * @param array $recorded
+     * @return void
+     * @internal
+     */
+    public function replay(array $recorded): void
+    {
+        foreach ($recorded as $call) {
+            if ($this->isReplayable($call)) {
+                $this->addType($call[0], $call[1], $call[2], $call[3]);
+            }
+        }
+    }
+
+    /**
+     * Whether every recorded addition can be replayed. The calls come back from the cache, so
+     * only the asset types Assets itself adds are ever created from them.
+     *
+     * @param array $recorded
+     * @return bool
+     * @internal
+     */
+    public function canReplay(array $recorded): bool
+    {
+        foreach ($recorded as $call) {
+            if (!$this->isReplayable($call)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param mixed $call
+     * @return bool
+     */
+    private function isReplayable($call): bool
+    {
+        $types = [
+            static::LINK_TYPE => static::LINK_COLLECTION,
+            static::CSS_TYPE => static::CSS_COLLECTION,
+            static::INLINE_CSS_TYPE => static::CSS_COLLECTION,
+            static::JS_TYPE => static::JS_COLLECTION,
+            static::INLINE_JS_TYPE => static::JS_COLLECTION,
+            static::JS_MODULE_TYPE => static::JS_MODULE_COLLECTION,
+            static::INLINE_JS_MODULE_TYPE => static::JS_MODULE_COLLECTION,
+        ];
+
+        return is_array($call) && count($call) === 4 && is_string($call[1]) && ($types[$call[1]] ?? null) === $call[0]
+            && (is_string($call[2]) || is_array($call[2])) && is_array($call[3]);
+    }
+
+    /**
+     * Keys of every asset currently added, to tell whether code removed any.
+     *
+     * @return string[]
+     * @internal
+     */
+    public function getAssetKeys(): array
+    {
+        return array_merge(
+            array_keys($this->assets_link),
+            array_keys($this->assets_css),
+            array_keys($this->assets_js),
+            array_keys($this->assets_js_module)
+        );
+    }
 
     /**
      * Initialization called in the Grav lifecycle to initialize the Assets with appropriate configuration
@@ -229,6 +336,27 @@ class Assets extends PropertyObject
      * @return $this
      */
     protected function addType($collection, $type, $asset, $options)
+    {
+        if ($this->recording && $this->addDepth === 0) {
+            $this->recording[array_key_last($this->recording)][] = [$collection, $type, $asset, $options];
+        }
+
+        $this->addDepth++;
+        try {
+            return $this->addTypeNow($collection, $type, $asset, $options);
+        } finally {
+            $this->addDepth--;
+        }
+    }
+
+    /**
+     * @param string $collection
+     * @param string $type
+     * @param string|string[] $asset
+     * @param array $options
+     * @return $this
+     */
+    private function addTypeNow($collection, $type, $asset, $options)
     {
         if (is_array($asset)) {
             foreach ($asset as $index => $location) {
@@ -445,54 +573,96 @@ class Assets extends PropertyObject
      */
     public function render($type, $group = 'head', $attributes = [])
     {
+        $assets = 'assets_' . $type;
+        $list = $this->$assets;
+        if (empty($list)) {
+            return '';
+        }
+
+        $pipeline_assets = [];
+        $before_assets = [];
+        $after_assets = [];
+
+        foreach ($list as $key => $asset) {
+            if ($asset->getProperty('group') !== $group) {
+                continue;
+            }
+
+            $position = $asset->getProperty('position');
+            if ($position === 'pipeline') {
+                $assetType = strtolower((string)$asset->getType());
+                if ($assetType === 'jsmodule') {
+                    $assetType = 'js_module';
+                }
+
+                if ($asset->getRemote() && $this->{$assetType . '_pipeline_include_externals'} === false) {
+                    if ($this->{$assetType . '_pipeline_before_excludes'}) {
+                        $asset->setPosition('after');
+                        $after_assets[$key] = $asset;
+                    } else {
+                        $asset->setPosition('before');
+                        $before_assets[$key] = $asset;
+                    }
+                    continue;
+                }
+
+                $pipeline_assets[$key] = $asset;
+            } elseif ($position === 'before') {
+                $before_assets[$key] = $asset;
+            } elseif ($position === 'after') {
+                $after_assets[$key] = $asset;
+            }
+        }
+
+        if (empty($pipeline_assets) && empty($before_assets) && empty($after_assets)) {
+            return '';
+        }
+
+        if (count($pipeline_assets) > 1) {
+            $pipeline_assets = $this->sortAssets($pipeline_assets);
+        }
+        if (count($before_assets) > 1) {
+            $before_assets = $this->sortAssets($before_assets);
+        }
+        if (count($after_assets) > 1) {
+            $after_assets = $this->sortAssets($after_assets);
+        }
+
         $before_output = '';
         $pipeline_output = '';
         $after_output = '';
 
-        $assets = 'assets_' . $type;
         $pipeline_enabled = $type . '_pipeline';
         $render_pipeline = 'render' . ucfirst($type);
 
-        $group_assets = $this->filterAssets($this->$assets, 'group', $group);
-        $pipeline_assets = $this->filterAssets($group_assets, 'position', 'pipeline', true);
-        $before_assets = $this->filterAssets($group_assets, 'position', 'before', true);
-        $after_assets = $this->filterAssets($group_assets, 'position', 'after', true);
-
         // Pipeline
-        if ($this->{$pipeline_enabled} ?? false) {
-            $options = array_merge($this->pipeline_options, ['timestamp' => $this->timestamp]);
+        if (!empty($pipeline_assets)) {
+            if ($this->{$pipeline_enabled} ?? false) {
+                $options = array_merge($this->pipeline_options, ['timestamp' => $this->timestamp]);
 
-            $grouped_pipeline_assets = $this->splitPipelineAssetsByAttribute($pipeline_assets, 'loading');
+                $grouped_pipeline_assets = $this->splitPipelineAssetsByAttribute($pipeline_assets, 'loading');
 
-            foreach ($grouped_pipeline_assets as $pipeline_group) {
-                if (empty($pipeline_group['assets'])) {
-                    continue;
-                }
-
-                $group_attributes = array_merge($attributes, $pipeline_group['attributes']);
-
-                $pipeline = new Pipeline($options);
-                $result = $pipeline->$render_pipeline($pipeline_group['assets'], $group, $group_attributes);
-
-                // Handle different return types from pipeline
-                if ($result === false) {
-                    // No assets to render
-                    continue;
-                } elseif (is_array($result)) {
-                    // Array result contains pipelined output and any failed assets
-                    $pipeline_output .= $result['output'];
-                    // Render failed assets individually (they couldn't be minified)
-                    foreach ($result['failed'] as $asset) {
-                        $pipeline_output .= $asset->render();
+                foreach ($grouped_pipeline_assets as $pipeline_group) {
+                    if (empty($pipeline_group['assets'])) {
+                        continue;
                     }
-                } else {
-                    // String result (no minification or CSS)
+
+                    $group_attributes = array_merge($attributes, $pipeline_group['attributes']);
+
+                    $pipeline = new Pipeline($options);
+                    $result = $pipeline->$render_pipeline($pipeline_group['assets'], $group, $group_attributes);
+
+                    if ($result === false) {
+                        // No assets to render
+                        continue;
+                    }
+
                     $pipeline_output .= $result;
                 }
-            }
-        } else {
-            foreach ($pipeline_assets as $asset) {
-                $pipeline_output .= $asset->render();
+            } else {
+                foreach ($pipeline_assets as $asset) {
+                    $pipeline_output .= $asset->render();
+                }
             }
         }
 
@@ -630,7 +800,7 @@ class Assets extends PropertyObject
         foreach ($assets as $key => $asset) {
             $value = null;
 
-            if (method_exists($asset, 'hasNestedProperty')) {
+            if (is_object($asset) && method_exists($asset, 'hasNestedProperty')) {
                 if ($asset->hasNestedProperty($attribute)) {
                     $value = $asset->getNestedProperty($attribute);
                 } elseif ($asset->hasNestedProperty('attributes.' . $attribute)) {

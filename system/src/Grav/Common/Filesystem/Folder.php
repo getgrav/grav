@@ -13,6 +13,7 @@ use DirectoryIterator;
 use Exception;
 use FilesystemIterator;
 use Grav\Common\Grav;
+use Grav\Common\Page\PageIdentity;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use RegexIterator;
@@ -28,6 +29,13 @@ use function is_callable;
  */
 abstract class Folder
 {
+    /** @var array<string,bool> Result of renamesAreReliable() by device */
+    private static array $renamesReliable = [];
+    /** @var bool|null */
+    private static ?bool $renamesReliableOverride = null;
+    /** Left in the rename check's folder when renames there can't be trusted. */
+    private const RENAMES_UNRELIABLE_MARKER = '.grav-renames-unreliable';
+
     /**
      * Recursively find the last modified time under given path.
      *
@@ -52,7 +60,8 @@ abstract class Folder
                 $directory = new RecursiveDirectoryIterator($path, $flags);
             }
             $filter  = new RecursiveFolderFilterIterator($directory);
-            $iterator = new RecursiveIteratorIterator($filter, RecursiveIteratorIterator::SELF_FIRST);
+            // Step over folders which cannot be opened (no permission, path longer than the system allows).
+            $iterator = new RecursiveIteratorIterator($filter, RecursiveIteratorIterator::SELF_FIRST, RecursiveIteratorIterator::CATCH_GET_CHILD);
 
             foreach ($iterator as $dir) {
                 $dir_modified = $dir->getMTime();
@@ -89,8 +98,10 @@ abstract class Folder
             } else {
                 $directory = new RecursiveDirectoryIterator($path, $flags);
             }
-            $recursive = new RecursiveIteratorIterator($directory, RecursiveIteratorIterator::SELF_FIRST);
-            $iterator = new RegexIterator($recursive, '/^.+\.'.$extensions.'$/i');
+            // Step over folders which cannot be opened (no permission, path longer than the system allows).
+            $recursive = new RecursiveIteratorIterator($directory, RecursiveIteratorIterator::SELF_FIRST, RecursiveIteratorIterator::CATCH_GET_CHILD);
+            // Group the alternatives: without it, 'md|yaml' matched any path containing '.md' or ending in 'yaml'.
+            $iterator = new RegexIterator($recursive, '/^.+\.(?:' . $extensions . ')$/i');
 
             /** @var RecursiveDirectoryIterator $file */
             foreach ($iterator as $file) {
@@ -130,15 +141,140 @@ abstract class Folder
                     $directory = new RecursiveDirectoryIterator($path, $flags);
                 }
 
-                $iterator = new RecursiveIteratorIterator($directory, RecursiveIteratorIterator::SELF_FIRST);
+                // Step over folders which cannot be opened (no permission, path longer than the system allows).
+                $iterator = new RecursiveIteratorIterator($directory, RecursiveIteratorIterator::SELF_FIRST, RecursiveIteratorIterator::CATCH_GET_CHILD);
 
                 foreach ($iterator as $file) {
-                    $files[] = $file->getPathname() . '?'. $file->getMTime();
+                    try {
+                        $files[] = $file->getPathname() . '?'. $file->getMTime();
+                    } catch (Exception $e) {
+                        Grav::instance()['log']->error('Could not process file: ' . $e->getMessage());
+                    }
                 }
             }
         }
 
         return md5(serialize($files));
+    }
+
+    /**
+     * realpath(), with a fallback for an existing path realpath() cannot resolve.
+     *
+     * On Windows, PHP's realpath() looks up every folder of the path with
+     * FindFirstFileExW(), which needs permission to list the folder above it.
+     * Shared IIS hosts commonly deny that for the folders above the site, so
+     * realpath() returns false for every path in the site while file_exists()
+     * still works (#4455). For such a path the fallback returns it with `.` and
+     * `..` resolved lexically and the platform's separators; symlinks stay
+     * unresolved. Relative paths and stream URLs get no fallback.
+     *
+     * @param string $path
+     * @return string|false False when the path does not exist.
+     */
+    public static function realpath(string $path): string|false
+    {
+        if ($path === '' || str_contains($path, "\0")) {
+            return false;
+        }
+
+        $real = realpath($path);
+        if ($real !== false) {
+            return $real;
+        }
+
+        // Normalize first: a stream URL is not absolute and never reaches file_exists().
+        $normalized = static::normalizeAbsolutePath($path);
+
+        return $normalized !== false && file_exists($normalized) ? $normalized : false;
+    }
+
+    /**
+     * Resolve `.` and `..` in an absolute path without touching the file system.
+     *
+     * Returns false for a relative path, a stream URL, or a path whose `..`
+     * climbs above its root. On Windows the root is a drive (`D:\`) or a UNC
+     * share (`\\server\share`), and either separator is accepted.
+     *
+     * @param string $path
+     * @param string $separator The platform separator, for tests.
+     * @return string|false
+     */
+    public static function normalizeAbsolutePath(string $path, string $separator = DIRECTORY_SEPARATOR): string|false
+    {
+        if ($separator === '\\') {
+            // A backslash is a separator only on Windows; elsewhere it is part of a name.
+            $path = str_replace('\\', '/', $path);
+            if (preg_match('#^[A-Za-z]:/#', $path)) {
+                $root = substr($path, 0, 3);
+            } elseif (preg_match('#^//([^/]+)/([^/]+)#', $path, $matches) && !in_array($matches[1], ['.', '..', '?'], true) && !in_array($matches[2], ['.', '..'], true)) {
+                $root = $matches[0] . '/';
+            } else {
+                return false;
+            }
+        } elseif (str_starts_with($path, '/')) {
+            $root = '/';
+        } else {
+            return false;
+        }
+
+        $parts = [];
+        foreach (explode('/', substr($path, strlen($root))) as $part) {
+            if ($part === '' || $part === '.') {
+                continue;
+            }
+            // Windows drops trailing dots and spaces from a name, so `.. ` would
+            // climb a level that this loop doesn't see, and `:` opens a data
+            // stream. No real folder name has either, so give up on them.
+            if ($separator === '\\' && $part !== '..' && (str_contains($part, ':') || rtrim($part, '. ') !== $part)) {
+                return false;
+            }
+            if ($part === '..') {
+                if (!$parts) {
+                    return false;
+                }
+                array_pop($parts);
+                continue;
+            }
+            $parts[] = $part;
+        }
+
+        $normalized = $root . implode('/', $parts);
+
+        return $separator === '\\' ? str_replace('/', '\\', $normalized) : $normalized;
+    }
+
+    /**
+     * Whether $path is $base or a file or folder inside it. Pass resolved paths
+     * (see Folder::realpath()): this only compares strings.
+     *
+     * The separator after $base keeps a sibling (`site-old` next to `site`) from
+     * matching by prefix. On Windows the comparison ignores case, like its file
+     * system, and accepts either separator.
+     *
+     * @param string $path
+     * @param string $base
+     * @param bool $allowSelf Whether $path equal to $base counts.
+     * @param string $separator The platform separator, for tests.
+     * @return bool
+     */
+    public static function isWithin(string $path, string $base, bool $allowSelf = true, string $separator = DIRECTORY_SEPARATOR): bool
+    {
+        if ($path === '' || $base === '') {
+            return false;
+        }
+
+        if ($separator === '\\') {
+            $path = strtolower(str_replace('\\', '/', $path));
+            $base = strtolower(str_replace('\\', '/', $base));
+        }
+        $path = rtrim($path, '/');
+        $base = rtrim($base, '/');
+
+        if ($path === $base) {
+            return $allowSelf;
+        }
+
+        return str_starts_with($path, $base . '/');
     }
 
     /**
@@ -389,13 +525,18 @@ abstract class Folder
         // Make sure that path to the target exists before moving.
         self::create(dirname($target));
 
-        // Silence warnings (chmod failed etc).
-        @rename($source, $target);
+        // Silence warnings (chmod failed etc). Skipped where a renamed folder's subfolders end up
+        // at stale paths (#4457): the copy below gives the same result there.
+        if (self::renamesAreReliable(dirname($source))) {
+            @rename($source, $target);
+        }
 
         // Rename function can fail while still succeeding, so let's check if the folder exists.
         if (is_dir($source)) {
             // Rename doesn't support moving folders across filesystems. Use copy instead.
             self::copy($source, $target);
+            // The copy leaves hidden files behind. A moved page keeps its id.
+            PageIdentity::copyIds($source, $target);
             self::delete($source);
         }
 
@@ -403,6 +544,141 @@ abstract class Folder
         @touch(dirname($source));
         @touch(dirname($target));
         @touch($target);
+    }
+
+    /**
+     * Whether folders on the filesystem that holds $dir can be renamed safely.
+     *
+     * VirtualBox shared folders (vboxsf) remember the host path of every folder they have opened,
+     * and a rename updates only the renamed folder's own path, not those of the folders inside it.
+     * Afterwards those subfolders can't be opened at the new location, and at the old location they
+     * show whatever now lives there, so deleting the old location deletes files that were moved
+     * away (getgrav/grav#4457). Rather than keep a list of filesystems that do this, the sequence is
+     * tried once per filesystem in a scratch folder: two folders whose subfolders have been listed
+     * and read are swapped with two renames, and both are read back through their new paths.
+     *
+     * @param string $dir An existing folder on the filesystem to check.
+     * @return bool True when renames can be trusted, and when the check can't run here (a rename
+     *              that fails outright is handled where it happens).
+     */
+    public static function renamesAreReliable(string $dir): bool
+    {
+        if (self::$renamesReliableOverride !== null) {
+            return self::$renamesReliableOverride;
+        }
+
+        $stat = @stat($dir);
+        if ($stat === false) {
+            return true;
+        }
+        $key = (string) $stat['dev'];
+        if (isset(self::$renamesReliable[$key])) {
+            return self::$renamesReliable[$key];
+        }
+
+        // A filesystem found unreliable is remembered beside the check, so later requests and CLI
+        // runs neither check again nor leave another scratch folder behind. Only that answer is
+        // kept: if it ever outlives the filesystem, folders are copied instead of renamed.
+        $base = self::renameProbeBase($dir, $stat['dev']);
+        $marker = $base . '/' . self::RENAMES_UNRELIABLE_MARKER;
+        if (is_file($marker)) {
+            return self::$renamesReliable[$key] = false;
+        }
+
+        $reliable = self::probeRenames($base);
+        if (!$reliable) {
+            @file_put_contents($marker, date('c') . "\n");
+        }
+
+        return self::$renamesReliable[$key] = $reliable;
+    }
+
+    /**
+     * Force the answer of renamesAreReliable(), or pass null to test the filesystem again.
+     *
+     * @internal For tests.
+     * @param bool|null $reliable
+     * @return void
+     */
+    public static function setRenamesReliable(?bool $reliable): void
+    {
+        self::$renamesReliableOverride = $reliable;
+        self::$renamesReliable = [];
+    }
+
+    /**
+     * Where to run the rename check for a folder on device $dev: the site's tmp/ folder when it is
+     * on the same filesystem, since a folder the check can't remove is harmless there, else $dir.
+     *
+     * @param string $dir
+     * @param int $dev
+     * @return string
+     */
+    private static function renameProbeBase(string $dir, int $dev): string
+    {
+        if (defined('GRAV_ROOT')) {
+            $tmp = GRAV_ROOT . '/tmp';
+            $stat = @stat($tmp);
+            if ($stat !== false && $stat['dev'] === $dev && is_dir($tmp) && is_writable($tmp)) {
+                return $tmp;
+            }
+        }
+
+        return $dir;
+    }
+
+    /**
+     * @param string $base
+     * @return bool
+     */
+    private static function probeRenames(string $base): bool
+    {
+        // Where the check reproduces the stale paths, its folder can't be removed right away.
+        // Clear what earlier checks left, except folders under an hour old that another process
+        // may still be using.
+        foreach (glob($base . '/.grav-rename-check-*', GLOB_ONLYDIR | GLOB_NOSORT) ?: [] as $old) {
+            $mtime = @filemtime($old);
+            if ($mtime !== false && $mtime < time() - 3600) {
+                try {
+                    self::delete($old);
+                } catch (\Throwable) {
+                }
+            }
+        }
+
+        $probe = $base . '/.grav-rename-check-' . uniqid('', false);
+        try {
+            if (!@mkdir($probe . '/a/sub', 0775, true) || !@mkdir($probe . '/b/sub', 0775, true)
+                || @file_put_contents($probe . '/a/sub/file', 'a') === false
+                || @file_put_contents($probe . '/b/sub/file', 'b') === false
+                || @file_put_contents($probe . '/b/sub/only-b', 'b') === false
+            ) {
+                return true;
+            }
+
+            // Open every folder and read the files, as installing or editing them would.
+            foreach (['a', 'a/sub', 'b', 'b/sub'] as $folder) {
+                @scandir($probe . '/' . $folder);
+            }
+            @file_get_contents($probe . '/a/sub/file');
+            @file_get_contents($probe . '/b/sub/file');
+
+            if (!@rename($probe . '/a', $probe . '/old') || !@rename($probe . '/b', $probe . '/a')) {
+                return true;
+            }
+            clearstatcache(true);
+
+            return @file_get_contents($probe . '/a/sub/file') === 'b'
+                && is_file($probe . '/a/sub/only-b')
+                && @file_get_contents($probe . '/old/sub/file') === 'a'
+                && !file_exists($probe . '/old/sub/only-b');
+        } finally {
+            try {
+                self::delete($probe);
+            } catch (\Throwable) {
+                // Only the scratch folder is left behind.
+            }
+        }
     }
 
     /**
@@ -420,7 +696,17 @@ abstract class Folder
         }
 
         $failure = null;
-        $success = self::doDelete($target, $include_target, $failure);
+        // Grav's own error handler (Debugger::deprecatedErrorHandler) swallows warnings,
+        // which leaves error_get_last() empty, so the failure message lost its reason
+        // ("Permission denied") and the fallback became "Unknown error". Let PHP record them.
+        set_error_handler(static function () {
+            return false;
+        });
+        try {
+            $success = self::doDelete($target, $include_target, $failure);
+        } finally {
+            restore_error_handler();
+        }
 
         if (!$success) {
             // Prefer the precise reason captured at the first failing path
@@ -577,8 +863,9 @@ abstract class Folder
 
         $success = true;
 
-        // Go through all items in filesystem and recursively remove everything.
-        $files = scandir($folder, SCANDIR_SORT_NONE);
+        // Go through all items in filesystem and recursively remove everything. A folder that
+        // can't be listed is reported by the rmdir below, not with a warning of its own (#4457).
+        $files = @scandir($folder, SCANDIR_SORT_NONE);
         $files = $files ? array_diff($files, ['.', '..']) : [];
         foreach ($files as $file) {
             $path = "{$folder}/{$file}";
@@ -630,7 +917,11 @@ abstract class Folder
             $message .= ' (' . trim($reason) . ')';
         }
 
-        $owner = self::ownershipHint($path);
+        // Ownership only explains a refused permission. Other errors ("Text file busy" from a
+        // VirtualBox shared folder, which shows every file as root's) would get a false hint (#4457).
+        $owner = null === $reason || preg_match('/permission denied|operation not permitted/i', $reason)
+            ? self::ownershipHint($path)
+            : '';
         if ('' !== $owner) {
             $message .= ' ' . $owner;
         }

@@ -21,6 +21,7 @@ use Grav\Framework\Cache\CacheInterface;
 use Grav\Framework\ContentBlock\HtmlBlock;
 use Grav\Framework\Flex\Interfaces\FlexIndexInterface;
 use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
+use Grav\Framework\Object\Collection\ObjectExpressionVisitor;
 use Grav\Framework\Object\ObjectCollection;
 use Grav\Framework\Flex\Interfaces\FlexCollectionInterface;
 use Psr\SimpleCache\InvalidArgumentException;
@@ -125,8 +126,7 @@ class FlexCollection extends ObjectCollection implements FlexCollectionInterface
      */
     public function getFlexFeatures(): array
     {
-        /** @var array $implements */
-        $implements = class_implements($this);
+        $implements = class_implements($this) ?: [];
 
         $list = [];
         foreach ($implements as $interface) {
@@ -186,15 +186,103 @@ class FlexCollection extends ObjectCollection implements FlexCollectionInterface
      */
     public function filterBy(array $filters)
     {
-        $expr = Criteria::expr();
-        $criteria = Criteria::create();
+        $relations = $this->getFlexDirectory()->getRelationFields();
+        $filtered = array_filter($this->getElements(), static function ($object) use ($filters, $relations): bool {
+            foreach ($filters as $field => $value) {
+                $stored = ObjectExpressionVisitor::getObjectFieldValue($object, (string)$field);
+                if (isset($relations[$field])) {
+                    // Relation keys as related() and the index read them (a comma-separated string is a list).
+                    $stored = FlexRelation::indexValue($stored, $relations[$field]);
+                }
+                if (!static::matchesFilterValue($stored, $value, isset($relations[$field]))) {
+                    return false;
+                }
+            }
 
-        foreach ($filters as $key => $value) {
-            $criteria->andWhere($expr->eq($key, $value));
-        }
+            return true;
+        });
 
         /** @phpstan-var static<T> */
-        return $this->matching($criteria);
+        return $this->createFrom($filtered);
+    }
+
+    /**
+     * Load the objects that relation fields of every member point at, one batch per target directory, so `related()`
+     * on the members reads from memory afterwards. Unknown names are ignored.
+     *
+     * @param string ...$names Relation names (dotted field names).
+     * @return static
+     */
+    public function preloadRelated(string ...$names)
+    {
+        $directory = $this->getFlexDirectory();
+        $keys = [];
+        foreach ($names as $name) {
+            $relation = $directory->getRelation($name);
+            if (null === $relation) {
+                continue;
+            }
+            foreach ($this->getElements() as $object) {
+                foreach (FlexRelation::keysFromValue($object->getNestedProperty($relation->field), $relation->multiple) as $key) {
+                    $keys[$relation->targetType][$key] = true;
+                }
+            }
+        }
+
+        static::loadRelatedKeys($keys);
+
+        return $this;
+    }
+
+    /**
+     * Load the objects of `[type => [key => true]]` in one batch per type.
+     *
+     * @param array<string,array<string,bool>> $keys
+     * @return void
+     * @internal
+     */
+    public static function loadRelatedKeys(array $keys): void
+    {
+        if (!$keys) {
+            return;
+        }
+
+        /** @var Flex $flex */
+        $flex = Grav::instance()['flex'];
+        foreach ($keys as $type => $list) {
+            $target = $flex->getDirectory($type);
+            if ($target && $list) {
+                $target->getIndex(array_map('strval', array_keys($list)), 'key')->getCollection();
+            }
+        }
+    }
+
+    /**
+     * The match rule of filterBy(), shared by the collection and the index: a stored list matches when it contains
+     * the value, anything else has to be identical (`===`). Relation fields compare their keys as strings.
+     *
+     * @param mixed $stored
+     * @param mixed $value
+     * @param bool $asString
+     * @return bool
+     */
+    public static function matchesFilterValue(mixed $stored, mixed $value, bool $asString = false): bool
+    {
+        if (is_array($stored) && !is_array($value) && array_is_list($stored)) {
+            foreach ($stored as $item) {
+                if (static::matchesFilterValue($item, $value, $asString)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if ($asString && is_scalar($stored) && is_scalar($value) && !is_bool($stored) && !is_bool($value)) {
+            return (string)$stored === (string)$value;
+        }
+
+        return $stored === $value;
     }
 
     /**
@@ -232,7 +320,12 @@ class FlexCollection extends ObjectCollection implements FlexCollectionInterface
      */
     public function getCacheKey(): string
     {
-        return $this->getTypePrefix() . $this->getFlexType() . '.' . sha1((string)json_encode($this->call('getKey')));
+        $key = $this->getTypePrefix() . $this->getFlexType() . '.' . sha1((string)json_encode($this->call('getKey')));
+
+        // Translated objects render differently: their language is part of the key.
+        $first = $this->first();
+
+        return $first instanceof FlexObject && $first->isTranslation() ? $key . '.' . $first->getLanguage() : $key;
     }
 
     /**
@@ -242,10 +335,6 @@ class FlexCollection extends ObjectCollection implements FlexCollectionInterface
     public function getCacheChecksum(): string
     {
         $list = [];
-        /**
-         * @var string $key
-         * @var FlexObjectInterface $object
-         */
         foreach ($this as $key => $object) {
             $list[$key] = $object->getCacheChecksum();
         }
@@ -437,9 +526,8 @@ class FlexCollection extends ObjectCollection implements FlexCollectionInterface
                 ] + $context
             );
 
-            if ($debugger->enabled() &&
-                !($grav['uri']->getContentType() === 'application/json' || $grav['uri']->extension() === 'json')) {
-                $output = "\n<!–– START {$type} collection ––>\n{$output}\n<!–– END {$type} collection ––>\n";
+            if ($debugger->flexRenderHints()) {
+                $output = "\n<!-- START {$type} collection -->\n{$output}\n<!-- END {$type} collection -->\n";
             }
 
             $block->setContent($output);
@@ -524,7 +612,8 @@ class FlexCollection extends ObjectCollection implements FlexCollectionInterface
     {
         if ($value) {
             foreach ($this as $element) {
-                if (mb_strtolower((string) $element->getProperty($field)) === mb_strtolower($value)) {
+                $property = $element->getProperty($field);
+                if (is_scalar($property) && mb_strtolower((string) $property) === mb_strtolower($value)) {
                     return $element;
                 }
             }

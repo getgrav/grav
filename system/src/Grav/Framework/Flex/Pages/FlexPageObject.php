@@ -16,6 +16,7 @@ use Grav\Common\Grav;
 use Grav\Common\Page\Interfaces\PageInterface;
 use Grav\Common\Page\Traits\PageFormTrait;
 use Grav\Common\User\Interfaces\UserCollectionInterface;
+use Grav\Common\Utils;
 use Grav\Framework\Flex\FlexObject;
 use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
 use Grav\Framework\Flex\Interfaces\FlexTranslateInterface;
@@ -351,6 +352,23 @@ class FlexPageObject extends FlexObject implements PageInterface, FlexTranslateI
     }
 
     /**
+     * A page has no `key` property, so searching `key` matches the page key (its route) instead.
+     *
+     * @param string $property
+     * @param string $search
+     * @param array|null $options
+     * @return float
+     */
+    public function searchProperty(string $property, string $search, ?array $options = null): float
+    {
+        if ($property === 'key') {
+            return $this->searchNestedProperty($property, $search, $options);
+        }
+
+        return parent::searchProperty($property, $search, $options);
+    }
+
+    /**
      * @param string $property
      * @param mixed $default
      * @return mixed
@@ -394,7 +412,12 @@ class FlexPageObject extends FlexObject implements PageInterface, FlexTranslateI
     {
         $separator = $separator ?: '.';
         if (str_starts_with($property, 'header' . $separator)) {
-            $this->getProperty('header')->set(str_replace('header' . $separator, '', $property), $value, $separator);
+            // Strip the prefix only, so the header key stays the name the blueprint has checked.
+            // The prefix alone names no key: the header reads an empty name as the whole header.
+            $name = substr($property, strlen('header' . $separator));
+            if ($name !== '') {
+                $this->getProperty('header')->set($name, $value, $separator);
+            }
 
             return $this;
         }
@@ -413,7 +436,11 @@ class FlexPageObject extends FlexObject implements PageInterface, FlexTranslateI
     {
         $separator = $separator ?: '.';
         if (str_starts_with($property, 'header' . $separator)) {
-            $this->getProperty('header')->undef(str_replace('header' . $separator, '', $property), $separator);
+            // As above: the prefix alone names no key, and would clear the whole header.
+            $name = substr($property, strlen('header' . $separator));
+            if ($name !== '') {
+                $this->getProperty('header')->undef($name, $separator);
+            }
 
             return $this;
         }
@@ -482,6 +509,8 @@ class FlexPageObject extends FlexObject implements PageInterface, FlexTranslateI
             $value = $this->getProperty($field);
             if (is_numeric($value)) {
                 $value = '@' . $value;
+            } elseif (!is_string($value) || strlen($value) > Utils::DATE_MAX_LENGTH) {
+                $value = null;
             }
             $date = $value ? new DateTime($value) : null;
         } catch (Exception $e) {

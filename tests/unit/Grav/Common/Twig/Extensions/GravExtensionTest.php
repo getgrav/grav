@@ -54,6 +54,19 @@ class GravExtensionTest extends \PHPUnit\Framework\TestCase
         self::assertTrue($this->twig_ext->containsFilter('So, I found this new cms, called grav, and it\'s pretty awesome guys', 'grav'));
     }
 
+    public function testWordCountFilter(): void
+    {
+        self::assertSame(3, $this->twig_ext->wordCountFilter('Hello <em>big</em> world'));
+        self::assertSame(3, $this->twig_ext->wordCountFilter('Привет, большой мир!'));
+        self::assertSame(3, $this->twig_ext->wordCountFilter('Γειά σου Κόσμε'));
+        self::assertSame(2, $this->twig_ext->wordCountFilter('مرحبا بالعالم'));
+        self::assertSame(2, $this->twig_ext->wordCountFilter('one&nbsp;two'));
+        self::assertSame(2, $this->twig_ext->wordCountFilter('2026 — été'));
+        self::assertSame(0, $this->twig_ext->wordCountFilter('— … !'));
+        self::assertSame(0, $this->twig_ext->wordCountFilter(''));
+        self::assertSame(3, $this->twig_ext->wordCountFilter("caf\xE9 au lait"));
+    }
+
     public function testNicetimeFilter(): void
     {
         $now = time();
@@ -92,6 +105,18 @@ class GravExtensionTest extends \PHPUnit\Framework\TestCase
 
     public function testAbsoluteUrlFilter(): void
     {
+        $base = Grav::instance()['uri']->base();
+
+        self::assertSame(
+            '<a href="' . $base . '/blog/post">post</a> <img src=\'' . $base . '/user/a.png\'>',
+            $this->twig_ext->absoluteUrlFilter('<a href="/blog/post">post</a> <img src=\'/user/a.png\'>')
+        );
+
+        $urls = ['https://getgrav.org', 'ftp://example.com/a', 'mailto:devs@getgrav.org', 'tel:+123', '#top', '//cdn.example.com/a.js', 'data:image/gif;base64,R0lGOD'];
+        foreach ($urls as $url) {
+            $html = '<a href="' . $url . '">link</a>';
+            self::assertSame($html, $this->twig_ext->absoluteUrlFilter($html));
+        }
     }
 
     public function testMarkdownFilter(): void
@@ -172,6 +197,13 @@ class GravExtensionTest extends \PHPUnit\Framework\TestCase
             ['fruit' => 'apple', 'meat' => 'steak'],
             $this->twig_ext->arrayKeyValueFunc('meat', 'steak', ['fruit' => 'apple'])
         );
+
+        $object = new \ArrayObject(['fruit' => 'apple']);
+        self::assertSame(
+            ['meat' => 'steak'],
+            $this->twig_ext->arrayKeyValueFunc('meat', 'steak', $object)
+        );
+        self::assertSame(['fruit' => 'apple'], $object->getArrayCopy());
     }
 
     public function stringFunc(): void
@@ -316,5 +348,29 @@ class GravExtensionTest extends \PHPUnit\Framework\TestCase
         $env = new \Twig\Environment(new \Twig\Loader\ArrayLoader());
 
         self::assertSame([1, 2, 3], array_values($this->twig_ext->sortFunc($env, false, [3, 1, 2])));
+    }
+
+    public function testVardumpPrintsEscapedTextWhateverTheAcceptHeader(): void
+    {
+        $previous = $_SERVER['HTTP_ACCEPT'] ?? null;
+        try {
+            foreach (['text/html', 'application/json'] as $accept) {
+                $_SERVER['HTTP_ACCEPT'] = $accept;
+                ob_start();
+                $this->twig_ext->vardumpFunc(['x' => '<img src=x onerror=alert(1)>']);
+                $out = (string) ob_get_clean();
+
+                self::assertStringStartsWith('<pre class="vardump">', $out);
+                self::assertStringContainsString('&lt;img src=x onerror=alert(1)&gt;', $out);
+                self::assertStringNotContainsString('<img', $out);
+                self::assertStringNotContainsString('<script', $out);
+            }
+        } finally {
+            if ($previous === null) {
+                unset($_SERVER['HTTP_ACCEPT']);
+            } else {
+                $_SERVER['HTTP_ACCEPT'] = $previous;
+            }
+        }
     }
 }

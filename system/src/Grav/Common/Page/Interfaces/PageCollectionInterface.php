@@ -23,7 +23,7 @@ use Traversable;
  * @template TKey of array-key
  * @template T
  * @extends Traversable<TKey,T>
- * @extends ArrayAccess<TKey|null,T>
+ * @extends ArrayAccess<TKey,T>
  */
 interface PageCollectionInterface extends Traversable, ArrayAccess, Countable, Serializable
 {
@@ -283,6 +283,15 @@ interface PageCollectionInterface extends Traversable, ArrayAccess, Countable, S
      * @phpstan-return PageCollectionInterface<TKey,T>
      */
     public function ofOneOfTheseTypes($types);
+
+    /**
+     * Creates new collection excluding pages of the specified type(s)
+     *
+     * @param string|string[] $type
+     * @return PageCollectionInterface The collection
+     * @phpstan-return PageCollectionInterface<TKey,T>
+     */
+    public function notOfType($type);
 
     /**
      * Creates new collection with only pages of one of the specified access levels

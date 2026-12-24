@@ -15,6 +15,7 @@ use Closure;
 use Countable;
 use Grav\Common\Config\Config;
 use Grav\Common\Data\Blueprint;
+use Grav\Common\File\CompiledYamlFile;
 use Grav\Common\Flex\FlexObject;
 use Grav\Common\Flex\Traits\FlexGravTrait;
 use Grav\Common\Flex\Traits\FlexObjectTrait;
@@ -38,7 +39,6 @@ use Grav\Framework\Filesystem\Filesystem;
 use Grav\Framework\Flex\Flex;
 use Grav\Framework\Flex\FlexDirectory;
 use Grav\Framework\Flex\Traits\FlexMediaTrait;
-use Grav\Framework\Flex\Traits\FlexRelationshipsTrait;
 use Grav\Framework\Form\FormFlashFile;
 use Grav\Framework\Media\MediaIdentifier;
 use Grav\Framework\Media\UploadedMediaObject;
@@ -80,7 +80,6 @@ class UserObject extends FlexObject implements UserInterface, Countable
     }
     use UserTrait;
     use UserObjectLegacyTrait;
-    use FlexRelationshipsTrait;
 
     /** @var Closure|null */
     static public $authorizeCallable;
@@ -152,6 +151,22 @@ class UserObject extends FlexObject implements UserInterface, Countable
         $this->_groups = null;
 
         parent::__clone();
+    }
+
+    /**
+     * {@inheritdoc}
+     * @see FlexObject::refresh()
+     */
+    public function refresh(bool $keepMissing = false): bool
+    {
+        $refreshed = parent::refresh($keepMissing);
+        if ($refreshed) {
+            // Both were built from properties which have now been read again.
+            $this->_access = null;
+            $this->_groups = null;
+        }
+
+        return $refreshed;
     }
 
     /**
@@ -272,7 +287,16 @@ class UserObject extends FlexObject implements UserInterface, Countable
     public function authorize(string $action, ?string $scope = null): ?bool
     {
         if ($scope === 'test') {
-            // Special scope to test user permissions.
+            // Special scope to test the permissions of a user who may not be the
+            // active session user. Account state still applies -- that is a fact
+            // about the account -- but the session facts below (authenticated, 2FA)
+            // do not, because pre-login ACL checks depend on this scope answering
+            // for a user who has not logged in yet. The default keeps a hand-written
+            // account file with no `state:` key from losing every permission.
+            if ($this->getProperty('state', 'enabled') !== 'enabled') {
+                return false;
+            }
+
             $scope = null;
         } else {
             // User needs to be enabled.
@@ -285,8 +309,10 @@ class UserObject extends FlexObject implements UserInterface, Countable
                 return false;
             }
 
-            if (!str_contains($action, 'login') && !$this->getProperty('authorized')) {
-                // User needs to be authorized (2FA).
+            // User needs to be authorized (2FA), unless this is a login action itself.
+            // Matched exactly: a substring test also exempted any operator-chosen
+            // permission whose name merely contained "login".
+            if (!in_array($action, static::LOGIN_ACTIONS, true) && !$this->getProperty('authorized')) {
                 return false;
             }
 
@@ -313,8 +339,10 @@ class UserObject extends FlexObject implements UserInterface, Countable
             return $authorized;
         }
 
-        // Check group access.
-        $authorized = $this->getGroups()->authorize($action, $scope);
+        // Check group access. A rule in the account wins over the groups, and that includes
+        // the super user rule: when the account denies it, a group still grants what it
+        // spells out, but it does not make the user a superuser for everything else.
+        $authorized = $this->getGroups()->authorize($action, $scope, $access->authorize('admin.super') !== false);
         if (is_bool($authorized)) {
             return $authorized;
         }
@@ -357,11 +385,23 @@ class UserObject extends FlexObject implements UserInterface, Countable
         $elements = parent::jsonSerialize();
 
         // Security: Remove sensitive fields that should never be exposed to frontend
-        unset($elements['hashed_password']);
-        unset($elements['secret']);  // 2FA secret
-        unset($elements['twofa_secret']);  // Alternative 2FA field name
+        return array_diff_key($elements, array_flip(static::SECRET_FIELDS));
+    }
 
-        return $elements;
+    /**
+     * {@inheritdoc}
+     *
+     * Override to keep the same sensitive fields out of forms: a form asks for a value
+     * by field name, and the fields of a Flex form can be written in page frontmatter.
+     */
+    public function getFormValue(string $name, $default = null, ?string $separator = null)
+    {
+        // Security: Sensitive fields are not form values, a field named after one stays empty
+        if (in_array(explode($separator ?: '.', $name, 2)[0], static::SECRET_FIELDS, true)) {
+            return $default;
+        }
+
+        return parent::getFormValue($name, $default, $separator);
     }
 
     /**
@@ -513,7 +553,7 @@ class UserObject extends FlexObject implements UserInterface, Countable
      */
     public function setDefaults(array $data)
     {
-        $this->setElements($this->getBlueprint()->mergeData($data, $this->toArray()));
+        $this->setElements($this->getBlueprint()->mergeData($data, $this->toArrayWithSecrets()));
 
         return $this;
     }
@@ -526,7 +566,7 @@ class UserObject extends FlexObject implements UserInterface, Countable
      */
     public function validate()
     {
-        $this->getBlueprint()->validate($this->toArray());
+        $this->getBlueprint()->validate($this->toArrayWithSecrets());
 
         return $this;
     }
@@ -537,7 +577,7 @@ class UserObject extends FlexObject implements UserInterface, Countable
      */
     public function filter()
     {
-        $this->setElements($this->getBlueprint()->filter($this->toArray()));
+        $this->setElements($this->getBlueprint()->filter($this->toArrayWithSecrets()));
 
         return $this;
     }
@@ -605,17 +645,17 @@ class UserObject extends FlexObject implements UserInterface, Countable
         $isNewUser = $key === '' || str_contains($key, '@@');
 
         if ($isNewUser) {
-            $newKey = $this->getKey();
+            $this->setStorageKey($this->getKey());
+        }
 
-            // Prevent overwriting an existing account when a low-privileged user
-            // creates a new user with an already-taken username (GHSA-rr73-568v-28f8).
-            // Applies to every storage implementation, not just FileStorage.
-            $storage = $this->getFlexDirectory()->getStorage();
-            if ($storage->hasKey($newKey)) {
-                throw new RuntimeException('User account with this username already exists');
-            }
-
-            $this->setStorageKey($newKey);
+        // Prevent overwriting an existing account when a new user is created with
+        // an already-taken username, or an account is renamed to one. Checked
+        // against the record the storage is going to write rather than the object
+        // key, and outside of the branch above: a Flex form creates the object with
+        // an empty key and takes both the username and, if submitted, `storage_key`
+        // from the form data. Applies to every storage implementation.
+        if ($this->isUsernameTaken()) {
+            throw new RuntimeException('User account with this username already exists');
         }
 
         $password = $this->getProperty('password') ?? $this->getProperty('password1');
@@ -642,7 +682,17 @@ class UserObject extends FlexObject implements UserInterface, Countable
             }
         }
 
-        $instance = parent::save();
+        try {
+            $instance = parent::save();
+        } catch (RuntimeException $e) {
+            if ($e->getCode() === 409) {
+                // The account has changed since this object was loaded. The object may have come from the object
+                // cache, which does not see two changes made within the same second: read the storage next time.
+                $this->getFlexDirectory()->getCache('object')->clear();
+            }
+
+            throw $e;
+        }
 
         // Backwards compatibility with older plugins.
         if ($fireEvents) {
@@ -650,6 +700,23 @@ class UserObject extends FlexObject implements UserInterface, Countable
         }
 
         return $instance;
+    }
+
+    /**
+     * Compare a later save against the stored account $stored was loaded from, as if this object had been
+     * loaded from it too. Used when the session's copy of the account is refreshed from the stored account.
+     *
+     * @param UserObject $stored
+     * @return void
+     * @internal
+     */
+    public function setLoadedFrom(UserObject $stored): void
+    {
+        $storedMeta = $stored->getMetaData();
+        $meta = $this->getMetaData();
+        $meta['account_checksum'] = $storedMeta['account_checksum'] ?? null;
+        $meta['account_file'] = $storedMeta['account_file'] ?? null;
+        $this->setMetaData($meta);
     }
 
     /**
@@ -724,7 +791,7 @@ class UserObject extends FlexObject implements UserInterface, Countable
                 return $this->buildMediaObject('avatar', basename($this->getAvatarUrl()), $this->getAvatarImage());
         }
 
-        throw new \InvalidArgumentException(sprintf('%s: Relationship %s does not exist', $this->getFlexType(), $name));
+        return parent::initRelationship($name);
     }
 
     /**
@@ -819,12 +886,253 @@ class UserObject extends FlexObject implements UserInterface, Countable
             }
         }
 
-        if ($user instanceof self && $user->getStorageKey() === $this->getStorageKey()) {
+        // Both keys have to be non-empty. FlexObject::getStorageKey() returns '' for
+        // any object that has never been persisted, and the anonymous guest Grav
+        // hands a session-less visitor is itself created with an empty key -- so a
+        // bare comparison made a guest the "owner" of any not-yet-created account.
+        // (GHSA-hp5c-hmwq-qjv6)
+        $key = $this->getStorageKey();
+        if ($key !== '' && $user instanceof self && $user->getStorageKey() === $key) {
+            // This rule answers without calling authorize(), so it has to hold the same
+            // preconditions. After the password step of a 2FA login the session already
+            // carries this account's user object, but the login is not complete until
+            // the second factor has been given. State is read from the stored account as
+            // well: the session's copy may predate the account being disabled.
+            if ($this->getProperty('state', 'enabled') !== 'enabled' || $user->getProperty('state', 'enabled') !== 'enabled') {
+                return false;
+            }
+
+            // As in authorize(), the session facts (logged in, past 2FA) apply to the
+            // session user only; a user passed in explicitly is tested as-is.
+            if ($isMe && (!$user->getProperty('authenticated') || !$user->getProperty('authorized'))) {
+                return false;
+            }
+
             // User cannot delete his own account, otherwise he has full access.
             return $action !== 'delete';
         }
 
+        // Managing user accounts does not reach the super-admin tier: an account that
+        // is not super itself may not create, update or delete one that is, whatever
+        // rule grants it user management. Otherwise it could reset the super-admin's
+        // password and sign in as them. The API, the classic admin and the generic
+        // Flex API all hold this line; this is the same guard for Flex form saves.
+        if (in_array($action, ['create', 'update', 'delete'], true)
+            && $this->hasSuperAccess()
+            && !$this->actorHasSuperAccess($user, $isMe)
+        ) {
+            return false;
+        }
+
         return parent::isAuthorizedOverride($user, $action, $scope, $isMe);
+    }
+
+    /**
+     * What the account's own ACL says about a rule, without the super-admin fallback that authorize() ends with.
+     *
+     * Returns true or false when the account or one of its groups spells the rule out, null when nobody does.
+     * authorize() answers false for both a denied and an unset rule, so this is how a caller tells them apart.
+     * It asks the same questions authorize() asks, in the same order and with the same scope handling, but it
+     * does not look at the account state or the session: those decide the answer of authorize() itself.
+     *
+     * @param string $action
+     * @param string|null $scope
+     * @return bool|null
+     */
+    public function authorizeExplicit(string $action, ?string $scope = null): ?bool
+    {
+        if ($scope === 'test') {
+            $scope = null;
+        }
+
+        $authorizeCallable = static::$authorizeCallable;
+        if ($authorizeCallable instanceof Closure) {
+            $callable = $authorizeCallable->bindTo($this, $this);
+            $authorized = $callable($action, $scope);
+            if (is_bool($authorized)) {
+                return $authorized;
+            }
+        }
+
+        $access = $this->getAccess();
+        $authorized = $access->authorize($action, $scope);
+        if (is_bool($authorized)) {
+            return $authorized;
+        }
+
+        $authorized = $this->getGroups()->authorize($action, $scope, $access->authorize('admin.super') !== false);
+
+        return is_bool($authorized) ? $authorized : null;
+    }
+
+    /**
+     * Whether this account holds super-admin access, through its own access map or
+     * through any of its groups. Read straight from the ACL, not through
+     * authorize(), so it answers for an account loaded from storage whatever its
+     * session or account state.
+     *
+     * Every group is asked on its own, with the `test` scope. The combined answer of
+     * UserGroupCollection::authorize() lets a deny in one group cancel the grant of
+     * another and skips disabled groups, but regular accounts and the API are super as
+     * soon as one group says so, and a disabled group can be enabled again.
+     *
+     * @return bool
+     */
+    protected function hasSuperAccess(): bool
+    {
+        $access = $this->getAccess();
+        $groups = $this->getGroups();
+        foreach (['admin.super', 'api.super'] as $rule) {
+            if ($access->authorize($rule) === true) {
+                return true;
+            }
+
+            foreach ($groups as $group) {
+                if ($group->authorize($rule, 'test') === true) {
+                    return true;
+                }
+            }
+        }
+
+        return $this->hasSuperAccessInEnvironments();
+    }
+
+    /**
+     * Whether a group of this account grants super-admin access in the configuration of any environment.
+     *
+     * The groups above are the ones in user/config/groups.yaml. An environment can define a group of its own, or
+     * give a group other access, in its own config/groups.yaml, and which environment a request runs in depends
+     * on the host name. The account is super if it is in any of them.
+     *
+     * @return bool
+     */
+    protected function hasSuperAccessInEnvironments(): bool
+    {
+        $names = array_filter((array)$this->getProperty('groups'), 'is_string');
+        if (!$names) {
+            return false;
+        }
+
+        $grav = $this->getContainer();
+
+        /** @var Config $config */
+        $config = $grav['config'];
+        $lists = [(array)$config->get('groups')];
+        foreach ($grav['setup']->getEnvironmentPaths() as $path) {
+            $filename = $path . '/config/groups.yaml';
+            if (is_file($filename)) {
+                $file = CompiledYamlFile::instance($filename);
+                $lists[] = (array)$file->content();
+                $file->free();
+            }
+        }
+
+        foreach ($lists as $list) {
+            foreach ($names as $name) {
+                $access = new Access($list[$name]['access'] ?? null);
+                if ($access->authorize('admin.super') === true || $access->authorize('api.super') === true) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether the actor is a super admin. Super-admin access has to be granted by name: a blanket grant of its
+     * parent (`api: true`) does not make the actor a super admin here, as it doesn't in the API. A target's
+     * super-admin access is read with inheritance, see hasSuperAccess(), so the guard errs towards protecting it.
+     *
+     * @param UserInterface $user
+     * @param bool $isMe
+     * @return bool
+     */
+    protected function actorHasSuperAccess(UserInterface $user, bool $isMe): bool
+    {
+        $scope = $isMe ? null : 'test';
+        foreach (['admin.super', 'api.super'] as $rule) {
+            if ($user->authorize($rule, $scope) === true && Access::isGrantedExplicitly($user, $rule)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether saving this object would land on another account: on its record in
+     * the storage, or on its username in the index.
+     *
+     * The object key does not answer that. It is the username when the object comes
+     * from $grav['accounts']->load(), but a Flex form creates the object with an
+     * empty key and fills `username` from the submission -- and the storage names
+     * the record after its key field (`username` in file storage) whenever the row
+     * has one, not after the key it was handed. So look at the key the storage is
+     * going to write, and compare it with the record this object was loaded from.
+     *
+     * @return bool
+     */
+    protected function isUsernameTaken(): bool
+    {
+        $directory = $this->getFlexDirectory();
+        $storage = $directory->getStorage();
+        $normalize = static fn($key): string => method_exists($storage, 'normalizeKey') ? $storage->normalizeKey((string)$key) : (string)$key;
+
+        // The record this object was loaded from comes from the meta data, as
+        // `storage_key` is a property which can be set from the outside.
+        $oldKey = (string)($this->getMetaData()['storage_key'] ?? '');
+
+        // getElement() reads what goes into the row. getProperty('storage_key')
+        // would lazy load the property first, losing the key set by setStorageKey().
+        $newKey = $normalize($this->getElement($storage->getKeyField()) ?? $this->getStorageKey());
+        if ($newKey !== '' && $newKey !== $normalize($oldKey) && $storage->hasKey($newKey)) {
+            return true;
+        }
+
+        // Folder storage does not have the username in its key, but accounts are still
+        // looked up by it: a second record with the same username would shadow the
+        // first one. The index can be stale, so make sure the record is still there.
+        $owner = (string)($directory->getIndex()->getMetaData($normalize($this->getElement('username')))['storage_key'] ?? '');
+
+        return $owner !== '' && $normalize($owner) !== $normalize($oldKey) && $storage->hasKey($owner);
+    }
+
+    /**
+     * {@inheritdoc}
+     *
+     * The password hash and the session flags are never taken from submitted data.
+     * The account blueprint does not declare them, and its loose validation passes
+     * undeclared keys through, so a form save could otherwise write a hash of the
+     * submitter's choosing. A new password goes through `password`, which save()
+     * hashes. Neither is the storage key: it says which account this object is,
+     * both to save() and to the own-account rule in isAuthorizedOverride().
+     *
+     * The avatar file list is not taken from submitted data either. Each entry is
+     * keyed by the path of its file, and that path is used on the filesystem later
+     * (getAvatarFile(), whoever removes the avatar), so a submitted entry could
+     * point at any file. New entries only come from the uploads in $files, where
+     * setUpdatedMedia() builds the path itself. Submitted data can keep or remove
+     * the entries the account already has, which is all a form does with the list
+     * it was given.
+     */
+    public function update(array $data, array $files = [])
+    {
+        unset($data['hashed_password'], $data['authenticated'], $data['authorized'], $data['storage_key']);
+
+        foreach (array_keys($data) as $key) {
+            // Flat keys would be expanded into the list by setNestedProperty().
+            if (str_starts_with((string)$key, 'avatar.')) {
+                unset($data[$key]);
+            }
+        }
+        if (is_array($data['avatar'] ?? null)) {
+            // Keep the entries as they are stored: `name` and `path` are not the submitter's to change.
+            $avatar = $this->getProperty('avatar');
+            $data['avatar'] = is_array($avatar) ? array_intersect_key($avatar, $data['avatar']) : [];
+        }
+
+        return parent::update($data, $files);
     }
 
     /**
@@ -873,6 +1181,9 @@ class UserObject extends FlexObject implements UserInterface, Countable
 
         $filesystem = Filesystem::getInstance(false);
 
+        // Find out if the account has a folder of its own: it sets $this->_loadMedia.
+        $this->getMediaFolder();
+
         $list = [];
         $list_original = [];
         foreach ($files as $field => $group) {
@@ -884,6 +1195,26 @@ class UserObject extends FlexObject implements UserInterface, Countable
 
             // Load settings for the field.
             $settings = $this->getMediaFieldSettings($field);
+
+            // Files are not filtered by the blueprint like form data: skip fields which are disabled or
+            // ignored (e.g. guarded by `security@`).
+            if (!empty($settings['disabled']) || !empty($settings['validate']['ignore'])) {
+                continue;
+            }
+
+            // The permission to save the account covers the files in its own folder only. An account which is
+            // stored as a file has no such folder and keeps its avatar in a folder which all the accounts share:
+            // an upload never replaces a file there, and a removed file is only taken out of the file list.
+            $shared = !$this->isOwnMediaDestination($settings);
+            if ($shared) {
+                // Only media fields have files, which are saved in the shared folder.
+                if (empty($settings['media_field'])) {
+                    continue;
+                }
+
+                $settings['avoid_overwriting'] = true;
+            }
+
             foreach ($group as $filename => $file) {
                 if ($file) {
                     // File upload.
@@ -900,6 +1231,13 @@ class UserObject extends FlexObject implements UserInterface, Countable
                 if ($file) {
                     // Check file upload against media limits (except for max size).
                     $filename = $media->checkUploadedFile($file, $filename, ['filesize' => 0] + $settings);
+                } else {
+                    // The name of a deleted file has to be a plain filename, like an upload: deleteFile()
+                    // follows sub-folders (`original/` is added when saving).
+                    $filename = (string)$filename;
+                    if (!Utils::checkFilename($filename)) {
+                        throw new RuntimeException('File could not be deleted: Bad filename', 400);
+                    }
                 }
 
                 $self = $settings['self'];
@@ -925,7 +1263,14 @@ class UserObject extends FlexObject implements UserInterface, Countable
                 // Calculate path without the retina scaling factor.
                 $realpath = $filesystem->pathname($filepath) . str_replace(['@3x', '@2x'], '', Utils::basename($filepath));
 
-                $list[$filename] = [$file, $settings];
+                if ($file || !$shared) {
+                    $list[$filename] = [$file, $settings];
+                }
+
+                // Only media fields keep a file list in the object; other field names are not object properties.
+                if (empty($settings['media_field'])) {
+                    continue;
+                }
 
                 $path = str_replace('.', "\n", $field);
                 if (null !== $data) {
@@ -991,6 +1336,20 @@ class UserObject extends FlexObject implements UserInterface, Countable
 
         $this->setUpdatedMedia([]);
         $this->clearMediaCache();
+    }
+
+    /**
+     * toArray() together with the secret fields which toArray() leaves out.
+     *
+     * For the methods which validate or rebuild the account from toArray(): a password which
+     * has been set, but not yet hashed by save(), still has to pass the blueprint and to reach
+     * save(), and the account has to keep its other credentials and tokens.
+     *
+     * @return array
+     */
+    protected function toArrayWithSecrets(): array
+    {
+        return $this->toArray() + array_intersect_key($this->getElements(), array_flip(static::SECRET_FIELDS));
     }
 
     /**

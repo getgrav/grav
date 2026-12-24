@@ -39,6 +39,9 @@ trait AssetUtilsTrait
     /** @var string */
     protected $base_url;
 
+    /** @var bool Set when a remote asset could not be downloaded (the underscore keeps it out of the asset's elements) */
+    protected $_remote_fetch_failed = false;
+
     /**
      * Determine whether a link is local or remote.
      * Understands both "http://" and "https://" as well as protocol agnostic links "//"
@@ -48,9 +51,10 @@ trait AssetUtilsTrait
      */
     public static function isRemoteLink($link)
     {
-        $base = Grav::instance()['uri']->rootUrl(true);
+        $base = rtrim(Grav::instance()['uri']->rootUrl(true), '/') . '/';
 
-        // Sanity check for local URLs with absolute URL's enabled
+        // Sanity check for local URLs with absolute URL's enabled. The root comes from the
+        // request Host, so it has to end on a path separator: `https://w` is not `https://www.google.com`.
         if (Utils::startsWith($link, $base)) {
             return false;
         }
@@ -91,8 +95,7 @@ trait AssetUtilsTrait
                 $link = GRAV_ROOT . '/' . $relative_path;
             }
 
-            // TODO: looks like this is not being used.
-            $file = $this->fetch_command instanceof Closure ? @$this->fetch_command->__invoke($link) : @file_get_contents($link);
+            $file = $this->fetchAssetContents($link, $local);
 
             // No file found, skip it...
             if ($file === false) {
@@ -126,24 +129,97 @@ trait AssetUtilsTrait
     }
 
     /**
-     * Moves @import statements to the top of the file per the CSS specification
+     * Read the content of an asset, either a local file or a remote URL.
+     *
+     * Remote URLs get a short timeout (`system.assets.pipeline_remote_timeout`, 5 seconds by
+     * default). Without one, a CDN that stops responding holds the request open until PHP's
+     * max_execution_time ends it, and the page fails with it.
+     *
+     * @param string $link
+     * @param bool $local
+     * @return string|false
+     */
+    protected function fetchAssetContents(string $link, bool $local)
+    {
+        // A local asset is only ever a stylesheet or script below the Grav root. The link is
+        // built from the asset URL, which a template may have assembled from stored values,
+        // and PHP resolves `..` lexically, even through folders that do not exist.
+        if ($local) {
+            $link = Utils::normalizePath($link);
+            $root = rtrim(Utils::normalizePath(GRAV_ROOT), '/') . '/';
+            $extension = strtolower(pathinfo($link, PATHINFO_EXTENSION));
+            if (!str_starts_with($link, $root) || !in_array($extension, ['css', 'js', 'mjs'], true)) {
+                return false;
+            }
+        }
+
+        if ($this->fetch_command instanceof Closure) {
+            $file = @$this->fetch_command->__invoke($link);
+        } elseif ($local) {
+            $file = @file_get_contents($link);
+        } else {
+            $timeout = (float) Grav::instance()['config']->get('system.assets.pipeline_remote_timeout', 5);
+            $context = stream_context_create(['http' => ['timeout' => $timeout > 0 ? $timeout : 5]]);
+            $file = @file_get_contents($link, false, $context);
+        }
+
+        if ($file === false && !$local) {
+            $this->_remote_fetch_failed = true;
+            Grav::instance()['log']->warning("Assets: could not download remote asset '{$link}' for the pipeline");
+        }
+
+        return $file;
+    }
+
+    /**
+     * Moves @import statements to the top of the file per the CSS specification, and keeps a
+     * single @charset in front of them.
+     *
+     * The buffer is scanned for strings and comments as well, so an @import written inside a
+     * string or a comment is left where it is, and an @import only ever runs to its own `;`.
+     * It never reaches across a `{`, a `}` or into the next rule, which matters once the files
+     * have been minified onto one line each. Quoted, url() and unquoted url() forms are all
+     * understood, with or without a media query, layer() or supports() after them. Only the
+     * first @charset is kept, because anywhere but the very start of a stylesheet it's invalid.
      *
      * @param  string $file the file containing the combined CSS files
-     * @return string       the modified file with any @imports at the top of the file
+     * @return string       the modified file with any @charset and @imports at the top of the file
      */
     protected function moveImports($file)
     {
-        $regex = '{@import.*?["\']([^"\']+)["\'].*?;}';
+        // Possessive runs, so a long string or comment costs PCRE no stack per character.
+        $string = '"(?:[^"\\\\\r\n]++|\\\\(?:\r\n|.))*+"|\'(?:[^\'\\\\\r\n]++|\\\\(?:\r\n|.))*+\'';
+        $regex = '~(' . $string . '|/\*[^*]*+(?:\*(?!/)[^*]*+)*+\*/)'
+            . '|(@charset\s*(?:' . $string . ')\s*;)'
+            . '|(@import\s*(?:url\(\s*(?:' . $string . '|[^)"\'\s]*+)\s*\)|' . $string . ')(?:' . $string . '|[^;{}"\']++)*+;)~is';
 
+        $charset = null;
         $imports = [];
 
-        $file = (string)preg_replace_callback($regex, static function ($matches) use (&$imports) {
-            $imports[] = $matches[0];
+        $result = preg_replace_callback($regex, static function ($matches) use (&$charset, &$imports) {
+            if (($matches[2] ?? '') !== '') {
+                $charset ??= $matches[2];
+            } elseif (($matches[3] ?? '') !== '') {
+                $imports[] = trim($matches[3]);
+            } else {
+                // A string or a comment: leave it untouched.
+                return $matches[0];
+            }
 
             return '';
-        }, $file);
+        }, (string) $file);
 
-        return implode("\n", $imports) . "\n\n" . $file;
+        // On a PCRE failure leave the buffer as it was rather than lose it.
+        if ($result === null) {
+            return (string) $file;
+        }
+
+        $head = $imports;
+        if ($charset !== null) {
+            array_unshift($head, $charset);
+        }
+
+        return implode("\n", $head) . "\n\n" . $result;
     }
 
     /**
@@ -159,6 +235,12 @@ trait AssetUtilsTrait
 
         foreach ($this->attributes as $key => $value) {
             if ($value === null) {
+                continue;
+            }
+
+            // `loading` is Grav's own option: async and defer render as boolean attributes, but
+            // inline only picks how the asset is output and is not an HTML attribute.
+            if ($key === 'loading' && $value === 'inline') {
                 continue;
             }
 

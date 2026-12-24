@@ -117,7 +117,21 @@ class Data implements DataInterface, ArrayAccess, \Countable, JsonSerializable, 
                 throw new RuntimeException('Value ' . $value);
             }
 
-            $value = $this->blueprints()->mergeData($old, $value, $name, $separator);
+            // BlueprintSchema::mergeArrays() only consults rules when a key is an array in
+            // both $old and $value; otherwise every key from $value replaces $old directly.
+            // Skip loading blueprints (which can be expensive on a cold cache) when no key
+            // has an array-array overlap.
+            $hasArrayOverlap = false;
+            foreach ($value as $k => $v) {
+                if (is_array($v) && isset($old[$k]) && is_array($old[$k])) {
+                    $hasArrayOverlap = true;
+                    break;
+                }
+            }
+
+            $value = $hasArrayOverlap
+                ? $this->blueprints()->mergeData($old, $value, $name, $separator)
+                : array_replace($old, $value);
         }
 
         $this->set($name, $value, $separator);

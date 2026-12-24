@@ -2,6 +2,9 @@ title: User Accounts
 description: Manage your User Accounts in Flex.
 type: flex-objects
 
+# Display name of an object in relations (falls back to the list title field, then the key)
+label: '{{ object.fullname }}'
+
 # Extends user account
 extends@:
   type: account
@@ -132,9 +135,6 @@ config:
     avatar:
       type: media
       cardinality: to-one
-#    roles:
-#      type: user-groups
-#      cardinality: to-many
 
 blueprints:
   configure:
@@ -153,3 +153,13 @@ form:
       readonly: false
       validate:
         required: true
+
+    # The account's groups are a relation to user-groups here, in the Flex directory: deleting a group through Flex
+    # takes it off its members. The account form (user/account.yaml) keeps the select that admin editors render.
+    security:
+      fields:
+        groups:
+          type: relation
+          to: user-groups
+          on_delete: nullify
+          inverse: members

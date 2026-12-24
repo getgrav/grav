@@ -64,6 +64,28 @@ class LanguageTest extends \PHPUnit\Framework\TestCase
         self::assertSame($expectedLanguage, $language->getActive());
     }
 
+    public function testLangQueryStripsLanguagePrefixFromRoute(): void
+    {
+        $config = $this->grav['config'];
+        $config->set('system.languages.supported', ['en-us', 'en-gb', 'fr-fr']);
+        $config->set('system.languages.default_lang', 'en-us');
+        $config->set('system.languages.http_accept_language', false);
+        $config->set('system.languages.session_store_active', false);
+
+        $language = new Language($this->grav);
+        unset($this->grav['language']);
+        $this->grav['language'] = $language;
+
+        // ?lang= sets the language, and a language prefix still comes off the route.
+        $_GET = ['lang' => 'en-us'];
+        self::assertSame('/features', $language->setActiveFromUri('/en-gb/features'));
+        self::assertSame('en-us', $language->getActive());
+
+        // Without a prefix the route is left as it is.
+        self::assertSame('/features', $language->setActiveFromUri('/features'));
+        self::assertSame('en-us', $language->getActive());
+    }
+
     public static function providerHttpAcceptLanguageFallback(): array
     {
         return [

@@ -13,6 +13,7 @@ use ArrayAccess;
 use Exception;
 use Grav\Common\Data\Blueprint;
 use Grav\Common\Data\Data;
+use Grav\Common\Data\ValidationException;
 use Grav\Common\Debugger;
 use Grav\Common\Grav;
 use Grav\Common\Inflector;
@@ -24,7 +25,11 @@ use Grav\Framework\ContentBlock\HtmlBlock;
 use Grav\Framework\Flex\Interfaces\FlexAuthorizeInterface;
 use Grav\Framework\Flex\Interfaces\FlexFormInterface;
 use Grav\Framework\Flex\Traits\FlexAuthorizeTrait;
+use Grav\Framework\Flex\Interfaces\FlexCollectionInterface;
+use Grav\Framework\Flex\Interfaces\FlexIndexInterface;
 use Grav\Framework\Flex\Traits\FlexRelatedDirectoryTrait;
+use Grav\Framework\Flex\Traits\FlexRelationshipsTrait;
+use Grav\Framework\Flex\Traits\FlexTranslateTrait;
 use Grav\Framework\Object\Access\NestedArrayAccessTrait;
 use Grav\Framework\Object\Access\NestedPropertyTrait;
 use Grav\Framework\Object\Access\OverloadedPropertyTrait;
@@ -39,6 +44,7 @@ use Twig\Error\LoaderError;
 use Twig\Error\SyntaxError;
 use Twig\Template;
 use Twig\TemplateWrapper;
+use function array_key_exists;
 use function get_class;
 use function in_array;
 use function is_array;
@@ -62,6 +68,8 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
     use NestedArrayAccessTrait;
     use FlexAuthorizeTrait;
     use FlexRelatedDirectoryTrait;
+    use FlexRelationshipsTrait;
+    use FlexTranslateTrait;
     /** @var FlexFormInterface[] */
     private $_forms = [];
     /** @var Blueprint[] */
@@ -131,7 +139,13 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
         }
 
         if ($validate) {
+            // Initialize the blueprint as getBlueprint() does for update(): the directory returns it uninitialized and
+            // `security@`, `scope@`, `flex-*@` and `authorize-*@` would not guard the fields of a new object.
+            // This object has no state yet, so the dynamic fields are resolved against a blank object of its class.
             $blueprint = $this->getFlexDirectory()->getBlueprint();
+            $blueprint->setScope('object');
+            $blueprint->setObject(new static([], $key, $this->_flexDirectory));
+            $blueprint->init();
 
             $blueprint->validate($elements, ['xss_check' => false]);
 
@@ -140,7 +154,22 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
 
         $this->filterElements($elements);
 
+        $this->loadElements($elements, $key);
+    }
+
+    /**
+     * Take the object's elements, as read from the storage or given to the constructor, and remember the translation
+     * overlay they hold as the stored one (see {@see FlexTranslateTrait::mergeStoredTranslationOverlay()}). The
+     * constructor and {@see refresh()} both load through here.
+     *
+     * @param array $elements
+     * @param string|null $key
+     * @return void
+     */
+    private function loadElements(array $elements, $key): void
+    {
         $this->objectConstruct($elements, $key);
+        $this->rememberStoredTranslationOverlay();
     }
 
     /**
@@ -158,8 +187,7 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
      */
     public function getFlexFeatures(): array
     {
-        /** @var array $implements */
-        $implements = class_implements($this);
+        $implements = class_implements($this) ?: [];
 
         $list = [];
         foreach ($implements as $interface) {
@@ -199,6 +227,11 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
      */
     public function refresh(bool $keepMissing = false): bool
     {
+        if ($this->isTranslation()) {
+            // Refresh the base and resolve the language again: the stored row is the base data.
+            return $this->refreshTranslation();
+        }
+
         $key = $this->getStorageKey();
         if ('' === $key) {
             return false;
@@ -227,13 +260,23 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
             if ($meta) {
                 $this->setMetaData($meta);
             }
-            $this->objectConstruct($elements, $newKey);
+            // Properties which have already been loaded into their member variables would keep their old values
+            // and hide the refreshed elements: unload them, so that they are loaded again from the new elements.
+            foreach (array_keys($elements + $this->getArrayElements()) as $property) {
+                $this->unsetObjectProperty((string)$property);
+            }
+            $this->loadElements($elements, $newKey);
 
             if ($current) {
-                // Inject back elements which are missing in the filesystem.
+                // Inject back elements which are missing in the filesystem. The translation overlay is not one of
+                // them: it is stored data only (a translation removed in the storage stays removed).
                 $data = $this->getBlueprint()->flattenData($current);
                 foreach ($data as $property => $value) {
-                    if (!str_contains((string) $property, '.')) {
+                    $property = (string)$property;
+                    if ($property === FlexTranslateConfig::KEY || str_starts_with($property, FlexTranslateConfig::KEY . '.')) {
+                        continue;
+                    }
+                    if (!str_contains($property, '.')) {
                         $this->defProperty($property, $value);
                     } else {
                         $this->defNestedProperty($property, $value);
@@ -264,7 +307,10 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
      */
     public function getCacheKey(): string
     {
-        return $this->hasKey() ? $this->getTypePrefix() . $this->getFlexType() . '.' . $this->getKey() : '';
+        $key = $this->hasKey() ? $this->getTypePrefix() . $this->getFlexType() . '.' . $this->getKey() : '';
+
+        // A translated instance shows other values than its base: it gets a cache key (and rendered output) of its own.
+        return $key !== '' && $this->isTranslation() ? $key . '.' . $this->getLanguage() : $key;
     }
 
     /**
@@ -315,7 +361,7 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
     {
         $key = $this->_meta['flex_key'] ?? null;
 
-        if (!$key && $key = $this->getStorageKey()) {
+        if (!$key && '' !== ($key = $this->getStorageKey())) {
             $key = $this->_flexDirectory->getFlexType() . '.obj:' . $key;
         }
 
@@ -348,7 +394,8 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
     {
         $key = $this->getStorageKey();
 
-        return $key && $this->getFlexDirectory()->getStorage()->hasKey($key);
+        // Empty string means no key: '0' is a key like any other.
+        return '' !== $key && $this->getFlexDirectory()->getStorage()->hasKey($key);
     }
 
     /**
@@ -617,10 +664,9 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
                 ] + $context
             );
 
-            if ($debugger->enabled() &&
-                !($grav['uri']->getContentType() === 'application/json' || $grav['uri']->extension() === 'json')) {
+            if ($debugger->flexRenderHints()) {
                 $name = $this->getKey() . ' (' . $type . ')';
-                $output = "\n<!–– START {$name} object ––>\n{$output}\n<!–– END {$name} object ––>\n";
+                $output = "\n<!-- START {$name} object -->\n{$output}\n<!-- END {$name} object -->\n";
             }
 
             $block->setContent($output);
@@ -652,6 +698,12 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
      */
     public function prepareStorage(): array
     {
+        if ($this->isTranslation()) {
+            // A translated instance is stored as its base: the stored base row with this language's values in its
+            // overlay. Its own elements (shared fields included) are never written as the base data.
+            return $this->buildTranslationBase()->prepareStorage();
+        }
+
         return ['__META' => $this->getMetaData()] + $this->getElements();
     }
 
@@ -661,6 +713,22 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
      */
     public function update(array $data, array $files = [])
     {
+        // Where the object is stored is not the submitter's to choose: the storage key follows from the key field
+        // or from the storage itself, as in PageObject::update() and UserObject::update().
+        unset($data['storage_key'], $data['__META']);
+
+        // The translation overlay is written through translated instances only: neither the whole value nor a dotted
+        // path into it (`_translations.fr`, which update() would set as a nested property) is taken from the data.
+        // The key is reserved in every directory, so this needs no look at the directory or the object.
+        if ($data) {
+            foreach (array_keys($data) as $name) {
+                $name = (string)$name;
+                if ($name === FlexTranslateConfig::KEY || str_starts_with($name, FlexTranslateConfig::KEY . '.')) {
+                    unset($data[$name]);
+                }
+            }
+        }
+
         if ($data) {
             // Get currently stored data.
             $elements = $this->getElements();
@@ -679,12 +747,21 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
             $test = $blueprint->mergeData($elements, $data);
 
             // Validate and filter elements and throw an error if any issues were found.
-            $blueprint->validate($test + ['storage_key' => $this->getStorageKey(), 'timestamp' => $this->getTimestamp()], ['xss_check' => false]);
-            $data = $blueprint->filter($data, true, true);
+            try {
+                $blueprint->validate($test + ['storage_key' => $this->getStorageKey(), 'timestamp' => $this->getTimestamp()], ['xss_check' => false]);
+            } catch (ValidationException $e) {
+                // A translated instance is checked only on the values it writes, see checkTranslatedUpdate().
+                $this->checkTranslatedUpdate($e, $data);
+            }
+            $data = $blueprint->filter($this->withClearedTranslatedValues($data), true, true);
 
             // Finally update the object.
             $flattenData = $blueprint->flattenData($data);
             foreach ($flattenData as $key => $value) {
+                if (!$this->acceptsTranslatedUpdate((string)$key)) {
+                    // A translated instance takes translatable fields only: shared fields are edited in the source language.
+                    continue;
+                }
                 if ($value === null) {
                     $this->unsetNestedProperty($key);
                 } else {
@@ -693,7 +770,9 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
             }
         }
 
-        if ($files && method_exists($this, 'setUpdatedMedia')) {
+        // Media is shared by every language: a translated instance takes no file changes, as it takes no shared
+        // fields, so it never holds files its save() doesn't write. Files are changed in the source language.
+        if ($files && !$this->isTranslation() && method_exists($this, 'setUpdatedMedia')) {
             $this->setUpdatedMedia($files);
         }
 
@@ -706,7 +785,7 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
      */
     public function create(?string $key = null)
     {
-        if ($key) {
+        if (null !== $key && '' !== $key) {
             $this->setStorageKey($key);
         }
 
@@ -733,8 +812,8 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
      */
     public function check(?UserInterface $user = null): void
     {
-        // If user has been provided, check if the user has permissions to save this object.
-        if ($user && !$this->isAuthorized('save', null, $user)) {
+        // Check if the user has permissions to save this object. Like in isAuthorized(), missing user means the active user.
+        if (!$this->isAuthorized('save', null, $user)) {
             throw new \RuntimeException('Forbidden', 403);
         }
     }
@@ -745,36 +824,45 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
      */
     public function save()
     {
+        if ($this->isTranslation()) {
+            // Saves the base object, with this language's changed values in its overlay.
+            return $this->saveTranslation();
+        }
+
         $this->triggerEvent('onBeforeSave');
 
         $storage = $this->getFlexDirectory()->getStorage();
 
-        $storageKey = $this->getStorageKey() ?:  '@@' . spl_object_hash($this);
-
-        $result = $storage->replaceRows([$storageKey => $this->prepareStorage()]);
-
-        if (method_exists($this, 'clearMediaCache')) {
-            $this->clearMediaCache();
+        $storageKey = $this->getStorageKey();
+        if ('' === $storageKey) {
+            $storageKey = '@@' . spl_object_id($this);
         }
 
-        $value = reset($result);
-        $meta = $value['__META'] ?? null;
-        if ($meta) {
-            /** @phpstan-var class-string $indexClass */
-            $indexClass = $this->getFlexDirectory()->getIndexClass();
-            $indexClass::updateObjectMeta($meta, $value, $storage);
-            $this->_meta = $meta;
+        if ($this->needsStoredTranslationOverlay()) {
+            $this->mergeStoredTranslationOverlay($storage->readRows([$storageKey => null])[$storageKey] ?? null);
         }
 
-        if ($value) {
-            $storageKey = $meta['storage_key'] ?? (string)key($result);
-            if ($storageKey !== '') {
-                $this->setStorageKey($storageKey);
+        $row = $this->prepareStorage();
+
+        // A new object must not replace an existing one: being allowed to create is not being allowed to update.
+        // The storage names the row after its key field whenever the row has one, so that is the key to check.
+        if (!isset($row['__META']['storage_key'])) {
+            $newKey = (string)($row[$storage->getKeyField()] ?? $this->getStorageKey());
+            if (method_exists($storage, 'normalizeKey')) {
+                $newKey = $storage->normalizeKey($newKey);
             }
-
-            $newKey = $meta['key'] ?? ($this->hasKey() ? $this->getKey() : null);
-            $this->setKey($newKey ?? $storageKey);
+            if ($newKey !== '' && $storage->hasKey($newKey)) {
+                throw new RuntimeException('Cannot create new object (Already exists)');
+            }
+            // Tells a storage that can create atomically (a database) to insert rather than overwrite, so a create
+            // that races another one with the same key fails instead of replacing it. File storages ignore it.
+            $row['__META']['create'] = true;
         }
+
+        $result = $storage->replaceRows([$storageKey => $row]);
+
+        $this->storageWritten($result);
+        $this->rememberStoredTranslationOverlay();
 
         // FIXME: For some reason locator caching isn't cleared for the file, investigate!
         $locator = Grav::instance()['locator'];
@@ -803,13 +891,130 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
     }
 
     /**
+     * Save stored objects of one directory with a single storage write, as {@see save()} saves one: each object's
+     * `onBeforeSave` and `onAfterSave` fire, and its metadata, key and media are brought up to date. The index is
+     * reloaded once (or marked for reload while the directory defers it), also when the write fails part way.
+     *
+     * @param FlexDirectory $directory
+     * @param FlexObject[] $objects Objects of the directory that are already stored (their metadata has a storage
+     *                              key) and that {@see save()} saves: no class with its own save().
+     * @return void
+     * @internal Use {@see FlexDirectory::saveObjects()}.
+     */
+    public static function saveStoredObjects(FlexDirectory $directory, array $objects): void
+    {
+        if (!$objects) {
+            return;
+        }
+
+        $storage = $directory->getStorage();
+        $rows = [];
+        $overlays = [];
+        foreach ($objects as $object) {
+            $object->triggerEvent('onBeforeSave');
+            if ($object->needsStoredTranslationOverlay()) {
+                $overlays[$object->getStorageKey()] = null;
+            }
+        }
+        // One read for the stored overlays, see mergeStoredTranslationOverlay().
+        $stored = $overlays ? $storage->readRows($overlays) : [];
+        foreach ($objects as $object) {
+            $storageKey = $object->getStorageKey();
+            if (array_key_exists($storageKey, $overlays)) {
+                $object->mergeStoredTranslationOverlay($stored[$storageKey] ?? null);
+            }
+            $rows[$storageKey] = $object->prepareStorage();
+        }
+
+        // The storage writes row by row: when it fails part way, the rows before are stored. So the index and the
+        // caches are rebuilt whatever happens from here on.
+        try {
+            $result = $storage->replaceRows($rows);
+
+            foreach ($objects as $object) {
+                $storageKey = $object->getStorageKey();
+                $object->storageWritten(array_key_exists($storageKey, $result) ? [$storageKey => $result[$storageKey]] : []);
+                $object->rememberStoredTranslationOverlay();
+            }
+
+            Grav::instance()['locator']->clearCache();
+
+            foreach ($objects as $object) {
+                if (method_exists($object, 'saveUpdatedMedia')) {
+                    $object->saveUpdatedMedia();
+                }
+            }
+        } finally {
+            Grav::instance()['locator']->clearCache();
+            try {
+                $directory->reloadIndex();
+                foreach ($objects as $object) {
+                    if (method_exists($object, 'clearMediaCache')) {
+                        $object->clearMediaCache();
+                    }
+                }
+            } catch (Exception $e) {
+                /** @var Debugger $debugger */
+                $debugger = Grav::instance()['debugger'];
+                $debugger->addException($e);
+            }
+        }
+
+        foreach ($objects as $object) {
+            $object->triggerEvent('onAfterSave');
+        }
+    }
+
+    /**
+     * Take what the storage answered for this object's row: its metadata, storage key and key.
+     *
+     * @param array $result `[storage key => row]` as the storage returned it.
+     * @return void
+     */
+    private function storageWritten(array $result): void
+    {
+        if (method_exists($this, 'clearMediaCache')) {
+            $this->clearMediaCache();
+        }
+
+        $value = reset($result);
+        $meta = $value['__META'] ?? null;
+        if ($meta) {
+            /** @phpstan-var class-string $indexClass */
+            $indexClass = $this->getFlexDirectory()->getIndexClass();
+            $indexClass::updateObjectMeta($meta, $value, $this->getFlexDirectory()->getStorage());
+            $this->_meta = $meta;
+        }
+
+        if ($value) {
+            $storageKey = $meta['storage_key'] ?? (string)key($result);
+            if ($storageKey !== '') {
+                $this->setStorageKey($storageKey);
+            }
+
+            $newKey = $meta['key'] ?? ($this->hasKey() ? $this->getKey() : null);
+            $this->setKey($newKey ?? $storageKey);
+        }
+    }
+
+    /**
      * {@inheritdoc}
      * @see FlexObjectInterface::delete()
      */
     public function delete()
     {
+        if ($this->isTranslation()) {
+            throw new RuntimeException(sprintf('Flex: a translated %s object can not be deleted: delete its base object, or remove the translation with removeTranslation()', $this->getFlexType()));
+        }
+
         if (!$this->exists()) {
             return $this;
+        }
+
+        // Relations first: throws before anything is written when a `restrict` relation blocks the delete, clears
+        // `nullify` references and deletes `cascade` children. A cascade of a running plan was planned already.
+        if (!FlexDeletePlan::isRunning($this)) {
+            FlexDeletePlan::create($this)->execute();
         }
 
         $this->triggerEvent('onBeforeDelete');
@@ -832,6 +1037,128 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
         $this->triggerEvent('onAfterDelete');
 
         return $this;
+    }
+
+    /**
+     * Identifiers for a relation, used by {@see getRelationships()}: one `FlexIdentifier` (or null) for a single
+     * relation, a list in stored order for a multiple one.
+     *
+     * @param string $name
+     * @return FlexIdentifier|FlexIdentifier[]|null
+     * @internal
+     */
+    public function initRelationship(string $name)
+    {
+        $relation = $this->getFlexDirectory()->getRelation($name);
+        if (null === $relation) {
+            throw new \InvalidArgumentException(sprintf('%s: Relationship %s does not exist', $this->getFlexType(), $name));
+        }
+
+        $list = [];
+        foreach ($this->getRelationKeys($name) as $key) {
+            $list[] = new FlexIdentifier($key, $relation->targetType, 'key');
+        }
+
+        return $relation->multiple ? $list : ($list[0] ?? null);
+    }
+
+    /**
+     * Keys a relation field of this object holds, in stored order.
+     *
+     * @param string $name Relation name (the dotted field name).
+     * @return string[]
+     */
+    public function getRelationKeys(string $name): array
+    {
+        $relation = $this->getRelationOrFail($name);
+
+        return FlexRelation::keysFromValue($this->getNestedProperty($relation->field), $relation->multiple);
+    }
+
+    /**
+     * The object a relation field points at (single relation), or the objects in stored order (multiple relation).
+     * Missing keys are skipped. All keys are loaded in one batch; after `preloadRelated()` on a collection this reads
+     * from memory. Outside the admin the target directory's `site.filter`s apply, as in `getCollection()`.
+     *
+     * Permissions are not checked here, as with `$directory->getObject()`: PHP and Twig are trusted code.
+     *
+     * @param string $name Relation name (the dotted field name).
+     * @return FlexObjectInterface|FlexCollectionInterface|null
+     */
+    public function related(string $name)
+    {
+        $relation = $this->getRelationOrFail($name);
+        $keys = $this->getRelationKeys($name);
+
+        /** @var Flex $flex */
+        $flex = Grav::instance()['flex'];
+        $target = $flex->getDirectory($relation->targetType);
+        if (null === $target) {
+            return null;
+        }
+        if (!$keys) {
+            // Nothing to resolve: the target index isn't touched.
+            return $relation->multiple ? $target->createCollection([], 'key') : null;
+        }
+
+        $collection = $target->getCollection($keys, 'key');
+        if ($collection instanceof FlexIndexInterface) {
+            $collection = $collection->getCollection();
+        }
+        // Keep the stored order whatever the site filters did.
+        $collection = $collection->select($keys);
+
+        if (!$relation->multiple) {
+            return $keys ? $collection->get($keys[0]) : null;
+        }
+
+        return $collection;
+    }
+
+    /**
+     * The objects pointing at this one through a reverse relation, read from the source index (no objects are
+     * loaded when the field is an index field), or found by the source storage when it answers queries itself. Outside the admin the source directory's `site.filter`s apply.
+     *
+     * @param string $inverse Inverse name: the relation's `inverse`, by default the source type (`books`).
+     * @return FlexIndexInterface
+     */
+    public function referencedBy(string $inverse): FlexIndexInterface
+    {
+        /** @var Flex $flex */
+        $flex = Grav::instance()['flex'];
+        $relations = $flex->getInverseRelations($this->getFlexType());
+        $relation = $relations[$inverse] ?? null;
+        $source = $relation ? $flex->getDirectory($relation->sourceType) : null;
+        if (null === $relation || null === $source) {
+            throw new \InvalidArgumentException(sprintf('%s: No relation "%s" points at this type; valid names: %s', $this->getFlexType(), $inverse, $relations ? implode(', ', array_keys($relations)) : 'none'));
+        }
+
+        // A queryable storage (a database) finds them itself; otherwise, or when it can't answer, the source index.
+        $index = $source->queryIndex(new FlexStorageQuery([['field' => $relation->field, 'op' => 'eq', 'value' => (string)$this->getKey()]]))
+            ?? $source->getIndex()->filterBy([$relation->field => $this->getKey()]);
+        if (!Utils::isAdminPlugin()) {
+            foreach ((array)$source->getConfig('site.filter', []) as $filter) {
+                $index = $index->{$filter}();
+            }
+        }
+
+        return $index->getIndex();
+    }
+
+    /**
+     * @param string $name
+     * @return FlexRelation
+     */
+    protected function getRelationOrFail(string $name): FlexRelation
+    {
+        $directory = $this->getFlexDirectory();
+        $relation = $directory->getRelation($name);
+        if (null === $relation) {
+            $names = array_keys($directory->getRelations());
+            throw new \InvalidArgumentException(sprintf('%s: Relation "%s" does not exist; valid names: %s', $this->getFlexType(), $name, $names ? implode(', ', $names) : 'none'));
+        }
+
+        return $relation;
     }
 
     /**
@@ -995,12 +1322,19 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
      */
     protected function doSerialize(): array
     {
-        return [
+        $serialized = [
             'type' => $this->getFlexType(),
             'key' => $this->getKey(),
             'elements' => $this->getElements(),
             'storage' => $this->getMetaData()
         ];
+
+        $translation = $this->serializeTranslation();
+        if (null !== $translation) {
+            $serialized['translation'] = $translation;
+        }
+
+        return $serialized;
     }
 
     /**
@@ -1027,6 +1361,8 @@ class FlexObject implements FlexObjectInterface, FlexAuthorizeInterface, \String
         $this->setMetaData($serialized['storage']);
         $this->setKey($serialized['key']);
         $this->setElements($serialized['elements']);
+        $this->unserializeTranslation($serialized['translation'] ?? null);
+        $this->rememberStoredTranslationOverlay();
     }
 
     /**

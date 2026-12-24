@@ -12,6 +12,7 @@ namespace Grav\Common\Service;
 use Grav\Common\Config\Config;
 use Grav\Common\Grav;
 use Grav\Common\Language\Language;
+use Grav\Common\Page\Markdown\MarkdownOutput;
 use Grav\Common\Page\Page;
 use Grav\Common\Page\Pages;
 use Grav\Common\Uri;
@@ -33,6 +34,7 @@ class PagesServiceProvider implements ServiceProviderInterface
     public function register(Container $container)
     {
         $container['pages'] = fn(Grav $grav) => new Pages($grav);
+        $container['markdown_output'] = fn(Grav $grav) => new MarkdownOutput($grav);
 
         if (defined('GRAV_CLI')) {
             $container['page'] = static function (Grav $grav) {
@@ -57,8 +59,25 @@ class PagesServiceProvider implements ServiceProviderInterface
             /** @var Uri $uri */
             $uri = $grav['uri'];
 
-            $path = $uri->path() ? urldecode($uri->path()) : '/'; // Don't trim to support trailing slash default routes
-            $page = $pages->dispatch($path);
+            // `Pages::find()`, behind both `dispatch()` and `fallbackUrl()`, decodes
+            // the route it is given, so hand it `Uri::path()` as is: the route is
+            // decoded once, and plugins resolving `Uri::path()` find the same page.
+            // The decoded copy is what the default-route redirect compares below.
+            $encodedPath = $uri->path() ?: '/'; // Don't trim to support trailing slash default routes
+            $path = urldecode($encodedPath);
+            $page = $pages->dispatch($encodedPath);
+
+            // Runs before the found/not-found branch below so it covers the 404
+            // fallback and media fallback requests too (#3703). The host guard
+            // keeps an undetermined hostname from building `https:///path` (#3702).
+            if ($config->get('system.force_ssl')) {
+                $scheme = $uri->scheme(true);
+                $host = $uri->host();
+                if ($scheme !== 'https' && $host) {
+                    $url = 'https://' . $host . $uri->uri();
+                    $grav->redirect($url);
+                }
+            }
 
             // Redirection tests
             if ($page) {
@@ -67,15 +86,9 @@ class PagesServiceProvider implements ServiceProviderInterface
                     $grav['debugger']->enabled(false);
                 }
 
-                if ($config->get('system.force_ssl')) {
-                    $scheme = $uri->scheme(true);
-                    if ($scheme !== 'https') {
-                        $url = 'https://' . $uri->host() . $uri->uri();
-                        $grav->redirect($url);
-                    }
-                }
-
-                $route = $page->route();
+                // A page that is not routable (unpublished, scheduled, expired) is replaced
+                // by the 404 page below, so it has no canonical route to redirect to.
+                $route = $page->routable() ? $page->route() : null;
                 if ($route && \in_array($uri->method(), ['GET', 'HEAD'], true)) {
                     $pageExtension = $page->urlExtension();
                     $url = $pages->route($route) . $pageExtension;
@@ -110,7 +123,10 @@ class PagesServiceProvider implements ServiceProviderInterface
                         $uriExtension = $uri->extension();
                         $uriExtension = null !== $uriExtension ? '.' . $uriExtension : '';
 
-                        if ($route !== $path || ($pageExtension !== $uriExtension
+                        // `/index.<ext>` is how the home page is addressed in a format.
+                        $requested = $path === '/index' && $uriExtension !== '' && $page->home() ? '/' : $path;
+
+                        if ($route !== $requested || ($pageExtension !== $uriExtension
                                 && \in_array($pageExtension, ['', '.htm', '.html'], true)
                                 && \in_array($uriExtension, ['', '.htm', '.html'], true))) {
                             $grav->redirect($url, $redirectCode);
@@ -122,7 +138,7 @@ class PagesServiceProvider implements ServiceProviderInterface
             // if page is not found, try some fallback stuff
             if (!$page || !$page->routable()) {
                 // Try fallback URL stuff...
-                $page = $grav->fallbackUrl($path);
+                $page = $grav->fallbackUrl($encodedPath);
 
                 if (!$page) {
                     $path = $grav['locator']->findResource('system://pages/notfound.md');

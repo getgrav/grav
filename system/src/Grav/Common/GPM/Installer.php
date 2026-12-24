@@ -12,6 +12,7 @@ namespace Grav\Common\GPM;
 use DirectoryIterator;
 use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
+use Grav\Common\Plugins;
 use Grav\Common\Utils;
 use RuntimeException;
 use ZipArchive;
@@ -99,6 +100,17 @@ class Installer
             return false;
         }
 
+        // Package installs replace a directory or copy a theme in place. Core's
+        // sophisticated installer has its own ignore list; do not scan user data.
+        $isTheme = !empty($options['theme']) || preg_match('|/themes/[^/]+|ui', $install_path);
+        if (!$options['sophisticated']) {
+            $issue = self::getDestinationIssue($install_path, (bool) $isTheme);
+            if ($issue !== null) {
+                self::$error = $issue;
+                return false;
+            }
+        }
+
         // Create a tmp location
         $tmp_dir = Grav::instance()['locator']->findResource('tmp://', true, true);
         $tmp = $tmp_dir . '/Grav-' . uniqid('', false);
@@ -106,7 +118,7 @@ class Installer
         if (!$extracted) {
             $extracted = self::unZip($zip, $tmp);
             if (!$extracted) {
-                Folder::delete($tmp);
+                self::removeTemp($tmp);
                 return false;
             }
         }
@@ -138,9 +150,6 @@ class Installer
         }
 
         if (!$options['sophisticated']) {
-            $isTheme = $options['theme'] ?? false;
-            // Make sure that themes are always being copied, even if option was not set!
-            $isTheme = $isTheme || preg_match('|/themes/[^/]+|ui', $install_path);
             if ($isTheme) {
                 self::copyInstall($extracted, $install_path);
             } else {
@@ -150,7 +159,7 @@ class Installer
             self::sophisticatedInstall($extracted, $install_path, $options['ignores'], $keepExtracted);
         }
 
-        Folder::delete($tmp);
+        self::removeTemp($tmp);
 
         if (isset($options['is_update']) && $options['is_update'] === true) {
             $method = 'postUpdate';
@@ -208,8 +217,14 @@ class Installer
             }
 
             $totalSize = 0;
+            $roots = [];
             for ($i = 0; $i < $numFiles; $i++) {
                 $entryName = (string) $zip->getNameIndex($i);
+                $segments = array_values(array_filter(preg_split('#[\\\\/]+#', $entryName), static fn ($s) => $s !== '' && $s !== '.'));
+                if ($segments) {
+                    $isDir = count($segments) > 1 || str_ends_with($entryName, '/') || str_ends_with($entryName, '\\');
+                    $roots[$segments[0]] = ($roots[$segments[0]] ?? false) || $isDir;
+                }
                 if (!self::isSafeArchiveEntry($entryName)) {
                     self::$error = self::ZIP_EXTRACT_ERROR;
                     $zip->close();
@@ -263,16 +278,30 @@ class Installer
                 return false;
             }
 
-            $package_folder_name = $zip->getNameIndex(0);
-            if ($package_folder_name === false) {
+            if (!$roots) {
+                $zip->close();
                 throw new \RuntimeException('Bad package file: ' . Utils::basename($zip_file));
             }
-            $package_folder_name = preg_replace('#\./$#', '', $package_folder_name);
             $zip->close();
 
             self::$error = self::OK;
 
-            return $destination . '/' . $package_folder_name;
+            // Zips made on macOS carry a __MACOSX/ folder and dotfiles such as
+            // .DS_Store next to the package; they are not a second top-level entry.
+            $packageRoots = array_filter(
+                $roots,
+                static fn ($name) => $name !== '__MACOSX' && !str_starts_with((string) $name, '.'),
+                ARRAY_FILTER_USE_KEY
+            );
+
+            // A package zipped from inside its own folder has no single top-level directory.
+            if (count($packageRoots) !== 1 || !reset($packageRoots)) {
+                Folder::delete($destination . '/__MACOSX');
+
+                return $destination . '/';
+            }
+
+            return $destination . '/' . key($packageRoots) . '/';
         }
 
         self::$error = self::ZIP_EXTRACT_ERROR;
@@ -467,19 +496,133 @@ class Installer
     }
 
     /**
+     * Move a package into place, swapping out the installed copy if there is one.
+     *
+     * The new copy is first moved into a hidden folder beside the installed one (a slow copy
+     * when tmp/ is on another filesystem, while the site still runs the old copy), then swapped
+     * in with two renames. The swap runs under the maintenance flag and the exclusive plugin
+     * folder lock: new requests get the 503 page, and requests that are already loading plugins
+     * finish first, so no request ever loads plugins with the folder missing or half copied.
+     * If the new copy cannot be moved in, the installed one is put back. A symlinked install
+     * is replaced by the new folder; the folder it pointed to is left alone.
+     *
+     * Where renaming folders can't be trusted (see Folder::renamesAreReliable()), the new files
+     * are copied over the installed copy instead, and files the new version dropped are removed,
+     * under the same flag and lock (getgrav/grav#4457).
+     *
      * @param string            $source_path
      * @param string            $install_path
      * @return bool
      */
     public static function moveInstall($source_path, $install_path)
     {
-        if (file_exists($install_path)) {
-            Folder::delete($install_path);
+        if (!is_link($install_path) && !Folder::renamesAreReliable(dirname($install_path))) {
+            if (!is_dir($source_path)) {
+                throw new RuntimeException('Cannot move non-existing folder.');
+            }
+            self::whileFoldersLocked(static function () use ($source_path, $install_path) {
+                self::mergeInstall($source_path, $install_path);
+            });
+
+            return true;
         }
 
-        Folder::move($source_path, $install_path);
+        $work = dirname($install_path) . DS . '.gpm-' . uniqid('', false);
+        $new = $work . DS . 'new';
+        $old = $work . DS . 'old';
+
+        try {
+            Folder::move($source_path, $new);
+
+            if (!is_link($install_path) && !file_exists($install_path)) {
+                Folder::move($new, $install_path);
+
+                return true;
+            }
+
+            self::whileFoldersLocked(static function () use ($install_path, $new, $old) {
+                if (@rename($install_path, $old)) {
+                    if (!@rename($new, $install_path)) {
+                        Folder::move($old, $install_path);
+
+                        throw new RuntimeException("Could not move the new copy into {$install_path}");
+                    }
+                } elseif (!is_link($install_path)) {
+                    // Windows refuses to rename a folder while a file in it is open: overwrite it in place instead.
+                    self::mergeInstall($new, $install_path);
+                } else {
+                    throw new RuntimeException("Could not replace the symbolic link {$install_path}");
+                }
+            });
+        } finally {
+            // Removes the old copy (only the link, for a symlinked install) and anything left of the new one.
+            static::discard($work);
+        }
 
         return true;
+    }
+
+    /**
+     * Run $callback under the maintenance flag and the exclusive plugin folder lock.
+     *
+     * @param callable $callback
+     * @return void
+     */
+    private static function whileFoldersLocked(callable $callback): void
+    {
+        $flag = GRAV_ROOT . '/.upgrading';
+        $raised = !file_exists($flag) && @file_put_contents($flag, date('Y-m-d H:i:s')) !== false;
+        try {
+            $lock = Plugins::lockFolders(true);
+            try {
+                $callback();
+            } finally {
+                Plugins::unlockFolders($lock);
+            }
+        } finally {
+            if ($raised) {
+                @unlink($flag);
+            }
+            clearstatcache(true);
+        }
+    }
+
+    /**
+     * Delete a temporary folder under tmp/. A folder that can't be removed (an open file, or a
+     * VirtualBox shared folder's stale paths) is logged and left, and never fails the install
+     * that used it (#4457).
+     *
+     * @param string $dir
+     * @return bool
+     */
+    private static function removeTemp(string $dir): bool
+    {
+        try {
+            Folder::delete($dir);
+
+            return true;
+        } catch (\Throwable $e) {
+            try {
+                Grav::instance()['log']->warning('GPM: could not remove temporary folder: ' . $e->getMessage());
+            } catch (\Throwable) {
+            }
+
+            return false;
+        }
+    }
+
+    /**
+     * Delete the staging folder. A leftover hidden folder is skipped when plugins are loaded.
+     *
+     * @param string $work
+     * @return void
+     */
+    protected static function discard(string $work): void
+    {
+        try {
+            Folder::delete($work);
+        } catch (\Throwable) {
+        }
     }
 
     /**
@@ -548,8 +691,7 @@ class Installer
                     }
                 }
             } else {
-                @unlink($path);
-                @copy($file->getPathname(), $path);
+                self::replaceFile($file->getPathname(), $path);
             }
         }
 
@@ -561,6 +703,48 @@ class Installer
         }
 
         return true;
+    }
+
+    /**
+     * Replace a file without deleting the original first, so a failed replace keeps the old copy.
+     *
+     * Unlinking first loses index.php on Windows: the request running the upgrade
+     * holds it open, so the unlink is only pending, the copy onto the pending name
+     * fails, and the file vanishes when the request ends. Kept in step with
+     * Grav\Installer\Install::replaceFile(), which is the copy that runs during a
+     * core upgrade.
+     *
+     * @param string $source
+     * @param string $target
+     * @return bool False when the original was left in place.
+     */
+    public static function replaceFile(string $source, string $target): bool
+    {
+        // Replace a symlink (bin/grav sandbox) with the file itself; never write through it.
+        if (is_link($target)) {
+            $link = readlink($target);
+            @unlink($target);
+            if (@copy($source, $target)) {
+                return true;
+            }
+            if ($link !== false) {
+                @symlink($link, $target);
+            }
+
+            return false;
+        }
+
+        // Write beside the target and rename over it, which swaps it in atomically.
+        $tmp = dirname($target) . DS . '.' . basename($target) . '.' . uniqid('', false) . '.tmp';
+        if (@copy($source, $tmp)) {
+            if (@rename($tmp, $target)) {
+                return true;
+            }
+            @unlink($tmp);
+        }
+
+        // Windows refuses the rename while the target is open; overwriting it in place may still work.
+        return @copy($source, $target);
     }
 
     /**
@@ -665,6 +849,56 @@ class Installer
         }
 
         return $result;
+    }
+
+    /**
+     * Explain why replacing a package would fail before downloading or deleting it.
+     * Symlink targets are never traversed. Theme installs also overwrite files in place.
+     */
+    public static function getDestinationIssue(string $destination, bool $overwriteFiles = false): ?string
+    {
+        clearstatcache();
+        if (is_link($destination)) {
+            return 'Symbolic link: update its target separately.';
+        }
+        if (file_exists($destination) && !is_dir($destination)) {
+            return "Not a directory: {$destination}";
+        }
+
+        $parent = dirname($destination);
+        while (!file_exists($parent) && dirname($parent) !== $parent) {
+            $parent = dirname($parent);
+        }
+        if (!is_dir($parent) || !is_writable($parent) || (PHP_OS_FAMILY !== 'Windows' && !is_executable($parent))) {
+            return "Parent directory is not writable or accessible: {$parent}";
+        }
+        if (!is_dir($destination)) {
+            return null;
+        }
+
+        $directories = [$destination];
+        while ($directories) {
+            $directory = array_pop($directories);
+            if (!is_readable($directory) || !is_writable($directory) || (PHP_OS_FAMILY !== 'Windows' && !is_executable($directory))) {
+                return "Directory is not readable, writable or accessible: {$directory}";
+            }
+            try {
+                foreach (new DirectoryIterator($directory) as $entry) {
+                    if ($entry->isDot() || $entry->isLink()) {
+                        continue;
+                    }
+                    if ($entry->isDir()) {
+                        $directories[] = $entry->getPathname();
+                    } elseif ($overwriteFiles && !$entry->isWritable()) {
+                        return 'File cannot be overwritten: ' . $entry->getPathname();
+                    }
+                }
+            } catch (\UnexpectedValueException $e) {
+                return "Directory cannot be inspected: {$directory}";
+            }
+        }
+
+        return null;
     }
 
     /**

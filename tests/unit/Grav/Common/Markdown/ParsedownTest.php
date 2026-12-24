@@ -669,6 +669,27 @@ class ParsedownTest extends \PHPUnit\Framework\TestCase
         );
     }
 
+    public function testAnchorLinksBehindReverseProxyAbsoluteUrls(): void
+    {
+        // The base URL and the cache key have no port behind a reverse proxy; links follow them.
+        $this->config->set('system.absolute_urls', true);
+        $this->config->set('system.reverse_proxy_setup', true);
+        try {
+            $this->uri->initializeWithURL('http://testing.dev:8080/item2/item2-2')->init();
+
+            self::assertSame(
+                '<p><a href="http://testing.dev/item2/item2-1#foo">Peer Anchor</a></p>',
+                $this->parsedown->text('[Peer Anchor](../item2-1#foo)')
+            );
+            self::assertSame(
+                '<p><a href="http://testing.dev/#foo">Root Anchor</a></p>',
+                $this->parsedown->text('[Root Anchor](/#foo)')
+            );
+        } finally {
+            $this->config->set('system.reverse_proxy_setup', false);
+        }
+    }
+
     public function testAnchorLinksSubDirRelativeUrls(): void
     {
         $this->uri->initializeWithUrlAndRootPath('http://testing.dev/subdir/item2/item2-2', '/subdir')->init();
@@ -1235,6 +1256,269 @@ class ParsedownTest extends \PHPUnit\Framework\TestCase
             '<p><a href="http://testing.dev/subdir/item2/item2-2/missing-file.zip">Non Existent File</a></p>',
             $this->parsedown->text('[Non Existent File](missing-file.zip)')
         );
+    }
+
+    /**
+     * The rendered content is cached under a key made of the site's origin, which a full
+     * `custom_base_url` or `reverse_proxy_setup` takes away from the request. Absolute links
+     * have to carry that origin too, or the Host header of the first request to render a
+     * page decides where its links point for everyone.
+     *
+     * @dataProvider absoluteUrlOriginProvider
+     */
+    public function testAbsoluteUrlsUseSiteOrigin(string $custom_base, bool $reverse_proxy, string $request, string $origin): void
+    {
+        $current_base = $this->config->get('system.custom_base_url');
+        $current_proxy = $this->config->get('system.reverse_proxy_setup');
+        $this->config->set('system.absolute_urls', true);
+        $this->config->set('system.custom_base_url', $custom_base);
+        $this->config->set('system.reverse_proxy_setup', $reverse_proxy);
+
+        try {
+            $this->uri->initializeWithURL($request . '/item2/item2-2')->init();
+
+            self::assertSame($origin, $this->uri->rootUrl(true));
+            self::assertSame(
+                '<p><a href="' . $origin . '/item2/item2-1">Peer Item</a></p>',
+                $this->parsedown->text('[Peer Item](../item2-1)')
+            );
+            self::assertSame(
+                '<p><a href="' . $origin . '/item2/item2-2/no-page">Non Existent Page</a></p>',
+                $this->parsedown->text('[Non Existent Page](no-page)')
+            );
+            self::assertSame(
+                '<p><img src="' . $origin . '/home-missing-image.jpg" alt="" /></p>',
+                $this->parsedown->text('![](/home-missing-image.jpg)')
+            );
+        } finally {
+            $this->config->set('system.custom_base_url', $current_base);
+            $this->config->set('system.reverse_proxy_setup', $current_proxy);
+        }
+    }
+
+    public static function absoluteUrlOriginProvider(): array
+    {
+        return [
+            'request origin by default' => ['', false, 'https://testing.dev:8443', 'https://testing.dev:8443'],
+            'custom base url, other host' => ['http://testing.dev', false, 'https://evil.example:8443', 'http://testing.dev'],
+            'custom base url with port' => ['https://testing.dev:8443', false, 'http://evil.example', 'https://testing.dev:8443'],
+            'reverse proxy, other port' => ['', true, 'http://testing.dev:8443', 'http://testing.dev'],
+        ];
+    }
+
+    /**
+     * An image written with the site's full URL is page media whichever host the request
+     * rendering the page came in on, as that result is cached in the same way.
+     */
+    public function testImagesWithSiteHostAreLocalUnderCustomBaseUrl(): void
+    {
+        $current_base = $this->config->get('system.custom_base_url');
+        $this->config->set('system.custom_base_url', 'http://testing.dev');
+
+        try {
+            $this->uri->initializeWithURL('http://evil.example/item2/item2-2')->init();
+
+            self::assertSame(
+                '<p><img alt="" src="/tests/fake/nested-site/user/pages/02.item2/02.item2-2/sample-image.jpg" /></p>',
+                $this->parsedown->text('![](http://testing.dev/item2/item2-2/sample-image.jpg)')
+            );
+            self::assertSame(
+                '<p><img src="http://evil.example/item2/item2-2/sample-image.jpg" alt="" /></p>',
+                $this->parsedown->text('![](http://evil.example/item2/item2-2/sample-image.jpg)')
+            );
+        } finally {
+            $this->config->set('system.custom_base_url', $current_base);
+        }
+    }
+
+    /**
+     * A pasted image is stored as a base64 data: URI. Its '+' characters were
+     * decoded to spaces, so the image failed to load on the frontend
+     * (getgrav/grav-premium-issues#628).
+     */
+    public function testDataUriImagesAreLeftAsWritten(): void
+    {
+        $this->uri->initializeWithURL('http://testing.dev/item2/item2-2')->init();
+
+        $png = 'data:image/png;base64,iVBORw0KGgo+AAAANSUhEUg/AAA+BAAAAAQ==';
+        self::assertSame(
+            '<p><img src="' . $png . '" alt="pasted" /></p>',
+            $this->parsedown->text('![pasted](' . $png . ')')
+        );
+        self::assertSame(
+            '<p><img src="' . $png . '" alt="" /></p>',
+            $this->parsedown->text('![](<' . $png . '>)')
+        );
+
+        // Percent-encoded SVG keeps its '+' in the media type and its %23,
+        // which decoded to '#' would cut the image off at a fragment.
+        $svg = 'data:image/svg+xml,%3Csvg%20fill=%23f00%3E%3C/svg%3E';
+        self::assertSame(
+            '<p><img src="' . $svg . '" alt="" /></p>',
+            $this->parsedown->text('![](' . $svg . ')')
+        );
+        self::assertSame(
+            '<p><a href="' . $svg . '">svg</a></p>',
+            $this->parsedown->text('[svg](' . $svg . ')')
+        );
+    }
+
+    /**
+     * A '+' in an image path is a literal plus, as it already is for links.
+     */
+    public function testPlusInImagePathIsNotDecodedToASpace(): void
+    {
+        $this->uri->initializeWithURL('http://testing.dev/item2/item2-2')->init();
+
+        self::assertSame(
+            '<p><img src="https://example.com/a+b.png" alt="" /></p>',
+            $this->parsedown->text('![](https://example.com/a+b.png)')
+        );
+        self::assertSame(
+            '<p><img src="/item2/item2-2/missing+image.jpg" alt="" /></p>',
+            $this->parsedown->text('![](missing+image.jpg)')
+        );
+    }
+
+    /**
+     * A literal `,` separates the arguments of a media action, an encoded `%2C` is part
+     * of one argument, and `+` is a space, as in the docs' `sizes` example. The query
+     * used to be decoded whole before it was split, so `%2C` split `sizes` in two and
+     * the second half was dropped. getgrav/grav#4473.
+     */
+    public function testEncodedMediaActionArguments(): void
+    {
+        $this->uri->initializeWithURL('http://testing.dev/item2/item2-2')->init();
+
+        self::assertStringContainsString(
+            ' sizes="(max-width:26em) 100vw, 50vw"',
+            $this->parsedown->text('![](sample-image.jpg?derivatives=320,1600,300&sizes=%28max-width%3A26em%29+100vw%2C+50vw)')
+        );
+        // A `sizes` list written with literal commas, or set in `images.defaults`, is kept whole.
+        self::assertStringContainsString(
+            ' sizes="(max-width:26em) 100vw, 50vw"',
+            $this->parsedown->text('![](sample-image.jpg?derivatives=320,1600,300&sizes=(max-width:26em)+100vw,+50vw)')
+        );
+        // A literal comma still separates the arguments: the attribute name from its value.
+        self::assertStringContainsString(
+            ' title="Hello, world"',
+            $this->parsedown->text('![](sample-image.jpg?attribute=title,Hello%2C+world)')
+        );
+        // A bracketed list is still one array argument.
+        self::assertMatchesRegularExpression(
+            '/srcset="[^"]+360w, [^"]+720w, [^"]+1024w"/',
+            $this->parsedown->text('![](sample-image.jpg?derivatives=[360,720])')
+        );
+        // The query of an image that is not page media is written out as it was given.
+        self::assertSame(
+            '<p><img src="https://example.com/x.png?sig=a%2Bb%26c&amp;w=1" alt="" /></p>',
+            $this->parsedown->text('![](https://example.com/x.png?sig=a%2Bb%26c&w=1)')
+        );
+
+        $this->setImagesDefaults(['derivatives' => '320,1600,300', 'sizes' => '(max-width:26em) 100vw, 50vw']);
+        self::assertStringContainsString(
+            ' sizes="(max-width:26em) 100vw, 50vw"',
+            $this->parsedown->text('![](sample-image.jpg)')
+        );
+    }
+
+    /**
+     * A file name with a `%`, `#` or `?` in it can only be written percent-encoded,
+     * and the encoded form has to stay part of the name: decoding it before the URL
+     * was split read `%23` as a fragment and `%3F` as a query. The URL written out
+     * encodes those characters again, so it names the same file. getgrav/grav#4388.
+     */
+    public function testPercentEncodedReservedCharactersInMediaFileName(): void
+    {
+        $this->uri->initializeWithURL('http://testing.dev/item2/item2-2')->init();
+        $folder = '/tests/fake/nested-site/user/pages/02.item2/02.item2-2/';
+
+        // Page media image `a#b 100%.jpg`, encoded and in angle brackets.
+        self::assertSame(
+            '<p><img alt="" src="' . $folder . 'a%23b%20100%25.jpg" /></p>',
+            $this->parsedown->text('![](a%23b%20100%25.jpg)')
+        );
+        self::assertSame(
+            '<p><img alt="" src="' . $folder . 'a%23b%20100%25.jpg" /></p>',
+            $this->parsedown->text('![](<a%23b 100%25.jpg>)')
+        );
+        // Media actions still apply to it.
+        self::assertMatchesRegularExpression(
+            '|<p><img alt="" src="/images/./././././[0-9a-f]+-ab-100\.jpg" /></p>|',
+            $this->parsedown->text('![](a%23b%20100%25.jpg?resize=10,10)')
+        );
+
+        // Links: the encoded characters stay in the path, a real fragment and query still work.
+        self::assertSame(
+            '<p><a href="/item2/item2-2/Invoice%20%2312%20%3F%20100%25.pdf#page=2">x</a></p>',
+            $this->parsedown->text('[x](Invoice%20%2312%20%3F%20100%25.pdf#page=2)')
+        );
+        self::assertSame(
+            '<p><a href="/item2/item2-2/my%20doc.pdf" target="_blank">x</a></p>',
+            $this->parsedown->text('[x](<my doc.pdf?target=_blank>)')
+        );
+        // A literal `%20` in a name is written `%2520` and stays that.
+        self::assertSame(
+            '<p><a href="/item2/item2-2/100%2520x.pdf">x</a></p>',
+            $this->parsedown->text('[x](100%2520x.pdf)')
+        );
+        // Stream links resolve the decoded name and encode it again.
+        self::assertSame(
+            '<p><a href="/user/pages/02.item2/02.item2-2/a%23b.pdf">x</a></p>',
+            $this->parsedown->text('[x](user://pages/02.item2/02.item2-2/a%23b.pdf)')
+        );
+    }
+
+    public function testTwigTagAsLinkDestination(): void
+    {
+        self::assertSame(
+            '<p><a href="{{ url }}">a</a> <img src="{% x %}" alt="b" /> <a href="{# c #}">d [e]</a></p>',
+            $this->parsedown->text('[a]({{ url }}) ![b]({% x %}) [d [e]]({# c #})')
+        );
+        self::assertSame(
+            '<p><a href="{{ a }}{{ b }}">a</a> <a href="{{' . "\n" . 'c' . "\n" . '}}">b</a></p>',
+            $this->parsedown->text('[a]({{ a }}{{ b }}) [b]({{' . "\n" . 'c' . "\n" . '}})')
+        );
+        self::assertSame(
+            '<p><a href="{{ a }}"><img src="{{ a }}" alt="i" /></a></p>',
+            $this->parsedown->text('[![i]({{ a }})]({{ a }})')
+        );
+        self::assertSame(
+            '<p><a href="{{ u }}">{{ u }}</a> x</p>',
+            $this->parsedown->text('[{{ u }}]({{ u }}) x')
+        );
+    }
+
+    /**
+     * The Twig tag used to be looked for anywhere behind the marker, not only in the link
+     * that starts there, and a later `[label]` was taken for that of a `[` never closed.
+     */
+    public function testLinkStartsAtItsMarker(): void
+    {
+        self::assertSame(
+            '<p>Wow! [x] <a href="/item1">a</a> <a href="{{ u }}">b</a></p>',
+            $this->parsedown->text('Wow! [x] [a](/item1) [b]({{ u }})')
+        );
+        self::assertSame(
+            '<p>[b <a href="/item1">a</a> ![ <a href="/item1">a</a></p>',
+            $this->parsedown->text('[b [a] ![ [a]' . "\n\n" . '[a]: /item1')
+        );
+    }
+
+    /**
+     * The link lookups run at every `!` and `[` of a text, so they must fail fast
+     * instead of searching the whole remainder each time.
+     */
+    public function testLinkLookupFailsFast(): void
+    {
+        $tail = '[' . str_repeat(']({{', 500) . ')';
+
+        $started = microtime(true);
+        $this->parsedown->text(str_repeat('!', 4000) . $tail);
+        $this->parsedown->text(str_repeat('[', 4000) . $tail);
+        $this->parsedown->text(str_repeat('[a]({{', 4000) . ')');
+
+        self::assertLessThan(3, microtime(true) - $started);
     }
 
 

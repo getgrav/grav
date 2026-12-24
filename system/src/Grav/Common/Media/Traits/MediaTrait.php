@@ -87,7 +87,9 @@ trait MediaTrait
             $media = $cache->get($cacheKey);
             if (!$media instanceof MediaCollectionInterface) {
                 $media = new Media($this->getMediaFolder(), $this->getMediaOrder(), $this->_loadMedia);
-                $cache->set($cacheKey, $media);
+                if ($this->isMediaCacheable()) {
+                    $cache->set($cacheKey, $media);
+                }
             }
 
             $this->media = $media;
@@ -104,10 +106,8 @@ trait MediaTrait
      */
     protected function setMedia(MediaCollectionInterface $media)
     {
-        $cache = $this->getMediaCache();
-        $cacheKey = md5('media' . $this->getCacheKey());
-        $cache->set($cacheKey, $media);
-
+        // Kept on this object only. The shared media cache holds what getMedia()
+        // found in the folder, so other requests never see a collection set here.
         $this->media = $media;
 
         return $this;
@@ -133,6 +133,16 @@ trait MediaTrait
         $cache->delete($cacheKey);
 
         $this->freeMedia();
+    }
+
+    /**
+     * Whether a later request can look the media collection up again under getCacheKey().
+     *
+     * @return bool
+     */
+    protected function isMediaCacheable(): bool
+    {
+        return true;
     }
 
     /**

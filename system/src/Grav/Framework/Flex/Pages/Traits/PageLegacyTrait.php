@@ -12,8 +12,11 @@ namespace Grav\Framework\Flex\Pages\Traits;
 use Exception;
 use Grav\Common\Grav;
 use Grav\Common\Page\Collection;
+use Grav\Common\Page\Header;
 use Grav\Common\Page\Interfaces\PageCollectionInterface;
 use Grav\Common\Page\Interfaces\PageInterface;
+use Grav\Common\Page\Markdown\MarkdownOutput;
+use Grav\Common\Page\Page;
 use Grav\Common\Page\Pages;
 use Grav\Common\Utils;
 use Grav\Common\Yaml;
@@ -53,7 +56,7 @@ trait PageLegacyTrait
      *
      * @param  SplFileInfo $file The file information for the .md file that the page represents
      * @param  string|null $extension
-     * @return $this
+     * @return never
      */
     public function init(SplFileInfo $file, $extension = null): never
     {
@@ -152,7 +155,7 @@ trait PageLegacyTrait
         if ($expires > 0) {
             $expires_date = gmdate('D, d M Y H:i:s', time() + $expires) . ' GMT';
             if (!$cache_control) {
-                $headers['Cache-Control'] = 'max-age=' . $expires;
+                $headers['Cache-Control'] = Utils::getCacheControl((int)$expires);
             }
             $headers['Expires'] = $expires_date;
         }
@@ -173,10 +176,19 @@ trait PageLegacyTrait
             $headers['ETag'] = '1';
         }
 
-        // Set Vary: Accept-Encoding header.
+        // Set Vary header.
         $grav = Grav::instance();
+        $vary = [];
         if ($grav['config']->get('system.pages.vary_accept_encoding', false)) {
-            $headers['Vary'] = 'Accept-Encoding';
+            $vary[] = 'Accept-Encoding';
+        }
+        // The format of a URL without a page type extension is negotiated on
+        // `Accept` (see Utils::getPageFormat()), so shared caches must key on it.
+        if (MarkdownOutput::enabled() && !$grav['uri']->isValidExtension($grav['uri']->extension())) {
+            $vary[] = 'Accept';
+        }
+        if ($vary) {
+            $headers['Vary'] = implode(', ', $vary);
         }
 
         return $headers;
@@ -315,7 +327,7 @@ trait PageLegacyTrait
                 throw new RuntimeException('Cannot copy page, parent is of unknown type');
             }
         } else {
-            $parent = $parentStorageKey
+            $parent = '' !== $parentStorageKey
                 ? $this->getFlexDirectory()->getObject($parentStorageKey, 'storage_key')
                 : (method_exists($index, 'getRoot') ? $index->getRoot() : null);
         }
@@ -507,7 +519,12 @@ trait PageLegacyTrait
         return $this->loadHeaderProperty(
             'template',
             $var,
-            fn($value) => trim($value ?? (($this->isModule() ? 'modular/' : '') . str_replace($this->extension(), '', $this->name())))
+            function ($value) {
+                $value = trim($value ?? '');
+
+                // An empty template is a missing one, just like in Page::template(): the template names the page file.
+                return $value !== '' ? $value : trim(($this->isModule() ? 'modular/' : '') . str_replace($this->extension(), '', $this->name()));
+            }
         );
     }
 
@@ -523,7 +540,12 @@ trait PageLegacyTrait
         return $this->loadHeaderProperty(
             'template_format',
             $var,
-            fn($value) => ltrim((string) ($value ?? $this->getNestedProperty('header.append_url_extension') ?: Utils::getPageFormat()), '.')
+            function ($value) {
+                $value ??= $this->getNestedProperty('header.append_url_extension');
+
+                // Only a scalar can name a format; a list or map falls back to the format of the request.
+                return ltrim((string) (is_scalar($value) && $value ? $value : Utils::getPageFormat()), '.');
+            }
         );
     }
 
@@ -612,7 +634,8 @@ trait PageLegacyTrait
     public function metadata($var = null): array
     {
         if ($var !== null) {
-            $this->_metadata = (array)$var;
+            // Plain data only: an `(array)` cast would list an object's private and protected properties.
+            $this->_metadata = Page::escapeMetadata((array)Header::plainData($var));
         }
 
         // if not metadata yet, process it.
@@ -857,7 +880,7 @@ trait PageLegacyTrait
         $meta = $this->getMetaData();
         $keys = array_keys($meta['children'] ?? []);
         $prefix = $this->getMasterKey();
-        if ($prefix) {
+        if ('' !== $prefix) {
             foreach ($keys as &$key) {
                 $key = $prefix . '/' . $key;
             }

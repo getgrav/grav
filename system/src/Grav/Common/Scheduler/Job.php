@@ -16,6 +16,8 @@ use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use InvalidArgumentException;
 use RuntimeException;
+use Throwable;
+use Symfony\Component\Process\PhpExecutableFinder;
 use Symfony\Component\Process\Process;
 use function call_user_func;
 use function call_user_func_array;
@@ -125,18 +127,24 @@ class Job
         } else {
             if (is_string($command)) {
                 $this->id = md5($command);
+            } elseif (is_array($command)) {
+                // A method callable such as [$this, 'method'] gets an id from its class and method
+                // name, so it stays the same on every run and can be disabled like any other job.
+                $target = reset($command);
+                $method = next($command);
+                $this->id = md5((is_object($target) ? get_class($target) : (string) $target) . '::' . (string) $method);
             } else {
                 /* @var object $command */
-                $this->id = spl_object_hash($command);
+                $this->id = 'closure-' . spl_object_id($command);
             }
         }
         $this->creationTime = new DateTime('now');
         // initialize the directory path for lock files
-        $this->tempDir = static::getDefaultTempDir();
+        $this->tempDir = self::getDefaultTempDir();
         $this->command = $command;
         // Set enabled state
         $status = Grav::instance()['config']->get('scheduler.status');
-        $this->enabled = !(isset($status[$id]) && $status[$id] === 'disabled');
+        $this->enabled = !(is_array($status) && ($status[$this->id] ?? null) === 'disabled');
     }
 
     /**
@@ -172,9 +180,9 @@ class Job
     /**
      * Set the enabled state of this job
      *
-     * Used to seed a default state at registration time (e.g. from a profile
-     * flag). An explicit entry in the scheduler `status` config still takes
-     * precedence, as that is applied in the constructor.
+     * Overrides the state the constructor read from the scheduler `status`
+     * config, for a job whose on/off switch lives elsewhere (a backup
+     * profile's Scheduled Backup flag).
      *
      * @param bool $enabled
      * @return $this
@@ -216,7 +224,9 @@ class Job
     public function getCronExpression()
     {
         try {
-            return CronExpression::factory($this->at);
+            // A job registered without a schedule runs every minute, which is what isDue()
+            // has always assumed. Passing the null straight through was a type error.
+            return new CronExpression($this->at ?: '* * * * *');
         } catch (\InvalidArgumentException $e) {
             // Invalid cron expression - return null to prevent DoS
             return null;
@@ -232,7 +242,7 @@ class Job
     public static function isValidCronExpression(string $expression): bool
     {
         try {
-            CronExpression::factory($expression);
+            new CronExpression($expression);
             return true;
         } catch (\InvalidArgumentException $e) {
             return false;
@@ -274,15 +284,133 @@ class Job
         // As before, a missing or invalid expression defaults to every minute.
         if (!$this->executionTime) {
             try {
-                $this->executionTime = CronExpression::factory($this->at ?: '* * * * *');
+                $this->executionTime = new CronExpression($this->at ?: '* * * * *');
             } catch (\InvalidArgumentException $e) {
-                $this->executionTime = CronExpression::factory('* * * * *');
+                $this->executionTime = new CronExpression('* * * * *');
             }
         }
 
         $date ??= $this->creationTime;
 
         return $this->executionTime->isDue($date);
+    }
+
+    /**
+     * The command as an argv array, with the PHP binary in front when it is one of Grav's own
+     * CLI scripts.
+     *
+     * Those scripts start with a `#!/usr/bin/env php` line. That works from a shell, and fails
+     * from the web server, where php is usually not on PATH -- so a job that ran perfectly from
+     * cron reported "env: php: No such file or directory" the moment it was run from the admin.
+     *
+     * @return array
+     */
+    private function resolveCommand(): array
+    {
+        $command = (string) $this->command;
+
+        // Process treats a single string as the name of the executable, so a job registered as a
+        // whole command line -- 'bin/plugin seo-magic queue' -- sent it looking for a file whose
+        // name contained spaces. That is an easy enough mistake to make that it is worth handling
+        // here, but only when nothing on disk actually goes by the whole string.
+        $argv = is_file($this->absolutePath($command)) ? [$command] : $this->splitCommandLine($command);
+
+        $script = $this->absolutePath($argv[0]);
+
+        // Anything that is not a PHP script shipped inside this install runs exactly as given.
+        if (!is_file($script) || !$this->hasPhpShebang($script)) {
+            return $argv;
+        }
+
+        $php = (new PhpExecutableFinder())->find();
+        if (!$php) {
+            return $argv;
+        }
+
+        $argv[0] = $script;
+        array_unshift($argv, $php);
+
+        return $argv;
+    }
+
+    /**
+     * Environment variables for the command's process, on top of the ones it inherits.
+     *
+     * The generated cron line names the environment with --env so the scheduler loads
+     * user/env/<host>/config (#4248), but the commands it then started did not inherit it: a
+     * Grav CLI command with nothing pinning its environment resolves to 'cli', and everything
+     * defined only in the host's config (base URL, mail settings, plugin config) silently did
+     * not apply to it. The scheduler's environment is passed on as GRAV_ENVIRONMENT, which
+     * Setup reads when no --env is given, so it reaches any Grav CLI process the job starts,
+     * however it is started. An --env in the job's own arguments still wins, and nothing is set
+     * when the scheduler itself has no override environment, same as the cron line.
+     *
+     * @return array|null Null to inherit the current environment unchanged
+     */
+    private function processEnvironment(): ?array
+    {
+        $environment = Scheduler::resolveOverrideEnvironment();
+
+        return null !== $environment ? ['GRAV_ENVIRONMENT' => $environment] : null;
+    }
+
+    /**
+     * Resolve a command against the Grav install, so a job can name `bin/grav` the way the
+     * documentation does.
+     *
+     * @param string $path
+     * @return string
+     */
+    private function absolutePath(string $path): string
+    {
+        if (str_starts_with($path, '/')) {
+            return $path;
+        }
+
+        if (str_starts_with($path, './')) {
+            $path = substr($path, 2);
+        }
+
+        return rtrim(GRAV_ROOT, '/') . '/' . $path;
+    }
+
+    /**
+     * Split a command line into its arguments, keeping quoted sections whole.
+     *
+     * @param string $command
+     * @return array
+     */
+    private function splitCommandLine(string $command): array
+    {
+        if (!preg_match_all('/"([^"]*)"|\'([^\']*)\'|(\S+)/', $command, $matches, PREG_SET_ORDER)) {
+            return [$command];
+        }
+
+        $argv = [];
+        foreach ($matches as $token) {
+            $argv[] = $token[3] ?? $token[2] ?? $token[1];
+        }
+
+        return $argv ?: [$command];
+    }
+
+    /**
+     * Whether a file starts with a shebang naming php.
+     *
+     * @param string $file
+     * @return bool
+     */
+    private function hasPhpShebang(string $file): bool
+    {
+        $handle = @fopen($file, 'rb');
+        if (!$handle) {
+            return false;
+        }
+
+        $line = (string) fgets($handle, 128);
+        fclose($handle);
+
+        return str_starts_with($line, '#!') && str_contains($line, 'php');
     }
 
     /**
@@ -395,6 +523,18 @@ class Job
     }
 
     /**
+     * Whether the job's when() condition lets it run. A job whose condition is false is
+     * switched off for now (by its plugin's own setting, say), so the scheduler leaves it out
+     * of a run instead of recording a failed run it never attempted.
+     *
+     * @return bool
+     */
+    public function passesWhen(): bool
+    {
+        return $this->truthTest === true;
+    }
+
+    /**
      * Run the job.
      *
      * @return bool
@@ -436,8 +576,22 @@ class Job
         if (is_callable($this->command)) {
             $this->output = $this->exec();
         } else {
-            $args = is_string($this->args) ? explode(' ', $this->args) : $this->args;
-            $command = array_merge([$this->command], $args);
+            // Process throws a ValueError for an empty program name, an Error that nothing in a
+            // scheduler run catches, so one job with no command stopped every job after it.
+            if (!is_string($this->command) || trim($this->command) === '') {
+                $this->output = 'This job has no command to run.';
+                $this->successful = false;
+                $this->removeLockFile();
+
+                return false;
+            }
+
+            // An Extra Arguments field saved empty (`args: ''`) or with a double space split into
+            // empty arguments, so `ls` ran as `ls ''` and failed with "No such file or directory".
+            $args = is_string($this->args)
+                ? array_values(array_filter(explode(' ', $this->args), static fn ($arg) => $arg !== ''))
+                : (array) $this->args;
+            $command = array_merge($this->resolveCommand(), $args);
 
             // Command jobs need proc_open. Rather than letting Symfony's Process throw from
             // its constructor -- which took down the whole scheduler run, and the admin
@@ -451,8 +605,8 @@ class Job
                 return false;
             }
 
-            $process = new Process($command);
-            
+            $process = new Process($command, null, $this->processEnvironment());
+
             // Apply timeout if set (modern feature)
             if ($this->timeout > 0) {
                 $process->setTimeout($this->timeout);
@@ -487,8 +641,13 @@ class Job
                 $this->successful = true;
                 $this->output =  $process->getOutput();
             } else {
+                // Keep both streams: console commands (Symfony's $io->error() among them) print
+                // their errors to stdout, so stderr alone is often empty and the reason is lost.
                 $this->successful = false;
-                $this->output =  $process->getErrorOutput();
+                $this->output = trim(implode("\n", array_filter([
+                    trim($process->getOutput()),
+                    trim($process->getErrorOutput()),
+                ], 'strlen')));
             }
 
             $this->postRun();
@@ -504,24 +663,61 @@ class Job
      */
     private function postRun()
     {
+        // Everything from here on is bookkeeping around a job that has already run. None of it
+        // is allowed to throw: an unwritable output file, a mistyped notification address or a
+        // careless after() callback used to take down the entire scheduler run with it, losing
+        // the recorded state of every job that had already succeeded.
         if (count($this->outputTo) > 0) {
             foreach ($this->outputTo as $file) {
-                $output_mode = $this->outputMode === 'append' ? FILE_APPEND | LOCK_EX : LOCK_EX;
-                $timestamp = (new DateTime('now'))->format('c');
-                $output = $timestamp . "\n" . str_pad('', strlen($timestamp), '>') . "\n" . $this->output;
-                file_put_contents($file, $output, $output_mode);
+                try {
+                    $output_mode = $this->outputMode === 'append' ? FILE_APPEND | LOCK_EX : LOCK_EX;
+                    $timestamp = (new DateTime('now'))->format('c');
+                    $output = $timestamp . "\n" . str_pad('', strlen($timestamp), '>') . "\n" . $this->output;
+                    file_put_contents(self::resolveOutputPath($file), $output, $output_mode);
+                } catch (Throwable $e) {
+                    $this->logPostRunFailure('write output to ' . $file, $e);
+                }
             }
         }
 
         // Send output to email
-        $this->emailOutput();
+        try {
+            $this->emailOutput();
+        } catch (Throwable $e) {
+            $this->logPostRunFailure('email the output', $e);
+        }
 
         // Call any callback defined
         if (is_callable($this->after)) {
-            call_user_func($this->after, $this->output, $this->returnCode);
+            try {
+                call_user_func($this->after, $this->output, $this->returnCode);
+            } catch (Throwable $e) {
+                $this->logPostRunFailure('run the after() callback', $e);
+            }
         }
 
         $this->removeLockFile();
+    }
+
+    /**
+     * Record a post-run step that failed, without letting it stop the run.
+     *
+     * @param string $what
+     * @param Throwable $e
+     * @return void
+     */
+    private function logPostRunFailure(string $what, Throwable $e): void
+    {
+        try {
+            Grav::instance()['log']->warning(sprintf(
+                'Scheduler job "%s" ran, but failed to %s: %s',
+                $this->getId(),
+                $what,
+                $e->getMessage()
+            ));
+        } catch (Throwable $ignored) {
+            // Logging is the last thing that should be able to break a run.
+        }
     }
 
     /**
@@ -546,6 +742,31 @@ class Job
         }
 
         return sys_get_temp_dir();
+    }
+
+    /**
+     * Turn a job's output file into a real path. A stream such as `log://job.out` is
+     * resolved, since PHP refuses LOCK_EX on stream wrappers, and the old relative
+     * `logs/job.out` form goes to the logs folder wherever GRAV_LOG_PATH puts it (#4344).
+     *
+     * @param string $file
+     * @return string
+     */
+    private static function resolveOutputPath(string $file): string
+    {
+        if (str_starts_with($file, 'logs/')) {
+            $file = 'log://' . substr($file, 5);
+        }
+
+        if (str_contains($file, '://')) {
+            $locator = Grav::instance()['locator'] ?? null;
+            $path = $locator ? $locator->findResource($file, true, true) : false;
+            if ($path) {
+                return $path;
+            }
+        }
+
+        return $file;
     }
 
     /**
@@ -593,16 +814,19 @@ class Job
      * Execute a callable job.
      *
      * @return string
-     * @throws RuntimeException
      */
     private function exec()
     {
         $return_data = '';
         ob_start();
         try {
-            $return_data = call_user_func_array($this->command, $this->args);
+            // Arguments given as a single value rather than a list are passed as one argument.
+            $args = is_array($this->args) ? $this->args : ($this->args === null || $this->args === '' ? [] : [$this->args]);
+            $return_data = call_user_func_array($this->command, $args);
             $this->successful = true;
-        } catch (RuntimeException $e) {
+        } catch (\Throwable $e) {
+            // Any failure, not only a RuntimeException: one that escaped here used to end the
+            // whole scheduler run, so the jobs after it never ran and no job states were saved.
             $return_data = $e->getMessage();
             $this->successful = false;
         }
@@ -671,8 +895,10 @@ class Job
         }
 
         if (is_callable('Grav\Plugin\Email\Utils::sendEmail')) {
+            $command = $this->getCommand();
+            $command = is_string($command) ? $command : 'Closure';
             $subject ='Grav Scheduled Job [' . $this->getId() . ']';
-            $content = "<h1>Output from Job ID: {$this->getId()}</h1>\n<h4>Command: {$this->getCommand()}</h4><br /><pre style=\"font-size: 12px; font-family: Monaco, Consolas, monospace\">\n".$this->getOutput()."\n</pre>";
+            $content = "<h1>Output from Job ID: {$this->getId()}</h1>\n<h4>Command: {$command}</h4><br /><pre style=\"font-size: 12px; font-family: Monaco, Consolas, monospace\">\n".$this->getOutput()."\n</pre>";
             $to = $this->emailTo;
 
             \Grav\Plugin\Email\Utils::sendEmail($subject, $content, $to);

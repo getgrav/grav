@@ -12,6 +12,7 @@ namespace Grav\Common\Twig;
 use Closure;
 use Grav\Common\Debugger;
 use Grav\Common\Grav;
+use Grav\Common\Page\Markdown\MarkdownOutput;
 use Grav\Common\Config\Config;
 use Grav\Common\Language\Language;
 use Grav\Common\Language\LanguageCodes;
@@ -19,7 +20,10 @@ use Grav\Common\Page\Interfaces\PageInterface;
 use Grav\Common\Page\Pages;
 use Grav\Common\Security;
 use Grav\Common\Twig\Cache\ResilientFilesystemCache;
+use Grav\Common\Twig\Sandbox\ContentIncludeExtension;
+use Grav\Common\Twig\Sandbox\GravSecurityPolicy;
 use Grav\Common\Twig\Sandbox\GravSourcePolicy;
+use Grav\Common\Twig\Sandbox\PageWriteGuard;
 use Grav\Common\Twig\Sandbox\SandboxConfig;
 use Grav\Common\Twig\Compatibility\Twig3CompatibilityLoader;
 use Grav\Common\Twig\Compatibility\Twig3CompatibilityTransformer;
@@ -39,7 +43,6 @@ use Twig\Error\LoaderError;
 use Twig\Error\RuntimeError;
 use Twig\Extension\CoreExtension;
 use Twig\Extension\DebugExtension;
-use Twig\Extension\EscaperExtension;
 use Twig\Extension\SandboxExtension;
 use Twig\Extension\StringLoaderExtension;
 use Twig\Sandbox\SecurityError;
@@ -48,9 +51,9 @@ use Twig\Sandbox\SecurityNotAllowedFunctionError;
 use Twig\Sandbox\SecurityNotAllowedMethodError;
 use Twig\Sandbox\SecurityNotAllowedPropertyError;
 use Twig\Sandbox\SecurityNotAllowedTagError;
+use Twig\Sandbox\SecurityNotAllowedTestError;
 use Twig\Loader\ArrayLoader;
 use Twig\Loader\ChainLoader;
-use Twig\Loader\ExistsLoaderInterface;
 use Twig\Loader\FilesystemLoader;
 use Twig\Profiler\Profile;
 use Twig\Runtime\EscaperRuntime;
@@ -107,6 +110,8 @@ class Twig
     protected $profile;
     /** @var string[]|null */
     protected ?array $sandboxDeniedConfigKeys = null;
+    /** @var string|null Format of the document processSite() is rendering, if any. */
+    protected $siteFormat;
 
     /**
      * Constructor
@@ -154,6 +159,13 @@ class Twig
             $this->twig_paths = array_merge($this->twig_paths, $core_templates);
 
             $this->loader = new FilesystemLoader($this->twig_paths);
+
+            // The same core templates under `@grav`, so a theme or plugin can
+            // `{% include '@grav/partials/metadata.html.twig' %}` or extend one
+            // instead of copying it to add a line. In the main namespace a
+            // theme file of the same name shadows the core one and there is
+            // no other way to reach it.
+            $this->loader->setPaths($core_templates, 'grav');
 
             // Register all other prefixes as namespaces in twig
             foreach ($locator->getPaths('theme') as $prefix => $_) {
@@ -285,15 +297,25 @@ class Twig
 
             // Content sandbox — a SourcePolicy selects per-template whether to
             // enforce. Only editor-authored string templates (@Page: / @Var:)
-            // are sandboxed; theme files on disk are always trusted. This means
-            // we don't need to toggle the sandbox around specific render calls,
-            // and {% include %}ing a theme partial from editor content is safe.
+            // are sandboxed; theme files on disk are trusted when Grav renders
+            // them. A theme or plugin file that editor content pulls in itself
+            // ({% include %}, {% embed %}, {% extends %}, ...) runs on variables
+            // the content chose, so TwigEnvironment::render() keeps the sandbox
+            // on for everything an editor-authored render reaches. The partials
+            // listed under security.twig_sandbox.trusted_partials are the
+            // exception: ContentIncludeExtension gives them a trusted render on
+            // Grav's own variables.
+            // GravSourcePolicy also makes that decision at compile time (a
+            // getgrav/Twig fork feature), so theme and plugin files compile
+            // without any sandbox checks at all.
             if ($config->get('security.twig_sandbox.enabled', true)) {
                 $this->twig->addExtension(new SandboxExtension(
-                    Security::buildTwigSandboxPolicy(),
+                    GravSecurityPolicy::lazy(static fn(): GravSecurityPolicy => Security::buildTwigSandboxPolicy()),
                     false,
                     new GravSourcePolicy()
                 ));
+                $this->twig->addExtension(new ContentIncludeExtension());
+                $this->twig->addExtension(new PageWriteGuard());
             }
 
             /** @var Debugger $debugger */
@@ -368,6 +390,14 @@ class Twig
     }
 
     /**
+     * Quick check for Twig delimiters before compiling/rendering a dynamic string template.
+     */
+    private static function containsTwigSyntax(string $content): bool
+    {
+        return str_contains($content, '{{') || str_contains($content, '{%') || str_contains($content, '{#');
+    }
+
+    /**
      * Twig process that renders a page item. It supports two variations:
      * 1) Handles modular pages by rendering a specific page based on its modular twig template
      * 2) Renders individual page items for twig processing before the site rendering
@@ -394,14 +424,14 @@ class Twig
         $twig_vars['page'] = $item;
         $twig_vars['media'] = $item->media();
         $twig_vars['header'] = $item->header();
-        $local_twig = clone $this->twig;
+        $local_twig = $this->twig;
 
         $output = '';
 
         try {
             // In-page Twig runs FIRST and in isolation. The editor-authored
             // body becomes an @Page: string template that the SourcePolicy
-            // sandboxes (it can still {% include %} trusted theme partials).
+            // sandboxes, along with any theme partial it {% include %}s.
             // Doing this before the modular template render keeps the two
             // concerns cleanly separated: content is always sandboxed, the
             // template never is. The body is resolved to plain HTML up front,
@@ -420,25 +450,32 @@ class Twig
             // raw, leaving {% include %}/{{ }} tags as literal text even
             // though the caller already decided to process them.
             if ($item->shouldProcess('twig') || $item->isModule()) {
-                $name = '@Page:' . $item->path();
-                $this->setTemplate($name, $content);
-                // Replace `config` with a denied-path-filtered facade and
-                // filter the raw `system`/`site`/`theme` arrays for the
-                // sandboxed render so editors can't exfiltrate operator
-                // secrets (GHSA-j274-39qw-32c9, GHSA-p597-crqc-m349). The
-                // modular theme render below is unsandboxed and keeps the
-                // raw Config.
-                $sandbox_vars = $this->buildSandboxVars($twig_vars, $twig_vars);
-                try {
-                    $output = $content = $local_twig->render($name, $sandbox_vars);
-                } catch (SecurityError $e) {
-                    $this->logSandboxViolation($e);
-                    // Soft-fail: fall back to the pre-render content so the
-                    // page isn't blank. Any {{ }} / {% %} tags in it will
-                    // appear as literal text — that's intentional so the site
-                    // owner can see what was blocked.
-                    $output = $content;
-                    $filtered = true;
+                if (!\is_string($content) || $content === '' || !self::containsTwigSyntax($content)) {
+                    $output = $content = \is_string($content) && str_contains($content, "\r")
+                        ? str_replace(["\r\n", "\r"], "\n", $content)
+                        : (string) $content;
+                } else {
+                    $name = '@Page:' . $item->path();
+                    $this->setTemplate($name, $content);
+                    // Replace `config` with a denied-path-filtered facade and
+                    // filter the raw `system`/`site`/`theme` arrays for the
+                    // sandboxed render so editors can't exfiltrate operator
+                    // secrets (GHSA-j274-39qw-32c9, GHSA-p597-crqc-m349). The
+                    // modular theme render below is unsandboxed and keeps the
+                    // raw Config.
+                    $sandbox_vars = $this->buildSandboxVars($twig_vars, $twig_vars);
+                    try {
+                        // Setters called with arguments may only change this page (PageWriteGuard).
+                        $output = $content = PageWriteGuard::rendering($item, fn () => $this->renderContent($local_twig, $name, $sandbox_vars, $twig_vars));
+                    } catch (SecurityError $e) {
+                        $this->logSandboxViolation($e);
+                        // Soft-fail: fall back to the pre-render content so the
+                        // page isn't blank. Any {{ }} / {% %} tags in it will
+                        // appear as literal text — that's intentional so the site
+                        // owner can see what was blocked.
+                        $output = $content;
+                        $filtered = true;
+                    }
                 }
             }
 
@@ -484,8 +521,15 @@ class Twig
         $this->grav->fireEvent('onTwigTemplateVariables');
         $vars += $this->twig_vars;
 
+        // The name can be editor-authored (the Email plugin passes a page's
+        // `form.process.email.template`), so it can be that of a registered
+        // content string, which only ever sees the filtered variables.
         try {
-            $output = $this->twig->render($template, $vars);
+            if (is_string($template) && GravSourcePolicy::isSandboxedName($template)) {
+                $output = $this->renderContent($this->twig, $template, $this->buildSandboxVars($vars, $this->twig_vars), $vars);
+            } else {
+                $output = $this->twig->render($template, $vars);
+            }
         } catch (LoaderError $e) {
             throw new RuntimeException($e->getRawMessage(), 404, $e);
         }
@@ -507,6 +551,11 @@ class Twig
     {
         // override the twig header vars for local resolution
         $this->grav->fireEvent('onTwigStringVariables');
+        if (!\is_string($string) || $string === '' || !self::containsTwigSyntax($string)) {
+            return \is_string($string) && str_contains($string, "\r")
+                ? str_replace(["\r\n", "\r"], "\n", $string)
+                : (string) $string;
+        }
         $vars += $this->twig_vars;
 
         // @Var: sources are always sandboxed (GravSourcePolicy). Replace the
@@ -516,7 +565,7 @@ class Twig
         // GHSA-p597-crqc-m349). Caller-supplied values are left alone —
         // internal call sites that need a custom value (e.g. tests) can
         // still pass them through.
-        $vars = $this->buildSandboxVars($vars, $this->twig_vars);
+        $sandbox_vars = $this->buildSandboxVars($vars, $this->twig_vars);
 
         $filtered = false;
 
@@ -525,7 +574,7 @@ class Twig
 
         // SourcePolicy sandboxes @Var: sources automatically; no toggle needed.
         try {
-            $output = $this->twig->render($name, $vars);
+            $output = $this->renderContent($this->twig, $name, $sandbox_vars, $vars);
         } catch (LoaderError $e) {
             throw new RuntimeException($e->getRawMessage(), 404, $e);
         } catch (SecurityError $e) {
@@ -568,6 +617,11 @@ class Twig
     {
         // override the twig header vars for local resolution
         $this->grav->fireEvent('onTwigStringVariables');
+        if (!\is_string($string) || $string === '' || !self::containsTwigSyntax($string)) {
+            return \is_string($string) && str_contains($string, "\r")
+                ? str_replace(["\r\n", "\r"], "\n", $string)
+                : (string) $string;
+        }
         $vars += $this->twig_vars;
 
         // Trusted render: register under a name the GravSourcePolicy does NOT
@@ -623,9 +677,16 @@ class Twig
 
             // Get Twig template layout
             $template = $this->getPageTwigTemplate($page, $format);
-            $page->templateFormat($format);
 
-            $output = $this->twig->render($template, $vars + $twig_vars);
+            // The modules this template prints are part of this document and
+            // render in its format, see getPageTwigTemplate().
+            $siteFormat = $this->siteFormat;
+            $this->siteFormat = $page->templateFormat($format);
+            try {
+                $output = $this->twig->render($template, $vars + $twig_vars);
+            } finally {
+                $this->siteFormat = $siteFormat;
+            }
         } catch (LoaderError $e) {
             throw new RuntimeException($e->getMessage(), 400, $e);
         } catch (RuntimeError $e) {
@@ -711,6 +772,11 @@ class Twig
      * $inherited) are left untouched, so internal call sites and tests can
      * still pass their own.
      *
+     * The same treatment is applied to the copies of the enclosing context
+     * that Twig's `for` tag stores in `_parent` and `loop.parent`, which
+     * evaluate_twig() / evaluate() forward along with the rest of the
+     * calling template's context.
+     *
      * @param array $vars      Variables about to be rendered.
      * @param array $inherited The base $twig_vars they were derived from.
      * @return array
@@ -738,7 +804,42 @@ class Twig
             $vars[$key] = $filter->get($key, []);
         }
 
+        // A `{% for %}` body carries the enclosing context twice over, as
+        // `_parent` and `loop.parent` (ForNode). When a trusted template calls
+        // evaluate_twig() from inside a loop, those copies arrive here too, so
+        // they get the same filtering. Nested loops nest the copies; recurse.
+        $parent = $vars['_parent'] ?? null;
+        if (is_array($parent)) {
+            $vars['_parent'] = $this->buildSandboxVars($parent, $inherited);
+        }
+        if (is_array($vars['loop'] ?? null) && is_array($vars['loop']['parent'] ?? null)) {
+            // ForNode sets both from the same array; reuse the filtered copy.
+            $vars['loop']['parent'] = $vars['loop']['parent'] === $parent
+                ? $vars['_parent']
+                : $this->buildSandboxVars($vars['loop']['parent'], $inherited);
+        }
+
         return $vars;
+    }
+
+    /**
+     * Render an editor-authored template on its filtered variables, with the
+     * unfiltered ones for the trusted partials it includes (see
+     * TwigEnvironment::renderContent()).
+     *
+     * @param Environment $twig
+     * @param string $name
+     * @param array $vars Filtered variables, for the content.
+     * @param array $partialVars Variables PHP chose, for trusted partials.
+     * @return string
+     */
+    private function renderContent(Environment $twig, string $name, array $vars, array $partialVars): string
+    {
+        if ($twig instanceof TwigEnvironment) {
+            return $twig->renderContent($name, $vars, $partialVars);
+        }
+
+        return $twig->render($name, $vars);
     }
 
     /**
@@ -764,6 +865,9 @@ class Twig
         }
         if ($e instanceof SecurityNotAllowedFunctionError) {
             return ['function', $e->getFunctionName(), ''];
+        }
+        if ($e instanceof SecurityNotAllowedTestError) {
+            return ['test', $e->getTestName(), ''];
         }
         if ($e instanceof SecurityNotAllowedMethodError) {
             return ['method', $e->getMethodName(), $e->getClassName()];
@@ -843,21 +947,55 @@ class Twig
     {
         $template = $page->template();
         $default = $page->isModule() ? 'modular/default' : 'default';
-        $extension = $format ?: $page->templateFormat();
+        // A module has no response of its own: its output is printed into the
+        // document processSite() is rendering (HTML when there is none), so
+        // that document's format picks its template. Its own format, which
+        // comes from its `template_format` and `append_url_extension` headers
+        // or the extension of the URL, would let it render through a template
+        // written for another context (`default.md.twig`, a plugin's
+        // `.json.twig`, neither of which escapes for HTML) into an HTML page.
+        $extension = $format ?: ($page->isModule() ? $this->siteFormat : $page->templateFormat());
+        // The format is editor-authored too when it comes from the
+        // `template_format` or `append_url_extension` header. It is joined
+        // into the template name and is also the key for the Content-Type,
+        // so it has to be a bare extension: a path or a dotted value
+        // (`/default.md`, `save.txt`) would select the template of one
+        // format and have its output sent as `text/html`. A value that is
+        // not one renders as HTML, and the caller is told so through `$format`.
+        if ($extension && (!is_string($extension) || !preg_match('/^[a-z0-9_-]+$/iD', $extension))) {
+            $extension = $format = 'html';
+        }
         $twig_extension = $extension ? '.'. $extension .TWIG_EXT : TEMPLATE_EXT;
         $template_file = $this->template($template . $twig_extension);
 
-        // TODO: no longer needed in Twig 3.
-        /** @var ExistsLoaderInterface $loader */
         $loader = $this->twig->getLoader();
-        if ($loader->exists($template_file)) {
+
+        // The loader chain also holds the editor-authored strings registered by
+        // processPage()/processString() (`@Page:<folder>`, `@Var:<string>`),
+        // and the `template` header is editor-authored too. The callers render
+        // the page template on the raw `config`, `system`, `site` and `theme`,
+        // so a content string is never used as a page template.
+        $exists = static fn(string $name): bool => !GravSourcePolicy::isSandboxedName($name) && $loader->exists($name);
+
+        // Markdown output never falls back to an HTML template: a client that
+        // asked for Markdown must not be handed the theme's HTML page. The
+        // theme may provide `<template>.md.twig` or `default.md.twig`; core
+        // ships the latter. Modules are left out on purpose: they keep
+        // rendering through their HTML module template, and the Markdown
+        // document converts that output, the same way it treats the page's
+        // own content.
+        if ($extension === MarkdownOutput::FORMAT && !$page->isModule() && MarkdownOutput::enabled()) {
+            return $exists($template_file) ? $template_file : 'default' . $twig_extension;
+        }
+
+        if ($exists($template_file)) {
             // template.xxx.twig
             $page_template = $template_file;
-        } elseif ($twig_extension !== TEMPLATE_EXT && $loader->exists($template . TEMPLATE_EXT)) {
+        } elseif ($twig_extension !== TEMPLATE_EXT && $exists($template . TEMPLATE_EXT)) {
             // template.html.twig
             $page_template = $template . TEMPLATE_EXT;
             $format = 'html';
-        } elseif ($loader->exists($default . $twig_extension)) {
+        } elseif ($exists($default . $twig_extension)) {
             // default.xxx.twig
             $page_template = $default . $twig_extension;
         } else {
@@ -889,10 +1027,7 @@ class Twig
     /**
      * Register a custom escaper strategy.
      *
-     * This method handles the differences between Twig versions:
-     * - Twig 1.x: Uses CoreExtension::setEscaper()
-     * - Twig 2.x/3.x (< 3.9): Uses EscaperExtension::setEscaper()
-     * - Twig 3.9+: Uses EscaperRuntime::setEscaper()
+     * Registers it on Twig's EscaperRuntime.
      *
      * The callable may take either the historic Grav signature,
      * function($twig, $string, $charset), or the Twig 3.9+ runtime signature,
@@ -907,25 +1042,13 @@ class Twig
         // Twig 3.9+ moved setEscaper to EscaperRuntime, which calls the escaper
         // with ($string, $charset) and not the ($twig, $string, $charset) this
         // method has always documented. Adapt rather than break the callers.
-        if (class_exists(EscaperRuntime::class)) {
-            $twig = $this->twig;
-            if ($this->escaperExpectsEnvironment($callable)) {
-                $original = $callable;
-                $callable = static fn ($string, $charset) => $original($twig, $string, $charset);
-            }
-
-            $this->twig->getRuntime(EscaperRuntime::class)->setEscaper($strategy, $callable);
-            return;
+        $twig = $this->twig;
+        if ($this->escaperExpectsEnvironment($callable)) {
+            $original = $callable;
+            $callable = static fn ($string, $charset) => $original($twig, $string, $charset);
         }
 
-        // Twig 2.x/3.x (before 3.9) uses EscaperExtension
-        if (class_exists(EscaperExtension::class)) {
-            $this->twig->getExtension(EscaperExtension::class)->setEscaper($strategy, $callable);
-            return;
-        }
-
-        // Twig 1.x fallback (uses CoreExtension)
-        $this->twig->getExtension(CoreExtension::class)->setEscaper($strategy, $callable);
+        $this->twig->getRuntime(EscaperRuntime::class)->setEscaper($strategy, $callable);
     }
 
     /**

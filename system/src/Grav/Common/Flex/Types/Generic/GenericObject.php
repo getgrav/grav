@@ -19,4 +19,20 @@ use Grav\Common\Flex\FlexObject;
  */
 class GenericObject extends FlexObject
 {
+    /**
+     * Searching `key` matches the object's key, as a storage that answers the search itself (a database) does.
+     *
+     * @param string $property
+     * @param string $search
+     * @param array|null $options
+     * @return float
+     */
+    public function searchProperty(string $property, string $search, ?array $options = null): float
+    {
+        if ($property === 'key') {
+            return $this->searchNestedProperty($property, $search, $options);
+        }
+
+        return parent::searchProperty($property, $search, $options);
+    }
 }

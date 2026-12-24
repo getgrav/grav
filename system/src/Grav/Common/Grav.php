@@ -10,10 +10,14 @@
 namespace Grav\Common;
 
 use Composer\Autoload\ClassLoader;
+use Grav\Common\Config\CompiledBase;
 use Grav\Common\Config\Config;
 use Grav\Common\Config\Setup;
 use Grav\Common\Helpers\Exif;
+use Grav\Common\Language\Language;
 use Grav\Common\Page\Interfaces\PageInterface;
+use Grav\Common\Page\Markdown\MarkdownOutput;
+use Grav\Common\Page\Medium\ImageFile;
 use Grav\Common\Page\Medium\ImageMedium;
 use Grav\Common\Page\Medium\Medium;
 use Grav\Common\Page\Pages;
@@ -53,6 +57,7 @@ use Grav\Framework\RequestHandler\RequestHandler;
 use Grav\Framework\Route\Route;
 use Grav\Framework\Session\Messages;
 use InvalidArgumentException;
+use RangeException;
 use RuntimeException;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -94,6 +99,15 @@ class Grav extends Container
 
     /** @var static The singleton instance */
     protected static $instance;
+
+    /**
+     * Whether the shutdown handler has been registered for this request. Both
+     * the normal page path and close() register it, and a plugin that calls
+     * close() from inside onShutdown must not queue a second run.
+     *
+     * @var bool
+     */
+    protected $shutdownRegistered = false;
 
     /**
      * @var array Contains all Services and ServicesProviders that are mapped
@@ -176,6 +190,8 @@ class Grav extends Container
             /** @var ClassLoader|null $loader */
             $loader = self::$instance['loader'] ?? null;
             if ($loader) {
+                static::scopeApcuPrefix($loader);
+
                 // Load fix for Deferred Twig Extension
                 $loader->addPsr4('Phive\\Twig\\Extensions\\Deferred\\', LIB_DIR . 'Phive/Twig/Extensions/Deferred/', true);
             }
@@ -187,6 +203,33 @@ class Grav extends Container
         }
 
         return self::$instance;
+    }
+
+    /**
+     * Make the class loader's APCu cache keys unique to this install.
+     *
+     * Composer bakes one random APCu prefix into vendor/composer/autoload_real.php when the
+     * autoloader is dumped, so every site unpacked from the same release zip shares it. APCu
+     * memory is shared by every PHP-FPM pool of one master process, so without this a class
+     * that one site finds outside the classmap (for example an orphaned vendor file left by an
+     * upgrade) is cached under a key every other site on the server reads, and those sites
+     * then include the first site's file path.
+     *
+     * @param ClassLoader $loader
+     * @param string|null $root Install root, GRAV_ROOT by default.
+     * @return void
+     */
+    public static function scopeApcuPrefix(ClassLoader $loader, ?string $root = null): void
+    {
+        $prefix = $loader->getApcuPrefix();
+        if (null === $prefix) {
+            return;
+        }
+
+        $suffix = '-' . substr(md5($root ?? GRAV_ROOT), 0, 12);
+        if (!str_ends_with($prefix, $suffix)) {
+            $loader->setApcuPrefix($prefix . $suffix);
+        }
     }
 
     /**
@@ -308,7 +351,8 @@ class Grav extends Container
 
         // Handle ETag and If-None-Match headers.
         if ($response->getHeaderLine('ETag') === '1') {
-            $etag = md5($body);
+            // xxh128 gives the same 32 hex characters as md5 at a fraction of the cost on a large page.
+            $etag = hash('xxh128', (string)$body);
             $response = $response->withHeader('ETag', '"' . $etag . '"');
 
             $search = trim((string) $this['request']->getHeaderLine('If-None-Match'), '"');
@@ -316,6 +360,13 @@ class Grav extends Container
                 $response = $response->withStatus(304);
                 $body = '';
             }
+        }
+
+        // A streamed body skips the output buffers, so end them before the headers
+        // go out: cleanOutputBuffers() also removes Content-Encoding, which after
+        // header() would strip it from a pre-compressed response (#4467).
+        if ($this->isStreamedBody($body)) {
+            $this->cleanOutputBuffers();
         }
 
         // Echo page content.
@@ -336,9 +387,34 @@ class Grav extends Container
 
         // Response object can turn off all shutdown processing. This can be used for example to speed up AJAX responses.
         // Note that using this feature will also turn off response compression.
-        if ($response->getHeaderLine('Grav-Internal-SkipShutdown') !== '1') {
-            register_shutdown_function([$this, 'shutdown']);
+        $this->registerShutdown($response);
+    }
+
+    /**
+     * Register shutdown() to run once PHP finishes this request, unless the
+     * response asked to skip it with the `Grav-Internal-SkipShutdown` header.
+     *
+     * Registered rather than called, so it runs after exit() as well as after
+     * a normal render: close() and redirect() end with exit(), and the work
+     * that plugins hang on onShutdown (sending queued mail, warming a cache)
+     * has to run after those responses too, not only after a rendered page.
+     *
+     * @param ResponseInterface $response
+     * @return bool whether shutdown() will run for this request
+     */
+    protected function registerShutdown(ResponseInterface $response): bool
+    {
+        if ($response->getHeaderLine('Grav-Internal-SkipShutdown') === '1') {
+            return false;
         }
+        if ($this->shutdownRegistered) {
+            return true;
+        }
+
+        $this->shutdownRegistered = true;
+        register_shutdown_function([$this, 'shutdown']);
+
+        return true;
     }
 
     /**
@@ -351,11 +427,46 @@ class Grav extends Container
     public function cleanOutputBuffers(): void
     {
         // Make sure nothing extra gets written to the response.
-        while (ob_get_level()) {
-            ob_end_clean();
-        }
+        self::endOutputBuffers(false);
         // Work around PHP bug #8218 (8.0.17 & 8.1.4).
         header_remove('Content-Encoding');
+    }
+
+    /**
+     * End the output buffers PHP allows to be ended, sending or discarding what
+     * they hold.
+     *
+     * Stops at the first buffer that cannot be removed. PHP's own
+     * zlib.output_compression handler becomes one of those once it has written
+     * its first compressed chunk, and ending it anyway raises a notice that the
+     * error handler turns into an exception (#4294). Inside shutdown() that
+     * skipped onShutdown and appended an error page to the gzip stream. Nothing
+     * below such a buffer can be reached and PHP finishes it at the end of the
+     * request, so its pending output is only flushed or discarded in place, and
+     * only where the buffer allows it.
+     *
+     * @param bool $flush True to send the buffered output, false to discard it.
+     * @return void
+     */
+    private static function endOutputBuffers(bool $flush): void
+    {
+        while (ob_get_level() > 0) {
+            $flags = ob_get_status()['flags'] ?? 0;
+            if (!($flags & PHP_OUTPUT_HANDLER_REMOVABLE)) {
+                if ($flush && ($flags & PHP_OUTPUT_HANDLER_FLUSHABLE)) {
+                    ob_flush();
+                } elseif (!$flush && ($flags & PHP_OUTPUT_HANDLER_CLEANABLE)) {
+                    ob_clean();
+                }
+
+                return;
+            }
+
+            // Never spin on a buffer PHP refused to end.
+            if (!($flush ? ob_end_flush() : ob_end_clean())) {
+                return;
+            }
+        }
     }
 
     /**
@@ -405,8 +516,11 @@ class Grav extends Container
         /** @var StreamInterface $body */
 
         // Drop any output buffering so bytes go straight to the socket instead of
-        // piling up in a buffer that would hit the same memory ceiling.
-        $this->cleanOutputBuffers();
+        // piling up in a buffer that would hit the same memory ceiling. The
+        // response headers are already set, so only the buffers are ended here:
+        // process() and close() ran cleanOutputBuffers() before header(), and
+        // removing Content-Encoding now would drop the response's own (#4467).
+        self::endOutputBuffers(false);
 
         if ($body->isSeekable()) {
             $body->rewind();
@@ -475,7 +589,8 @@ class Grav extends Container
         // thing into memory, defeating the point of streaming, and file downloads
         // don't need a content ETag.
         if ($response->getHeaderLine('ETag') === '1' && !$this->isStreamedBody($body)) {
-            $etag = md5($body);
+            // xxh128 gives the same 32 hex characters as md5 at a fraction of the cost on a large page.
+            $etag = hash('xxh128', (string)$body);
             $response = $response->withHeader('ETag', '"' . $etag . '"');
 
             $search = trim((string) $this['request']->getHeaderLine('If-None-Match'), '"');
@@ -485,11 +600,30 @@ class Grav extends Container
             }
         }
 
+        // A redirect or an early close is still a finished request: the slow
+        // work plugins queue for onShutdown runs after it exactly as it does
+        // after a rendered page.
+        $shutdown = $this->registerShutdown($response);
+
         // Echo page content.
         $this->header($response);
-        if (!$this->streamResponseBody($body)) {
-            echo $body;
+        if ($this->streamResponseBody($body)) {
+            // Streaming committed the headers, so shutdown() will skip the
+            // header-based connection close and only run the event.
+            exit();
         }
+
+        if ($shutdown) {
+            // Hold the body in a buffer, the way a rendered page is held, so
+            // that on a host without fastcgi_finish_request shutdown() can still
+            // frame the response with Content-Length and Connection: close
+            // before the slow work starts. Without this the client would wait
+            // for the whole of onShutdown before its redirect or JSON answer
+            // was complete.
+            ob_start();
+        }
+        echo $body;
+
         exit();
     }
 
@@ -535,9 +669,12 @@ class Grav extends Container
             // Clean route for redirect
             $route = preg_replace("#^\/[\\\/]+\/#", '/', $route);
 
+            // Classify the configured destination before removing its redirect code.
+            $external = $uri::isExternal($route);
+
             if (null === $code) {
-                // Check for redirect code in the route: e.g. /new/[301], /new[301]/route or /new[301].html
-                $regex = '/.*(\[(30[1-7])\])(.\w+|\/.*?)?$/';
+                // Check for redirect code in the route: e.g. /new/[301], /new[301]/route, /new[301].html, /new[301]?a=1&b=2 or /new[301].html?a=1
+                $regex = '/.*(\[(30[1-7])\])(.\w+|\/.*?)?([?#].*)?$/';
                 preg_match($regex, (string) $route, $matches);
                 if ($matches) {
                     $route = str_replace($matches[1], '', $matches[0]);
@@ -545,7 +682,7 @@ class Grav extends Container
                 }
             }
 
-            if ($uri::isExternal($route)) {
+            if ($external) {
                 $url = $route;
             } else {
                 $url = rtrim($uri->rootUrl(), '/') . '/';
@@ -554,6 +691,20 @@ class Grav extends Container
                     $url .= trim((string) $route, '/'); // Remove trailing slash
                 } else {
                     $url .= ltrim((string) $route, '/'); // Support trailing slash default routes
+                }
+
+                // A request for `/section.md` that Grav redirects (to a first
+                // child, a default route, a language prefix) should land on
+                // Markdown too, or the agent following it silently gets HTML.
+                if ($uri->extension() === MarkdownOutput::FORMAT
+                    && MarkdownOutput::enabled()
+                    && !preg_match('/[?#]/', $url)
+                    && !Utils::pathinfo($url, PATHINFO_EXTENSION)) {
+                    // The site root has nothing to carry an extension; it is `/index.md`.
+                    if (trim((string) parse_url($url, PHP_URL_PATH), '/') === '') {
+                        $url = rtrim($url, '/') . '/index';
+                    }
+                    $url .= '.' . MarkdownOutput::FORMAT;
                 }
             }
         } elseif ($route instanceof Route) {
@@ -643,16 +794,19 @@ class Grav extends Container
     {
         /** @var EventDispatcherInterface $events */
         $events = $this['events'];
-        $eventName = $event::class;
-
-        $timestamp = microtime(true);
-        $event = $events->dispatch($event);
 
         /** @var Debugger $debugger */
         $debugger = $this['debugger'];
-        $debugger->addEvent($eventName, $event, $events, $timestamp);
+        if ($debugger->enabled()) {
+            $eventName = $event::class;
+            $timestamp = microtime(true);
+            $event = $events->dispatch($event);
+            $debugger->addEvent($eventName, $event, $events, $timestamp);
 
-        return $event;
+            return $event;
+        }
+
+        return $events->dispatch($event);
     }
 
     /**
@@ -670,14 +824,17 @@ class Grav extends Container
             $event = new Event();
         }
 
-        $timestamp = microtime(true);
-        $events->dispatch($event, $eventName);
-
         /** @var Debugger $debugger */
         $debugger = $this['debugger'];
         if ($debugger->enabled()) {
+            $timestamp = microtime(true);
+            $events->dispatch($event, $eventName);
             $debugger->addEvent($eventName, $event, $events, $timestamp);
+
+            return $event;
         }
+
+        $events->dispatch($event, $eventName);
 
         return $event;
     }
@@ -694,9 +851,14 @@ class Grav extends Container
             @ignore_user_abort(true);
         }
 
-        // Close the session allowing new requests to be handled.
+        // Close the session allowing new requests to be handled. A failure here must
+        // not cost every plugin its onShutdown work, so it is logged and skipped.
         if (isset($this['session'])) {
-            $this['session']->close();
+            try {
+                $this['session']->close();
+            } catch (\Throwable $e) {
+                $this['log']->error('Session close failed during shutdown: ' . $e->getMessage());
+            }
         }
 
         /** @var Config $config */
@@ -707,7 +869,7 @@ class Grav extends Container
 
             // FastCGI allows us to flush all response data to the client and finish the request.
             $success = function_exists('fastcgi_finish_request') ? @fastcgi_finish_request() : false;
-            if (!$success) {
+            if (!$success && !headers_sent()) {
                 // Unfortunately without FastCGI there is no way to force close the connection.
                 // We need to ask browser to close the connection for us.
 
@@ -735,7 +897,7 @@ class Grav extends Container
                         $canSetContentLength = false;
                     }
 
-                    if ($canSetContentLength) {
+                    if ($canSetContentLength && ob_get_level() > 0) {
                         // Get length and close the connection (only when not using compression).
                         header('Content-Length: ' . ob_get_length());
                     }
@@ -743,14 +905,25 @@ class Grav extends Container
 
                 header('Connection: close');
 
-                ob_end_flush();
-                @ob_flush();
+                // close() has already emptied every buffer before echoing, so
+                // there may be nothing left to end here.
+                self::endOutputBuffers(true);
+                flush();
+            } elseif (!$success) {
+                // Headers are out already (close() echoed the body, or the body
+                // was streamed), so the connection cannot be closed early. Push
+                // whatever is buffered so the client at least has the response.
+                self::endOutputBuffers(true);
                 flush();
             }
         }
 
         // Run any time consuming tasks.
         $this->fireEvent('onShutdown');
+
+        // Compile the configuration and language caches written by this request into OPcache
+        // now that the response is out.
+        CompiledBase::precompilePending();
     }
 
     /**
@@ -798,6 +971,8 @@ class Grav extends Container
      */
     protected static function load(array $values)
     {
+        header_register_callback([Utils::class, 'enforcePrivateCacheControl']);
+
         $container = new static($values);
 
         $container['debugger'] = new Debugger();
@@ -854,23 +1029,29 @@ class Grav extends Container
         $pages = $this['pages'];
         $page = $pages->find($path_parts['dirname'], true);
 
+        // The lookup includes pages that are not routable, so media kept in a
+        // `routable: false` folder or a module is still served. Media of an
+        // unpublished page is not, any more than the page itself: a module goes
+        // with the page that includes it, and a page under an unpublished parent
+        // with `cascade_unpublish` reports itself unpublished. Nor is media of a
+        // page that has no file for the active language: the pages are indexed
+        // from the files that language reads, so the folder stands in for the
+        // page without its header. It reports itself published and has no
+        // `access` rules for a listener to check, whatever the page says in the
+        // languages it is written in.
+        for ($owner = $page; $owner instanceof PageInterface; $owner = $owner->isModule() ? $owner->parent() : null) {
+            if (!$owner->published() || $this->isUntranslated($owner)) {
+                $page = null;
+                break;
+            }
+        }
+
         $uri_extension = strtolower($uri->extension() ?? '');
         $fallback_types = $config->get('system.media.allowed_fallback_types');
         $supported_types = $config->get('media.types');
 
-        $parsed_url = parse_url(rawurldecode($uri->basename()));
-        if (isset($parsed_url['scheme']) && !preg_match('/^[a-zA-Z][a-zA-Z0-9+.-]*$/', $parsed_url['scheme'])) {
-            // getgrav/grav#3933: parse_url() misreads a basename that merely
-            // contains a literal ':' (e.g. a timestamp such as
-            // "2025-06-29T13:36:56.png") as a scheme:path split, because
-            // unlike RFC 3986 it allows a "scheme" to start with a digit.
-            // A real scheme never does, so rebuild the original basename as
-            // a plain path in that case (see Excerpts::parseUrl() for the
-            // same fix applied to markdown image/link resolution).
-            $parsed_url['path'] = $parsed_url['scheme'] . ':' . ($parsed_url['host'] ?? '') . ($parsed_url['path'] ?? '');
-            unset($parsed_url['scheme'], $parsed_url['host'], $parsed_url['port'], $parsed_url['user'], $parsed_url['pass']);
-        }
-        $media_file = isset($parsed_url['path']) ? $parsed_url['path'] : '';
+        // Decode the path basename once; encoded punctuation belongs to the filename.
+        $media_file = rawurldecode((string) $uri->basename());
 
         $event = new Event([
             'uri' => $uri,
@@ -906,31 +1087,54 @@ class Grav extends Container
                 // developer-controlled arguments and are unaffected by this toggle.
                 if ($config->get('system.images.url_actions', false)) {
                     $max_pixels = (int) $config->get('system.images.max_pixels', 25000000);
+                    // Only raster images allocate a canvas. Track their size
+                    // through the chain of actions, so each one is measured
+                    // against what the previous ones left.
+                    $raster = $medium instanceof ImageMedium;
+                    $size = $raster ? ImageFile::decodedSize((string) $medium->get('filepath')) : null;
+                    $width = (int) ($size[0] ?? 0);
+                    $height = (int) ($size[1] ?? 0);
                     foreach ($uri->query(null, true) as $action => $params) {
                         if (in_array($action, ImageMedium::$magic_actions, true)) {
                             $args = explode(',', (string) $params);
-                            // Reject request-derived resize dimensions above the
-                            // total-pixel ceiling. The GD/Imagick output buffer is
-                            // allocated as width*height*4 bytes outside PHP's
-                            // memory_limit, so an unbounded request exhausts RAM.
-                            // The output width/height are the last two positions in
-                            // each $magic_resize_actions entry (crop is x,y,w,h).
-                            if ($max_pixels > 0 && isset(ImageMedium::$magic_resize_actions[$action])) {
-                                $positions = ImageMedium::$magic_resize_actions[$action];
-                                $w_pos = $positions[count($positions) - 2] ?? null;
-                                $h_pos = $positions[count($positions) - 1] ?? null;
-                                $width = ($w_pos !== null && isset($args[$w_pos]) && is_numeric($args[$w_pos])) ? (int) $args[$w_pos] : 0;
-                                $height = ($h_pos !== null && isset($args[$h_pos]) && is_numeric($args[$h_pos])) ? (int) $args[$h_pos] : 0;
-                                if ($width > 0 && $height > 0 && ($width * $height) > $max_pixels) {
+                            // Reject actions whose canvas is above the
+                            // total-pixel ceiling. A canvas takes at least
+                            // width*height*4 bytes: PHP's bundled GD takes them from
+                            // memory_limit, where running out is a fatal error, and
+                            // Imagick or a system libgd from RAM outside it. The canvas is
+                            // measured, not the query numbers: `forceResize=46000`
+                            // and `zoomCrop=46000,1` both allocate 46000x46000, and
+                            // `gaussianBlur=14` 8192x8192.
+                            if ($max_pixels > 0 && $raster) {
+                                $canvas = ImageMedium::urlActionCanvas($action, $args, $width, $height);
+                                if ($canvas === null || $canvas[0] > $max_pixels) {
                                     return false;
                                 }
+                                $width = (int) $canvas[1];
+                                $height = (int) $canvas[2];
                             }
                             call_user_func_array([&$medium, $action], $args);
                         }
                     }
+
+                    // That refuses what it can before the source is decoded, but
+                    // it only predicts the size each action starts from: the Exif
+                    // orientation fix queued ahead of the actions, or a resize
+                    // that declines to enlarge, leaves another size than it
+                    // expects. So every action is measured again as it runs, on
+                    // the image as it really is by then.
+                    if ($max_pixels > 0 && $raster) {
+                        $medium->maxPixels($max_pixels);
+                    }
                 }
 
-                Utils::download($medium->path(), false);
+                try {
+                    $file = $medium->path();
+                } catch (RangeException) {
+                    return false;
+                }
+
+                Utils::download($file, false);
             }
 
             // unsupported media type, try to download it...
@@ -947,11 +1151,65 @@ class Grav extends Container
                 if (in_array(ltrim((string) $extension, '.'), $config->get('system.media.unsupported_inline_types', []), true)) {
                     $download = false;
                 }
-                Utils::download($page->path() . DIRECTORY_SEPARATOR . $uri->basename(), $download);
+                // The basename is still percent-encoded, so decode it the way the
+                // media lookup above does, or a file that is not in the media
+                // collection (a retina `@2x` file) 404s when its name has a space
+                // or a non-ASCII character. Decoding can yield a `/` from `%2F`,
+                // so anything that is not a bare file name is refused.
+                // getgrav/grav#4332.
+                $filename = rawurldecode((string) $uri->basename());
+                if ($filename !== '' && strpbrk($filename, "/\\\0") === false) {
+                    Utils::download($page->path() . DIRECTORY_SEPARATOR . $filename, $download);
+                }
             }
         }
 
         // Nothing found
+        return false;
+    }
+
+    /**
+     * Whether the folder belongs to a page that has no file for the active language.
+     *
+     * True when the folder has page files and none of them is one the active
+     * language reads (`Language::getFallbackPageExtensions()`). A folder without
+     * page files belongs to the nearest folder above it that has one.
+     *
+     * @param PageInterface $page
+     * @return bool
+     */
+    protected function isUntranslated(PageInterface $page): bool
+    {
+        /** @var Language $language */
+        $language = $this['language'];
+        if (!$language->enabled()) {
+            return false;
+        }
+
+        $all = $language->getPageExtensions();
+        $usable = $language->getFallbackPageExtensions();
+
+        // The root of the pages tree is never a page, whatever files it holds.
+        for ($folder = $page; $folder instanceof PageInterface && !$folder->root(); $folder = $folder->parent()) {
+            $path = (string)$folder->path();
+            $found = false;
+            foreach (is_dir($path) ? (scandir($path) ?: []) : [] as $filename) {
+                // The extension of a page file starts at the first dot, as in `Pages::recurse()`.
+                $pos = strpos($filename, '.');
+                $extension = $pos ? substr($filename, $pos) : '';
+                if (!in_array($extension, $all, true) || !is_file($path . DIRECTORY_SEPARATOR . $filename)) {
+                    continue;
+                }
+                if (in_array($extension, $usable, true)) {
+                    return false;
+                }
+                $found = true;
+            }
+            if ($found) {
+                return true;
+            }
+        }
+
         return false;
     }
 }

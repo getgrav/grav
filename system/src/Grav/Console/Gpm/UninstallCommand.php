@@ -163,7 +163,7 @@ class UninstallCommand extends GpmCommand
         }
 
         //check if there are packages that have this as a dependency. Abort and show list
-        $dependent_packages = $this->gpm->getPackagesThatDependOnPackage($slug);
+        $dependent_packages = $this->gpm->getPackagesThatDependOnPackage($slug, false);
         if (count($dependent_packages) > ($is_dependency ? 1 : 0)) {
             $io->newLine(2);
             $io->writeln('<red>Uninstallation failed.</red>');
@@ -193,6 +193,10 @@ class UninstallCommand extends GpmCommand
             }
 
             foreach ($dependencies as $dependency) {
+                // An `if_installed` dependency was never installed for this package, so it isn't offered for removal.
+                if (GPM::isConditionalDependency($dependency)) {
+                    continue;
+                }
                 $this->dependencies[] = $dependency['name'];
 
                 if (is_array($dependency)) {
@@ -203,6 +207,13 @@ class UninstallCommand extends GpmCommand
                 }
 
                 $dependencyPackage = $this->gpm->findPackage($dependency);
+
+                // Same false-not-null return as the install path: a dependency
+                // missing from the index would otherwise reach packageExists()
+                // and have its `package_type` read off a bool.
+                if (!$dependencyPackage) {
+                    continue;
+                }
 
                 $dependency_exists = $this->packageExists($dependency, $dependencyPackage);
 

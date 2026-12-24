@@ -118,7 +118,11 @@ class PageIndex extends FlexPageIndex implements PageCollectionInterface
         }
 
         if (isset($params)) {
-            $element = $element->getTranslation(ltrim($params, '.'));
+            // Storage key params are `template.lang` (see PageStorage::parseParams()); `.lang` and `lang` work, too.
+            if (mb_strpos($params, '.') !== false) {
+                [, $params] = explode('.', $params, 2);
+            }
+            $element = $element->getTranslation($params);
         }
 
         \assert(null === $element || $element instanceof PageObject);
@@ -165,7 +169,7 @@ class PageIndex extends FlexPageIndex implements PageCollectionInterface
             $row = array_merge_recursive($defaults, $row);
 
             /** @var PageObject $root */
-            $root = $this->getFlexDirectory()->createObject($row, '/', false);
+            $root = $this->getFlexDirectory()->createObjectFromStorage($row, '/', false);
             $root->name('root.md');
             $root->root(true);
 
@@ -447,9 +451,9 @@ class PageIndex extends FlexPageIndex implements PageCollectionInterface
                 }
             }
 
-            // We couldn't find a translation, remove entry from the list.
+            // No file in any of these languages: keep the entry as it is, so a listing
+            // (Admin2's page list) still shows the page, as untranslated.
             if (!isset($code, $template)) {
-                unset($entries['key']);
                 continue;
             }
 
@@ -1151,6 +1155,20 @@ class PageIndex extends FlexPageIndex implements PageCollectionInterface
     public function ofOneOfTheseTypes($types)
     {
         $collection = $this->__call('ofOneOfTheseTypes', [$types]);
+
+        return $collection;
+    }
+
+    /**
+     * Creates new collection excluding pages of the specified type(s)
+     *
+     * @param string|string[] $type
+     * @return static The collection
+     * @phpstan-return static<T,C>
+     */
+    public function notOfType($type)
+    {
+        $collection = $this->__call('notOfType', [$type]);
 
         return $collection;
     }

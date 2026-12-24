@@ -1,10 +1,15 @@
 <?php
 
+use Grav\Common\Twig\Sandbox\GravSourcePolicy;
 use Grav\Common\Twig\TwigEnvironment;
 use Twig\Environment;
 use Twig\Error\SyntaxError;
 use Twig\Extension\EscaperExtension;
+use Twig\Extension\SandboxExtension;
 use Twig\Loader\ArrayLoader;
+use Twig\Loader\FilesystemLoader;
+use Twig\Sandbox\CompileTimeSourcePolicyInterface;
+use Twig\Sandbox\SecurityPolicy;
 
 /**
  * Canaries for every patch Grav carries in the bundled getgrav/Twig fork.
@@ -24,10 +29,15 @@ use Twig\Loader\ArrayLoader;
  *    definition is allowed to sit under one.
  * 3. Parser strips those nested block references from a child template's body,
  *    so the definition does not also render where it was declared.
+ * 4. Compile-time source sandboxing: a source policy implementing
+ *    CompileTimeSourcePolicyInterface (GravSourcePolicy does) lets trusted
+ *    templates compile with no sandbox checks, plus a guard that hands a render
+ *    while the sandbox is switched on over to the fully checked variant.
  *
  * The behaviour that hangs off (2) and (3) is covered in depth by
- * TwigConditionalBlockTest and DeferredExtensionTest; what is pinned here is
- * that the patches exist at all, and that they stay as narrow as intended.
+ * TwigConditionalBlockTest and DeferredExtensionTest, and (4) by
+ * Sandbox/SourceSandboxCompilationTest; what is pinned here is that the patches
+ * exist at all, and that they stay as narrow as intended.
  */
 class TwigForkPatchesTest extends \PHPUnit\Framework\TestCase
 {
@@ -137,5 +147,63 @@ TWIG,
         ])->render('child.twig');
 
         self::assertSame('[FOO]', trim($output));
+    }
+
+    /**
+     * Divergence 4. Losing the interface is loud (GravSourcePolicy no longer
+     * loads), but losing the guard is silent: a trusted template loaded earlier
+     * would run unchecked inside a sandboxed render instead of handing over to
+     * its checked variant. Pin both, plus the class
+     * name suffix that keeps the two compiled forms apart.
+     */
+    public function testTrustedTemplatesCompileWithoutChecksButKeepTheGuard(): void
+    {
+        self::assertTrue(interface_exists(CompileTimeSourcePolicyInterface::class));
+        self::assertInstanceOf(CompileTimeSourcePolicyInterface::class, new GravSourcePolicy());
+
+        $dir = sys_get_temp_dir() . '/grav-fork-patch-' . bin2hex(random_bytes(6));
+        mkdir($dir);
+        file_put_contents($dir . '/t.twig', '{{ item.title }}');
+        try {
+            $env = new Environment(new FilesystemLoader($dir), ['cache' => false]);
+            $env->addExtension(new SandboxExtension(new SecurityPolicy(), false, new GravSourcePolicy()));
+            $code = $env->compileSource($env->getLoader()->getSourceContext('t.twig'));
+
+            self::assertStringNotContainsString('checkSecurity', $code);
+            self::assertStringContainsString('public function ensureSecurityCheckedOrHandOver()', $code);
+            self::assertStringContainsString('cannot be rendered while the sandbox is enabled', $code);
+            self::assertStringEndsWith('_sourced', $env->getTemplateClass('t.twig'));
+        } finally {
+            unlink($dir . '/t.twig');
+            rmdir($dir);
+        }
+    }
+
+    /**
+     * Divergence 5 (performance patches). Pin the lazy sandbox signature parity across
+     * Grav's Twig extensions and the skippable/direct-traversing visitor contracts.
+     */
+    public function testForkPerformanceContractsAndLazySandboxSignatureParity(): void
+    {
+        self::assertTrue(interface_exists(\Twig\Extension\SandboxSignatureExtensionInterface::class));
+        self::assertTrue(interface_exists(\Twig\NodeVisitor\SkippableNodeVisitorInterface::class));
+        self::assertTrue(interface_exists(\Twig\NodeVisitor\DirectTraversingNodeVisitorInterface::class));
+
+        $env = new TwigEnvironment(new ArrayLoader(['t.twig' => '{{ item.title }}']), ['cache' => false]);
+        $env->addExtension(new SandboxExtension(new SecurityPolicy(), false, new GravSourcePolicy()));
+        $env->addExtension(new \Grav\Common\Twig\Extension\GravExtension());
+        $env->addExtension(new \Grav\Common\Twig\Extension\FilesystemExtension());
+        $env->addExtension(new \Twig\DeferredExtension\DeferredExtension());
+        $env->addExtension(new \Grav\Common\Twig\Sandbox\ContentIncludeExtension());
+        $env->addExtension(new \Grav\Common\Twig\Sandbox\PageWriteGuard());
+
+        $ref = new \ReflectionProperty(Environment::class, 'extensionSet');
+        $extSet = $ref->getValue($env);
+
+        $lazy = $extSet->getSandboxSignature();
+        $env->getFilters(); // force initExtensions()
+        $eager = $extSet->getSandboxSignature();
+
+        self::assertSame($eager, $lazy, 'Lazy getSandboxSignature() must stay identical to eager signature on Grav extensions.');
     }
 }

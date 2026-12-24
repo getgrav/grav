@@ -10,8 +10,10 @@ use Twig\Sandbox\SecurityNotAllowedFilterError;
 use Twig\Sandbox\SecurityNotAllowedFunctionError;
 use Twig\Sandbox\SecurityNotAllowedMethodError;
 use Twig\Sandbox\SecurityNotAllowedTagError;
+use Twig\Sandbox\SecurityNotAllowedTestError;
 use Twig\Sandbox\SecurityPolicyInterface;
 use Twig\TwigFunction;
+use Twig\TwigTest;
 
 /**
  * Tests for the Twig sandbox policy wired up by Security::buildTwigSandboxPolicy()
@@ -33,7 +35,6 @@ class TwigSandboxTest extends \PHPUnit\Framework\TestCase
         foreach (['twigSandboxPolicy', 'twigSandboxPolicyKey'] as $prop) {
             if ($reflection->hasProperty($prop)) {
                 $p = $reflection->getProperty($prop);
-                $p->setAccessible(true);
                 $p->setValue(null, null);
             }
         }
@@ -209,6 +210,70 @@ class TwigSandboxTest extends \PHPUnit\Framework\TestCase
         }
     }
 
+    /**
+     * Sandboxed content reads only the named account fields, and no by-key
+     * getter is callable on an account. A regular account is also a Data
+     * object, so this holds whatever `config_access` is set to.
+     *
+     * @dataProvider providerConfigAccess
+     */
+    public function testBuildPolicy_BlocksByKeyGettersOnAccounts(bool $configAccess): void
+    {
+        $grav = \Grav\Common\Grav::instance();
+        $previous = $grav['config']->get('security.twig_content.config_access');
+        $grav['config']->set('security.twig_content.config_access', $configAccess);
+        try {
+            $policy = Security::buildTwigSandboxPolicy();
+            $account = new \Grav\Common\User\DataUser\User(['username' => 'admin', 'email' => 'admin@example.com', 'hashed_password' => 'secret']);
+
+            foreach (['offsetGet', 'offsetExists', 'get', 'value', 'getProperty', 'toArray'] as $method) {
+                try {
+                    $policy->checkMethodAllowed($account, $method);
+                    self::fail("UserInterface::{$method} must be blocked (config_access=" . var_export($configAccess, true) . ')');
+                } catch (SecurityNotAllowedMethodError $e) {
+                    $this->addToAssertionCount(1);
+                }
+            }
+
+            $this->assertDoesNotThrow(fn() => $policy->checkMethodAllowed($account, 'authorize'));
+            foreach (['username', 'email', 'fullname', 'authenticated'] as $property) {
+                $this->assertDoesNotThrow(fn() => $policy->checkPropertyAllowed($account, $property));
+            }
+
+            $this->expectException(\Twig\Sandbox\SecurityNotAllowedPropertyError::class);
+            $policy->checkPropertyAllowed($account, 'hashed_password');
+        } finally {
+            $grav['config']->set('security.twig_content.config_access', $previous);
+        }
+    }
+
+    public static function providerConfigAccess(): array
+    {
+        return [[false], [true]];
+    }
+
+    public function testSandboxRender_ReadsNamedAccountFieldsOnly(): void
+    {
+        $account = new \Grav\Common\User\DataUser\User(['username' => 'admin', 'email' => 'admin@example.com', 'hashed_password' => 'secret']);
+        $env = $this->sandboxEnv([
+            'fields'    => "{{ account.username }} {{ account['email'] }}",
+            'method'    => "{{ account.offsetGet('hashed_password') }}",
+            'attribute' => "{{ attribute(account, 'offsetGet', ['hashed_password']) }}",
+            'key'       => "{{ account['hashed_password'] }}",
+            'get'       => "{{ account.get('hashed_password') }}",
+        ]);
+
+        self::assertSame('admin admin@example.com', $env->render('fields', ['account' => $account]));
+        foreach (['method', 'attribute', 'key', 'get'] as $name) {
+            try {
+                $output = $env->render($name, ['account' => $account]);
+                self::fail("Template '{$name}' must be blocked, rendered: {$output}");
+            } catch (SecurityError $e) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
     // =========================================================================
     // Media access: page-content Twig must be able to read media members under
     // the sandbox. Regression for getgrav/grav#4105 — a modular page with
@@ -240,6 +305,73 @@ class TwigSandboxTest extends \PHPUnit\Framework\TestCase
 
         $this->expectException(SecurityNotAllowedMethodError::class);
         $policy->checkMethodAllowed($medium, 'set');
+    }
+
+    // =========================================================================
+    // Page accessors are getter and setter in one method, and the policy is asked
+    // about the name of a call only. The members that name a page's file or
+    // folder stay off the PageInterface row, so content can't change them.
+    // =========================================================================
+
+    /**
+     * @dataProvider pagePathSetterProvider
+     */
+    public function testBuildPolicy_BlocksPagePathSetters(string $method): void
+    {
+        $policy = Security::buildTwigSandboxPolicy();
+
+        $this->expectException(SecurityNotAllowedMethodError::class);
+        $policy->checkMethodAllowed(new \Grav\Common\Page\Page(), $method);
+    }
+
+    public static function pagePathSetterProvider(): array
+    {
+        return [
+            'filepath' => ['filepath'],
+            'filePath' => ['filePath'],
+            'path'     => ['path'],
+            'folder'   => ['folder'],
+            'name'     => ['name'],
+        ];
+    }
+
+    /**
+     * @dataProvider pageRepointTemplateProvider
+     */
+    public function testSandboxRender_PageFileLocationCannotBeChanged(string $template): void
+    {
+        $file = tempnam(sys_get_temp_dir(), 'grav-sandbox-');
+        file_put_contents($file, 'CANARY');
+        $page = new \Grav\Common\Page\Page();
+        $env = $this->sandboxEnv(['hit' => $template]);
+
+        try {
+            $env->render('hit', ['page' => $page, 'file' => $file]);
+            self::fail('Page::filePath()/path() must not be callable from sandboxed content');
+        } catch (SecurityNotAllowedMethodError $e) {
+            self::assertNotSame($file, $page->filePath());
+            self::assertNotSame(dirname($file), $page->path());
+        } finally {
+            unlink($file);
+        }
+    }
+
+    public static function pageRepointTemplateProvider(): array
+    {
+        return [
+            'filepath + value(content)' => ["{% do page.filepath(file) %}{{ page.value('content') }}"],
+            'path + media'              => ["{% do page.path(file|split('/')|slice(0, -1)|join('/')) %}{{ page.media.all|keys|join(',') }}"],
+        ];
+    }
+
+    public function testBuildPolicy_AllowsPageMembers(): void
+    {
+        $policy = Security::buildTwigSandboxPolicy();
+        $page = new \Grav\Common\Page\Page();
+
+        foreach (['title', 'route', 'url', 'content', 'value', 'media', 'find', 'collection'] as $method) {
+            $this->assertDoesNotThrow(fn() => $policy->checkMethodAllowed($page, $method));
+        }
     }
 
     // =========================================================================
@@ -306,6 +438,54 @@ class TwigSandboxTest extends \PHPUnit\Framework\TestCase
         $env->render('hit');
     }
 
+    /**
+     * `x is constant('NAME')` compiles to PHP's constant() with a name the content
+     * picks: the function refused above, behind a comparison. Twig reports it to the
+     * policy because it is the one core test not flagged always_allowed_in_sandbox.
+     *
+     * @dataProvider providerConstantTestTemplates
+     */
+    public function testSandboxRender_BlocksConstantTest(string $template): void
+    {
+        $env = $this->sandboxEnv(['hit' => $template]);
+        $this->expectException(SecurityNotAllowedTestError::class);
+        $env->render('hit', ['page' => new \Grav\Common\Page\Page()]);
+    }
+
+    public static function providerConstantTestTemplates(): array
+    {
+        return [
+            'global constant' => ["{{ 'Linux' is constant('PHP_OS') ? 'y' : 'n' }}"],
+            'negated'         => ["{{ 'Linux' is not constant('PHP_OS') ? 'y' : 'n' }}"],
+            'class constant'  => ["{{ 1 is constant('ROUTABLE', page) ? 'y' : 'n' }}"],
+        ];
+    }
+
+    public function testSandboxRender_ConstantTestFollowsFunctionAllowlist(): void
+    {
+        $config = \Grav\Common\Grav::instance()['config'];
+        $saved = $config->get('security.twig_sandbox.allowed_functions');
+        $config->set('security.twig_sandbox.allowed_functions', ['constant']);
+
+        try {
+            $env = $this->sandboxEnv(['hit' => "{{ PHP_OS is constant('PHP_OS') ? 'y' : 'n' }}"]);
+            self::assertSame('y', $env->render('hit', ['PHP_OS' => PHP_OS]));
+        } finally {
+            $config->set('security.twig_sandbox.allowed_functions', $saved);
+        }
+    }
+
+    public function testSandboxRender_OtherTestsStayUnrestricted(): void
+    {
+        // Twig's safe built-in tests never reach the policy; a test an extension
+        // registers does, and is not held to a list yet.
+        $env = $this->sandboxEnv([
+            'hit' => "{{ 4 is divisible by(2) and 3 is odd and [] is empty and x is not defined and (x ?? 'd') == 'd' and 'x' is unite_ready ? 'y' : 'n' }}",
+        ]);
+        $env->addTest(new TwigTest('unite_ready', static fn($value) => true));
+        self::assertSame('y', $env->render('hit'));
+    }
+
     public function testSandboxRender_BlocksEvaluateTwigFunction(): void
     {
         // Register a stub `evaluate_twig` so the parser knows the function exists;
@@ -345,6 +525,26 @@ class TwigSandboxTest extends \PHPUnit\Framework\TestCase
     {
         $env = $this->sandboxEnv(['hit' => "{% for i in 1..3 %}{{ i }}{% endfor %}"]);
         self::assertSame('123', $env->render('hit'));
+    }
+
+    public function testSandboxRender_AllowsGuardTag(): void
+    {
+        $env = $this->sourcePolicySandboxEnv([
+            '@Page:hit' => "{% guard filter upper %}{{ 'a'|upper }}{% endguard %}"
+                . "{% guard function no_such_fn %}{{ no_such_fn() }}{% else %}b{% endguard %}",
+        ]);
+        self::assertSame('Ab', $env->render('@Page:hit'));
+    }
+
+    public function testSandboxRender_GuardBodyIsStillChecked(): void
+    {
+        // `constant` exists, so the guard keeps its body; the sandbox must
+        // still refuse the call inside it.
+        $env = $this->sourcePolicySandboxEnv([
+            '@Page:hit' => "{% guard function constant %}{{ constant('PHP_VERSION') }}{% endguard %}",
+        ]);
+        $this->expectException(SecurityNotAllowedFunctionError::class);
+        $env->render('@Page:hit');
     }
 
     // =========================================================================
@@ -565,6 +765,95 @@ class TwigSandboxTest extends \PHPUnit\Framework\TestCase
         self::assertSame([], $filter->get('system', []));
     }
 
+    /**
+     * theme_var(), header_var() and body_class() read the tree behind the
+     * `theme` variable by name, so a path redacted from the variable must not
+     * come back through them. A trusted theme template keeps the real value.
+     *
+     * @dataProvider themeConfigFunctionProvider
+     * @param string $template
+     * @param string $sandboxed
+     * @param string $trusted
+     */
+    public function testThemeConfigFunctionsHonorConfigDeniedPaths(string $template, string $sandboxed, string $trusted): void
+    {
+        $config = \Grav\Common\Grav::instance()['config'];
+        $prevTheme  = $config->get('theme');
+        $prevDenied = $config->get('security.twig_sandbox.config_denied_paths');
+
+        try {
+            $config->set('theme', ['maps_api_key' => 'THEME_SECRET_3', 'nested' => ['key' => 'THEME_SECRET_4', 'open' => 'yes'], 'accent' => 'blue']);
+            $config->set('security.twig_sandbox.config_denied_paths', ['theme.maps_api_key', 'theme.nested.key']);
+
+            $env = $this->sourcePolicySandboxEnv(['@Page:content' => $template, 'partials/base.html.twig' => $template]);
+            $vars = ['page' => new \Grav\Common\Page\Page()];
+
+            self::assertSame($sandboxed, $env->render('@Page:content', $vars));
+            self::assertSame($trusted, $env->render('partials/base.html.twig', $vars));
+        } finally {
+            $config->set('theme', $prevTheme);
+            $config->set('security.twig_sandbox.config_denied_paths', $prevDenied ?? []);
+        }
+    }
+
+    /**
+     * theme_var() walks page headers as plain data: a regular page's stdClass
+     * header and a Flex page's Header are read, any other object is skipped.
+     */
+    public function testThemeVarReadsPlainPageHeadersOnly(): void
+    {
+        $ext = new \Grav\Common\Twig\Extension\GravExtension();
+        $page = new class extends \Grav\Common\Page\Page {
+            public $stubHeader;
+            public function __construct()
+            {
+            }
+            public function header($var = null)
+            {
+                return $this->stubHeader;
+            }
+            public function exists()
+            {
+                return true;
+            }
+            public function root()
+            {
+                return false;
+            }
+            public function parent(?\Grav\Common\Page\Interfaces\PageInterface $var = null)
+            {
+                return null;
+            }
+        };
+
+        $page->stubHeader = (object) ['color' => 'red'];
+        self::assertSame('red', $ext->themeVarFunc([], 'color', null, $page));
+
+        $page->stubHeader = new \Grav\Common\Page\Header(['color' => 'green']);
+        self::assertSame('green', $ext->themeVarFunc([], 'color', null, $page));
+
+        $page->stubHeader = new class {
+            protected $color = 'blue';
+        };
+        self::assertSame('none', $ext->themeVarFunc([], "\0*\0color", 'none', $page));
+    }
+
+    /**
+     * @return array<string, array{0: string, 1: string, 2: string}>
+     */
+    public static function themeConfigFunctionProvider(): array
+    {
+        return [
+            'theme_var'         => ["[{{ theme_var('maps_api_key') }}]", '[]', '[THEME_SECRET_3]'],
+            'theme_var default' => ["[{{ theme_var('maps_api_key', 'none') }}]", '[none]', '[THEME_SECRET_3]'],
+            'theme_var nested'  => ["[{{ theme_var('nested.key') }}]", '[]', '[THEME_SECRET_4]'],
+            'theme_var parent'  => ["[{{ theme_var('nested')|join(',') }}]", '[yes]', '[THEME_SECRET_4,yes]'],
+            'header_var'        => ["[{{ header_var('maps_api_key') }}]", '[]', '[THEME_SECRET_3]'],
+            'body_class'        => ["[{{ body_class(['maps_api_key', 'accent']) }}]", '[ accent]', '[ maps_api_key accent]'],
+            'not denied'        => ["[{{ theme_var('accent') }}]", '[blue]', '[blue]'],
+        ];
+    }
+
     // =========================================================================
     // Per-page process defaults wired through Security::pageProcessDefaults():
     // when system.pages.process.twig is unset, the per-page twig flag inherits
@@ -651,6 +940,303 @@ class TwigSandboxTest extends \PHPUnit\Framework\TestCase
         return $env;
     }
 
+    /**
+     * Production wiring: Grav never enables the sandbox globally. It registers a
+     * SandboxExtension whose GravSourcePolicy decides per template, so anything
+     * under `@Page:` / `@Var:` is sandboxed and a theme file on disk is not.
+     *
+     * Building the environment the way sandboxEnv() does — sandboxed globally —
+     * is what let a dead dump guard ship: it asked
+     * SandboxExtension::isSandboxed() with no Source, which is only ever true
+     * under a global sandbox, so it passed in tests and never fired in
+     * production. Use this helper for anything that asserts a runtime guard.
+     *
+     * @param array $templates
+     * @return Environment
+     */
+    private function sourcePolicySandboxEnv(array $templates): Environment
+    {
+        $env = new Environment(new ArrayLoader($templates), ['cache' => false, 'strict_variables' => false]);
+        $env->addExtension(new StringLoaderExtension());
+        $env->addExtension(new SandboxExtension(
+            Security::buildTwigSandboxPolicy(),
+            false,
+            new \Grav\Common\Twig\Sandbox\GravSourcePolicy()
+        ));
+        $env->addExtension(new \Grav\Common\Twig\Extension\GravExtension());
+
+        return $env;
+    }
+
+    /**
+     * The `array` cast converted the object itself — toArray(), or `(array)` for
+     * anything without it — so it never reached checkMethodAllowed(). `toarray` on a
+     * raw Config is deliberately off the allowlist, and `(array)` on the Grav
+     * container exposes Pimple's private $values, handing sandboxed content every
+     * resolved service including the un-redacted Config.
+     *
+     * (GHSA-59qm-58v5-gvc5)
+     *
+     * @dataProvider arrayCastProvider
+     * @param string $template
+     */
+    public function testGhsa59qm_ArrayCastOfNonAllowlistedObjectIsBlockedUnderSourcePolicy(string $template): void
+    {
+        $config = new \Grav\Common\Config\Config([
+            'plugins' => ['email' => ['smtp' => ['password' => 'PLUGIN_SECRET_42']]],
+        ]);
+
+        $env = $this->sourcePolicySandboxEnv(['@Var:poc' => $template]);
+
+        $this->expectException(SecurityError::class);
+        $env->render('@Var:poc', ['subject' => $config]);
+    }
+
+    /**
+     * @return array<string,array{0:string}>
+     */
+    public static function arrayCastProvider(): array
+    {
+        return [
+            'filter form' => ['{{ subject|array|json_encode }}'],
+            'function form' => ['{{ array(subject)|json_encode }}'],
+            'piped to yaml' => ['{{ subject|array|yaml }}'],
+        ];
+    }
+
+    /**
+     * The redacting facade is what sandboxed content is supposed to reach, and
+     * `toarray` is allow-listed on it, so the guard must leave it alone. If this
+     * fails, the GHSA-59qm fix has over-reached and broken legitimate content.
+     */
+    public function testGhsa59qm_ArrayCastOfSandboxConfigFacadeStillWorks(): void
+    {
+        $facade = new \Grav\Common\Twig\Sandbox\SandboxConfig(
+            new \Grav\Common\Config\Config([
+                'site' => ['title' => 'Grav'],
+                'plugins' => ['email' => ['smtp' => ['password' => 'PLUGIN_SECRET_42']]],
+            ]),
+            ['plugins']
+        );
+
+        $env = $this->sourcePolicySandboxEnv(['@Var:ok' => '{{ (subject|array)["site"]["title"] }}']);
+
+        self::assertSame('Grav', $env->render('@Var:ok', ['subject' => $facade]));
+    }
+
+    /**
+     * Plain values and stdClass must still cast, or the guard breaks ordinary
+     * page content that uses `|array` on a list or a page header.
+     */
+    public function testGhsa59qm_ArrayCastOfPlainValuesStillWorks(): void
+    {
+        $env = $this->sourcePolicySandboxEnv([
+            '@Var:list' => '{{ (subject|array)|join(",") }}',
+        ]);
+
+        self::assertSame('a,b', $env->render('@Var:list', ['subject' => ['a', 'b']]));
+
+        $obj = new \stdClass();
+        $obj->title = 'Hello';
+        $env2 = $this->sourcePolicySandboxEnv(['@Var:obj' => '{{ (subject|array)["title"] }}']);
+
+        self::assertSame('Hello', $env2->render('@Var:obj', ['subject' => $obj]));
+    }
+
+    /**
+     * `array_key_value(key, val, object)` only ever extends a real array. Given an
+     * object it returns a new array and leaves the object alone, since writing
+     * into it would be an offsetSet() call the policy never checks.
+     */
+    public function testArrayKeyValueDoesNotWriteIntoObjectsUnderSourcePolicy(): void
+    {
+        $assets = new \Grav\Common\Assets();
+        $collections = $assets->getCollections();
+
+        $env = $this->sourcePolicySandboxEnv([
+            '@Page:extend' => '{{ array_key_value("collections", {"a": {"/user/data/example.css": {"loading": "inline"}}}, assets)|keys|join(",") }}',
+        ]);
+
+        self::assertSame('collections', $env->render('@Page:extend', ['assets' => $assets]));
+        self::assertSame($collections, $assets->getCollections());
+    }
+
+    /**
+     * The documented use, building an associative array one key at a time.
+     */
+    public function testArrayKeyValueStillBuildsArraysUnderSourcePolicy(): void
+    {
+        $env = $this->sourcePolicySandboxEnv([
+            '@Page:ok' => '{{ array_key_value("b", 2, array_key_value("a", 1))|json_encode }}',
+        ]);
+
+        self::assertSame('{"a":1,"b":2}', html_entity_decode($env->render('@Page:ok')));
+    }
+
+    /**
+     * print_r reflects private state, so it walked straight through the redacting
+     * SandboxConfig facade and returned the whole config tree — the exact leak
+     * GHSA-mc5q-6hpj-rp7j was supposed to close, and did not. Assert it through the
+     * source policy, which is how Grav actually renders content.
+     */
+    public function testGhsaRfr9_ReflectiveDumpOfConfigFacadeIsBlockedUnderSourcePolicy(): void
+    {
+        $facade = new \Grav\Common\Twig\Sandbox\SandboxConfig(
+            new \Grav\Common\Config\Config(['plugins' => ['email' => ['smtp' => ['password' => 'PLUGIN_SECRET_42']]]]),
+            ['plugins']
+        );
+
+        $env = $this->sourcePolicySandboxEnv(['@Var:poc' => '{{ config|print_r }}']);
+
+        $this->expectException(SecurityNotAllowedFilterError::class);
+        $env->render('@Var:poc', ['config' => $facade]);
+    }
+
+    /**
+     * The serializing half of the same guard: a raw Config is not an allow-listed
+     * class, so json_encode / yaml_encode / string must refuse it under the
+     * source policy too.
+     *
+     * @dataProvider serializingDumpFilterProvider
+     * @param string $template
+     */
+    public function testGhsaRfr9_SerializingDumpOfRawConfigIsBlockedUnderSourcePolicy(string $template): void
+    {
+        $real = new \Grav\Common\Config\Config([
+            'plugins' => ['email' => ['smtp' => ['password' => 'PLUGIN_SECRET_42']]],
+        ]);
+
+        $env = $this->sourcePolicySandboxEnv(['@Var:poc' => $template]);
+
+        $this->expectException(SecurityNotAllowedFilterError::class);
+        $env->render('@Var:poc', ['config' => $real]);
+    }
+
+    /**
+     * @return array<string, array{0: string}>
+     */
+    public static function serializingDumpFilterProvider(): array
+    {
+        return [
+            'json_encode' => ['{{ config|json_encode }}'],
+            'yaml_encode' => ['{{ config|yaml_encode }}'],
+            'string'      => ['{{ config|string }}'],
+            // The function form must take the same guarded path as the filter.
+            // An object inside an array reaches json_encode(), which calls
+            // jsonSerialize() without asking the sandbox.
+            'string function'                => ['{{ string(config) }}'],
+            'string function, array wrapped' => ['{{ string([config]) }}'],
+            'string function, hash wrapped'  => ['{{ string({a: config}) }}'],
+        ];
+    }
+
+    /**
+     * Guarding the `string` function must not break it on plain values in
+     * sandboxed content.
+     */
+    public function testSandboxRender_StringFunctionStillCastsPlainValues(): void
+    {
+        $env = $this->sourcePolicySandboxEnv([
+            '@Var:ok' => '{{ string(true) }}|{{ string(42) }}|{{ string(["a", "b"]) }}|{{ string(subject) }}',
+        ]);
+
+        $obj = new \stdClass();
+        $obj->title = 'Hello';
+
+        self::assertSame('1|42|["a","b"]|[{"title":"Hello"}]', html_entity_decode($env->render('@Var:ok', ['subject' => [$obj]])));
+    }
+
+    /**
+     * The dump guard walks the properties of a stdClass (a page header) the way
+     * it walks arrays, so an object kept inside one gets the same check.
+     *
+     * @dataProvider serializingDumpFilterProvider
+     * @param string $template
+     */
+    public function testSerializingDumpOfHeaderHoldingDataObjectIsBlockedUnderSourcePolicy(string $template): void
+    {
+        $header = (object) [
+            'title' => 'Page',
+            'login' => ['parent_acl' => false],
+            'login.merged' => new \Grav\Common\Data\Data(['site_host' => 'example.com']),
+        ];
+
+        $env = $this->sourcePolicySandboxEnv(['@Var:header' => $template]);
+
+        $this->expectException(SecurityNotAllowedFilterError::class);
+        $env->render('@Var:header', ['config' => $header]);
+    }
+
+    /**
+     * A header that really is YAML data (scalars, arrays, nested stdClass) must
+     * still dump, or `{{ page.header|json_encode }}` breaks for every page.
+     */
+    public function testSerializingDumpOfPlainHeaderStillWorksUnderSourcePolicy(): void
+    {
+        $header = (object) [
+            'title' => 'Page',
+            'taxonomy' => ['tag' => ['a', 'b']],
+            'nested' => (object) ['deep' => (object) ['ok' => true]],
+        ];
+
+        $env = $this->sourcePolicySandboxEnv(['@Var:ok' => '{{ config|json_encode }}']);
+
+        self::assertSame(json_encode($header), html_entity_decode($env->render('@Var:ok', ['config' => $header])));
+    }
+
+    /**
+     * Sandboxed content keeps output escaping on: the `autoescape` tag is not
+     * available there, as the `raw` filter is not. Trusted templates keep it.
+     */
+    public function testAutoescapeTagIsNotAllowedUnderSourcePolicy(): void
+    {
+        $template = '{% autoescape false %}{{ markup }}{% endautoescape %}';
+        $env = $this->sourcePolicySandboxEnv(['@Page:content' => $template, 'partials/base.html.twig' => $template]);
+
+        self::assertSame('<b>x</b>', $env->render('partials/base.html.twig', ['markup' => '<b>x</b>']));
+
+        $this->expectException(SecurityNotAllowedTagError::class);
+        $env->render('@Page:content', ['markup' => '<b>x</b>']);
+    }
+
+    /**
+     * `sort_by_key` reads `row[key]` from every row. In sandboxed content an
+     * object row must pass the same property check as `row[key]` in a template;
+     * arrays of arrays and trusted templates sort as before.
+     */
+    public function testSortByKeyChecksObjectRowsUnderSourcePolicy(): void
+    {
+        $real = new \Grav\Common\Config\Config(['plugins' => ['x' => 'b']]);
+        $env = $this->sourcePolicySandboxEnv([
+            '@Var:rows' => "{{ [{'plugins.x': 'a'}, config]|sort_by_key('plugins.x')|length }}",
+            '@Var:arrays' => "{{ [{'k': 'b'}, {'k': 'a'}]|sort_by_key('k')|column('k')|join(',') }}",
+            'partials/base.html.twig' => "{{ [{'plugins.x': 'a'}, config]|sort_by_key('plugins.x')|length }}",
+        ]);
+
+        self::assertSame('a,b', $env->render('@Var:arrays'));
+        self::assertSame('2', $env->render('partials/base.html.twig', ['config' => $real]));
+
+        $this->expectException(\Twig\Sandbox\SecurityNotAllowedPropertyError::class);
+        $env->render('@Var:rows', ['config' => $real]);
+    }
+
+    /**
+     * The same guard must not fire on a trusted (unsandboxed) source, or every
+     * theme partial that dumps an object breaks — the regression behind #4175.
+     */
+    public function testGhsaRfr9_TrustedSourceStillDumpsObjects(): void
+    {
+        $real = new \Grav\Common\Config\Config([
+            'plugins' => ['email' => ['smtp' => ['password' => 'PLUGIN_SECRET_42']]],
+        ]);
+        $facade = new \Grav\Common\Twig\Sandbox\SandboxConfig($real, ['plugins']);
+
+        $env = $this->sourcePolicySandboxEnv(['partials/base.html.twig' => '{{ config|print_r }}']);
+        $output = $env->render('partials/base.html.twig', ['config' => $facade]);
+
+        self::assertStringContainsString('PLUGIN_SECRET_42', $output);
+    }
+
     private function assertDoesNotThrow(callable $fn): void
     {
         try {
@@ -689,8 +1275,9 @@ class TwigSandboxTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
-     * Trusted templates on disk are never '@'-prefixed and stay unsandboxed,
-     * which is what lets editor content `{% include %}` a theme partial.
+     * Trusted templates on disk are never '@'-prefixed and stay unsandboxed
+     * when Grav renders them. One that editor content `{% include %}`s is
+     * covered by TwigEnvironment::render(), see SourceSandboxCompilationTest.
      */
     public function testSourcePolicy_LeavesDiskTemplatesUnsandboxed(): void
     {

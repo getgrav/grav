@@ -34,6 +34,9 @@ form:
                 type: markdown
                 validate:
                   type: textarea
+                  # Page body has no length ceiling: `0` opts out of the default
+                  # multiline guard, which used to reject long pages (#3643).
+                  max: 0
 
             header.media_order:
               type: pagemedia
@@ -56,6 +59,19 @@ form:
                   toggleable: true
                   label: PLUGIN_ADMIN.PUBLISHED
                   help: PLUGIN_ADMIN.PUBLISHED_HELP
+                  highlight: 1
+                  size: medium
+                  options:
+                    1: PLUGIN_ADMIN.YES
+                    0: PLUGIN_ADMIN.NO
+                  validate:
+                    type: bool
+
+                header.cascade_unpublish:
+                  type: toggle
+                  toggleable: true
+                  label: PLUGIN_ADMIN.CASCADE_UNPUBLISH
+                  help: PLUGIN_ADMIN.CASCADE_UNPUBLISH_HELP
                   highlight: 1
                   size: medium
                   options:

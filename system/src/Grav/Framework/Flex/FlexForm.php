@@ -13,6 +13,7 @@ use ArrayAccess;
 use Exception;
 use Grav\Common\Data\Blueprint;
 use Grav\Common\Data\Data;
+use Grav\Common\Data\ValidationException;
 use Grav\Common\Grav;
 use Grav\Common\Twig\Twig;
 use Grav\Common\Utils;
@@ -205,7 +206,7 @@ class FlexForm implements FlexObjectFormInterface, JsonSerializable
             case 'action':
             case 'data':
             case 'files':
-            case 'errors';
+            case 'errors':
             case 'fields':
             case 'blueprint':
             case 'page':
@@ -365,7 +366,11 @@ class FlexForm implements FlexObjectFormInterface, JsonSerializable
             try {
                 $blueprint = $this->getObject()->getBlueprint($this->name);
                 if ($this->form) {
-                    // We have field overrides available.
+                    // We have field overrides available. The object caches the blueprint it
+                    // just returned and FlexObject::update() validates and filters with it,
+                    // so extend a copy: page-authored overrides change the form only and
+                    // cannot lift a `security@` / `disabled` guard off the object itself.
+                    $blueprint = clone $blueprint;
                     $blueprint->extend(['form' => $this->form], true);
                     $blueprint->init();
                 }
@@ -592,7 +597,33 @@ class FlexForm implements FlexObjectFormInterface, JsonSerializable
     }
 
     /**
-     * Filter validated data.
+     * Validate the form data. A translated object is checked only on the values it writes, as its update() checks it:
+     * see {@see FlexObject::checkTranslatedUpdate()}.
+     *
+     * @param ArrayAccess|Data|null $data
+     * @return void
+     * @phpstan-param ArrayAccess<string,mixed>|Data|null $data
+     */
+    protected function validateData($data = null): void
+    {
+        if (!$data instanceof Data) {
+            return;
+        }
+
+        try {
+            $data->validate();
+        } catch (ValidationException $e) {
+            $object = $this->getTranslatedObject();
+            if (null === $object) {
+                throw $e;
+            }
+            $object->checkTranslatedUpdate($e, $data->toArray());
+        }
+    }
+
+    /**
+     * Filter validated data. For a translated object an empty translatable value clears the language's value, see
+     * {@see FlexObject::withClearedTranslatedValues()}, so it is not filtered into a value of the field's type.
      *
      * @param ArrayAccess|Data|null $data
      * @return void
@@ -601,7 +632,21 @@ class FlexForm implements FlexObjectFormInterface, JsonSerializable
     protected function filterData($data = null): void
     {
         if ($data instanceof Data) {
+            $object = $this->getTranslatedObject();
+            if (null !== $object) {
+                $data->merge($object->withClearedTranslatedValues($data->toArray()));
+            }
             $data->filter(true, true);
         }
+    }
+
+    /**
+     * @return FlexObject|null The form's object when it is a translated instance.
+     */
+    private function getTranslatedObject(): ?FlexObject
+    {
+        $object = $this->getObject();
+
+        return $object instanceof FlexObject && $object->isTranslation() ? $object : null;
     }
 }

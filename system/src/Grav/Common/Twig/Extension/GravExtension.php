@@ -18,8 +18,11 @@ use Grav\Common\Grav;
 use Grav\Common\Inflector;
 use Grav\Common\Language\Language;
 use Grav\Common\Page\Collection;
+use Grav\Common\Page\Header;
 use Grav\Common\Page\Interfaces\PageInterface;
+use Grav\Common\Page\Markdown\MarkdownOutput;
 use Grav\Common\Page\Media;
+use Grav\Common\Page\Medium\GlobalMedia;
 use Grav\Common\Scheduler\Cron;
 use Grav\Common\Security;
 use Grav\Common\Twig\TokenParser\TwigTokenParserCache;
@@ -40,8 +43,13 @@ use Grav\Framework\Psr7\Response;
 use Iterator;
 use JsonSerializable;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
+use Throwable;
 use Traversable;
 use Grav\Common\Twig\Sandbox\GravSecurityPolicy;
+use Grav\Common\Twig\Sandbox\PageWriteGuard;
+use Grav\Common\Twig\Sandbox\SandboxConfig;
+use Symfony\Component\VarDumper\Cloner\VarCloner;
+use Symfony\Component\VarDumper\Dumper\CliDumper;
 use Twig\Environment;
 use Twig\Error\RuntimeError;
 use Twig\Extension\AbstractExtension;
@@ -105,6 +113,14 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
     }
 
     /**
+     * @return array{}
+     */
+    public function getSandboxSignatureEntries(): array
+    {
+        return [];
+    }
+
+    /**
      * Return a list of all filters.
      *
      * @return array
@@ -114,6 +130,7 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
         return [
             new TwigFilter('*ize', $this->inflectorFilter(...)),
             new TwigFilter('absolute_url', $this->absoluteUrlFilter(...)),
+            new TwigFilter('html_to_markdown', $this->htmlToMarkdownFilter(...)),
             new TwigFilter('contains', $this->containsFilter(...)),
             new TwigFilter('chunk_split', $this->chunkSplitFilter(...)),
             new TwigFilter('nicenumber', $this->niceNumberFunc(...)),
@@ -139,7 +156,7 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
             new TwigFilter('safe_email', $this->safeEmailFilter(...), ['is_safe' => ['html']]),
             new TwigFilter('safe_truncate', Utils::safeTruncate(...)),
             new TwigFilter('safe_truncate_html', Utils::safeTruncateHTML(...)),
-            new TwigFilter('sort_by_key', $this->sortByKeyFilter(...)),
+            new TwigFilter('sort_by_key', $this->sortByKeyGuarded(...), ['needs_environment' => true, 'needs_is_sandboxed' => true]),
             new TwigFilter('starts_with', $this->startsWithFilter(...)),
             new TwigFilter('truncate', Utils::truncate(...)),
             new TwigFilter('truncate_html', Utils::truncateHTML(...)),
@@ -149,12 +166,12 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
             new TwigFilter('array_group_by', $this->arrayGroupByFilter(...), ['needs_is_sandboxed' => true]),
             new TwigFilter('basename', 'basename'),
             new TwigFilter('dirname', 'dirname'),
-            new TwigFilter('print_r', $this->printRGuarded(...), ['needs_environment' => true]),
-            new TwigFilter('yaml_encode', $this->yamlEncodeGuarded(...), ['needs_environment' => true]),
+            new TwigFilter('print_r', $this->printRGuarded(...), ['needs_environment' => true, 'needs_is_sandboxed' => true]),
+            new TwigFilter('yaml_encode', $this->yamlEncodeGuarded(...), ['needs_environment' => true, 'needs_is_sandboxed' => true]),
             // Overrides Twig core's `json_encode` filter so the sandbox guard
             // applies; the override wins because GravExtension is registered
             // after CoreExtension. (GHSA-mc5q-6hpj-rp7j)
-            new TwigFilter('json_encode', $this->jsonEncodeGuarded(...), ['needs_environment' => true]),
+            new TwigFilter('json_encode', $this->jsonEncodeGuarded(...), ['needs_environment' => true, 'needs_is_sandboxed' => true]),
             new TwigFilter('yaml_decode', $this->yamlDecodeFilter(...)),
             new TwigFilter('nicecron', $this->niceCronFilter(...)),
             new TwigFilter('replace_last', $this->replaceLastFilter(...)),
@@ -165,12 +182,12 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
             new TwigFilter('ta', $this->translateArray(...)),
 
             // Casting values
-            new TwigFilter('string', $this->stringGuarded(...), ['needs_environment' => true]),
+            new TwigFilter('string', $this->stringGuarded(...), ['needs_environment' => true, 'needs_is_sandboxed' => true]),
             new TwigFilter('int', $this->intFilter(...), ['is_safe' => ['all']]),
             new TwigFilter('bool', $this->boolFilter(...)),
             new TwigFilter('float', $this->floatFilter(...), ['is_safe' => ['all']]),
-            new TwigFilter('array', $this->arrayFilter(...)),
-            new TwigFilter('yaml', $this->yamlFilter(...)),
+            new TwigFilter('array', $this->arrayGuarded(...), ['needs_environment' => true, 'needs_is_sandboxed' => true]),
+            new TwigFilter('yaml', $this->yamlGuarded(...), ['needs_environment' => true, 'needs_is_sandboxed' => true]),
 
             // Object Types
             new TwigFilter('get_type', $this->getTypeFunc(...)),
@@ -181,9 +198,9 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
             new TwigFilter('array_diff', 'array_diff'),
 
             // Security fixes
-            new TwigFilter('filter', $this->filterFunc(...), ['needs_environment' => true]),
-            new TwigFilter('map', $this->mapFunc(...), ['needs_environment' => true]),
-            new TwigFilter('reduce', $this->reduceFunc(...), ['needs_environment' => true]),
+            new TwigFilter('filter', $this->filterFunc(...), ['needs_environment' => true, 'needs_is_sandboxed' => true]),
+            new TwigFilter('map', $this->mapFunc(...), ['needs_environment' => true, 'needs_is_sandboxed' => true]),
+            new TwigFilter('reduce', $this->reduceFunc(...), ['needs_environment' => true, 'needs_is_sandboxed' => true]),
             new TwigFilter('find', $this->findFunc(...), ['needs_environment' => true, 'needs_is_sandboxed' => true]),
             new TwigFilter('sort', $this->sortFunc(...), ['needs_environment' => true, 'needs_is_sandboxed' => true]),
         ];
@@ -197,7 +214,7 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
     public function getFunctions(): array
     {
         return [
-            new TwigFunction('array', $this->arrayFilter(...)),
+            new TwigFunction('array', $this->arrayGuarded(...), ['needs_environment' => true, 'needs_is_sandboxed' => true]),
             new TwigFunction('array_key_value', $this->arrayKeyValueFunc(...)),
             new TwigFunction('array_key_exists', 'array_key_exists'),
             new TwigFunction('array_unique', 'array_unique'),
@@ -207,12 +224,17 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
             new TwigFunction('authorize', $this->authorize(...)),
             new TwigFunction('debug', $this->dump(...), ['needs_context' => true, 'needs_environment' => true]),
             new TwigFunction('dump', $this->dump(...), ['needs_context' => true, 'needs_environment' => true]),
-            new TwigFunction('vardump', $this->vardumpGuarded(...), ['needs_environment' => true]),
-            new TwigFunction('print_r', $this->printRGuarded(...), ['needs_environment' => true]),
+            new TwigFunction('vardump', $this->vardumpGuarded(...), ['needs_environment' => true, 'needs_is_sandboxed' => true]),
+            new TwigFunction('print_r', $this->printRGuarded(...), ['needs_environment' => true, 'needs_is_sandboxed' => true]),
             new TwigFunction('http_response_code', 'http_response_code'),
             new TwigFunction('evaluate', $this->evaluateStringFunc(...), ['needs_context' => true]),
             new TwigFunction('evaluate_twig', $this->evaluateTwigFunc(...), ['needs_context' => true]),
             new TwigFunction('gist', $this->gistFunc(...)),
+            new TwigFunction('markdown_output', $this->markdownOutputFunc(...)),
+            new TwigFunction('markdown_frontmatter', $this->markdownFrontmatterFunc(...)),
+            new TwigFunction('markdown_body', $this->markdownBodyFunc(...)),
+            new TwigFunction('markdown_links', $this->markdownLinksFunc(...)),
+            new TwigFunction('markdown_url', $this->markdownUrlFunc(...)),
             new TwigFunction('nonce_field', $this->nonceFieldFunc(...)),
             new TwigFunction('pathinfo', 'pathinfo'),
             new TwigFunction('parseurl', 'parse_url'),
@@ -222,9 +244,9 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
             new TwigFunction('regex_filter', $this->regexFilter(...)),
             new TwigFunction('regex_match', $this->regexMatch(...)),
             new TwigFunction('regex_split', $this->regexSplit(...)),
-            new TwigFunction('string', $this->stringFilter(...)),
+            new TwigFunction('string', $this->stringGuarded(...), ['needs_environment' => true, 'needs_is_sandboxed' => true]),
             new TwigFunction('md5', $this->md5Filter(...)),
-            new TwigFunction('url', $this->urlFunc(...)),
+            new TwigFunction('url', $this->urlGuarded(...), ['needs_is_sandboxed' => true]),
             new TwigFunction('json_decode', $this->jsonDecodeFilter(...)),
             new TwigFunction('get_cookie', $this->getCookie(...)),
             new TwigFunction('redirect_me', $this->redirectFunc(...)),
@@ -232,9 +254,9 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
             new TwigFunction('isajaxrequest', $this->isAjaxFunc(...)),
             new TwigFunction('exif', $this->exifFunc(...)),
             new TwigFunction('media_directory', $this->mediaDirFunc(...)),
-            new TwigFunction('body_class', $this->bodyClassFunc(...), ['needs_context' => true]),
-            new TwigFunction('theme_var', $this->themeVarFunc(...), ['needs_context' => true]),
-            new TwigFunction('header_var', $this->pageHeaderVarFunc(...), ['needs_context' => true]),
+            new TwigFunction('body_class', $this->bodyClassGuarded(...), ['needs_context' => true, 'needs_is_sandboxed' => true]),
+            new TwigFunction('theme_var', $this->themeVarGuarded(...), ['needs_context' => true, 'needs_is_sandboxed' => true]),
+            new TwigFunction('header_var', $this->pageHeaderVarGuarded(...), ['needs_context' => true, 'needs_is_sandboxed' => true]),
             new TwigFunction('read_file', $this->readFileFunc(...)),
             new TwigFunction('nicenumber', $this->niceNumberFunc(...)),
             new TwigFunction('nicefilesize', $this->niceFilesizeFunc(...)),
@@ -321,17 +343,32 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      *    props; yaml_encode routes through its redacting toArray) while refusing
      *    a raw Config/Data or any other non-allow-listed object.
      *
+     * A page is an allow-listed class, and serializing one prints its header
+     * and body, so it passes only where content could read `page.header` and
+     * `page.content` (see PageWriteGuard::mayRead()).
+     *
      * No-op outside a sandboxed render, so trusted theme/plugin/modular Twig is
      * unaffected.
      *
      * @param Environment $env
+     * @param bool $isSandboxed
      * @param mixed $var
      * @param string $filter
      * @param bool $reflective
      * @return void
      */
-    protected function assertSandboxDumpSafe(Environment $env, mixed $var, string $filter, bool $reflective): void
+    protected function assertSandboxDumpSafe(Environment $env, bool $isSandboxed, mixed $var, string $filter, bool $reflective): void
     {
+        // $isSandboxed comes from Twig's `needs_is_sandboxed` flag, which resolves
+        // the CALLING TEMPLATE's sandbox state. That matters because Grav never
+        // turns the sandbox on globally — GravSourcePolicy decides per template,
+        // so SandboxExtension::isSandboxed() with no Source argument is false for
+        // every render Grav performs, and asking it that way made this whole guard
+        // a no-op in production.
+        if (!$isSandboxed) {
+            return;
+        }
+
         // The SandboxExtension is only registered when security.twig_sandbox.enabled
         // is true. With the sandbox off there is nothing to enforce, so these dump
         // filters behave like their unguarded Twig counterparts. Calling
@@ -345,10 +382,6 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
 
         /** @var SandboxExtension $sandbox */
         $sandbox = $env->getExtension(SandboxExtension::class);
-        if (!$sandbox->isSandboxed()) {
-            return;
-        }
-
         $policy = $sandbox->getSecurityPolicy();
         $this->scanSandboxDump($policy instanceof GravSecurityPolicy ? $policy : null, $var, $filter, $reflective);
     }
@@ -397,6 +430,21 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
                 $filter
             );
         }
+
+        if ($var instanceof PageInterface && !PageWriteGuard::mayRead($var)) {
+            throw new SecurityNotAllowedFilterError(
+                sprintf('Filter "%s" is not allowed on a page that is unpublished or has access rules inside sandboxed content.', $filter),
+                $filter
+            );
+        }
+
+        if ($var instanceof \stdClass) {
+            // A stdClass is plain data only as far as its properties are: a page
+            // header is YAML, but PHP code can put an object in it.
+            foreach (get_object_vars($var) as $item) {
+                $this->scanSandboxDump($policy, $item, $filter, $reflective, $depth + 1);
+            }
+        }
     }
 
     /**
@@ -404,9 +452,9 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      * @param mixed $var
      * @return string
      */
-    public function printRGuarded(Environment $env, mixed $var)
+    public function printRGuarded(Environment $env, bool $isSandboxed, mixed $var)
     {
-        $this->assertSandboxDumpSafe($env, $var, 'print_r', true);
+        $this->assertSandboxDumpSafe($env, $isSandboxed, $var, 'print_r', true);
         return $this->print_r($var);
     }
 
@@ -415,9 +463,9 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      * @param mixed $var
      * @return void
      */
-    public function vardumpGuarded(Environment $env, mixed $var)
+    public function vardumpGuarded(Environment $env, bool $isSandboxed, mixed $var)
     {
-        $this->assertSandboxDumpSafe($env, $var, 'vardump', true);
+        $this->assertSandboxDumpSafe($env, $isSandboxed, $var, 'vardump', true);
         $this->vardumpFunc($var);
     }
 
@@ -427,10 +475,115 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      * @param int $inline
      * @return string
      */
-    public function yamlEncodeGuarded(Environment $env, $data, $inline = 10)
+    public function yamlEncodeGuarded(Environment $env, bool $isSandboxed, $data, $inline = 10)
     {
-        $this->assertSandboxDumpSafe($env, $data, 'yaml_encode', false);
+        $this->assertSandboxDumpSafe($env, $isSandboxed, $data, 'yaml_encode', false);
         return $this->yamlEncodeFilter($data, $inline);
+    }
+
+    /**
+     * Guarded override of the `array` filter and its identical function form.
+     *
+     * arrayFilter() converts an object without ever asking the sandbox: it calls
+     * toArray() directly, or falls back to `(array)`, which exposes private and
+     * protected state. Both routes walk past GravSecurityPolicy::checkMethodAllowed(),
+     * and `toarray` on a raw Config or Data object is deliberately absent from the
+     * allowlist (see SandboxDefaults::methods()). The `grav` global is the raw DI
+     * container, so `grav|array` returned Pimple's private $values — every resolved
+     * service, including the un-redacted Config that buildSandboxVars() replaces with
+     * a filtered facade for exactly this reason. (GHSA-59qm-58v5-gvc5)
+     *
+     * @param Environment $env
+     * @param bool $isSandboxed
+     * @param mixed $input
+     * @return array
+     */
+    public function arrayGuarded(Environment $env, bool $isSandboxed, mixed $input)
+    {
+        $this->assertSandboxCastSafe($env, $isSandboxed, $input);
+
+        return $this->arrayFilter($input);
+    }
+
+    /**
+     * Guarded override of the `yaml` filter.
+     *
+     * The serializing twin of `yaml_encode` and it needs the same guard: without one
+     * it prints whatever the casts above hand it. On its own it cannot leak an object
+     * (Symfony's dumper refuses object serialization outright), but it is the natural
+     * printer for an already-cast array. (GHSA-59qm-58v5-gvc5)
+     *
+     * @param Environment $env
+     * @param bool $isSandboxed
+     * @param array|object $value
+     * @param int|null $inline
+     * @param int|null $indent
+     * @return string
+     */
+    public function yamlGuarded(Environment $env, bool $isSandboxed, $value, $inline = null, $indent = null): string
+    {
+        $this->assertSandboxDumpSafe($env, $isSandboxed, $value, 'yaml', false);
+
+        return $this->yamlFilter($value, $inline, $indent);
+    }
+
+    /**
+     * Decide whether an object may be cast to an array inside sandboxed content.
+     *
+     * Unlike assertSandboxDumpSafe(), this asks the question the cast actually poses.
+     * isClassAllowed() only tests whether the CLASS appears in the method allowlist,
+     * and Grav\Common\Grav does appear there (for offsetexists / getversion / theme),
+     * so reusing that helper would let the container straight through. What matters is
+     * whether toArray() itself is permitted on this object, which is the same question
+     * Twig would ask for `{{ obj.toArray }}`.
+     *
+     * Permitted inside a sandboxed template:
+     *  - anything that is not an object;
+     *  - stdClass, whose `(array)` cast cannot expose state the policy meant to hide;
+     *  - an object whose toArray() the policy allows (the SandboxConfig facade, Uri);
+     *  - an allow-listed Iterator, where the cast is iterator_to_array().
+     *
+     * Everything else is refused, which soft-fails the render and logs the violation
+     * like any other sandbox block. A site that needs the cast on a particular class
+     * can re-add `toarray` for it under security.twig_sandbox.allowed_methods, which
+     * is additive over the shipped defaults.
+     *
+     * @param Environment $env
+     * @param bool $isSandboxed
+     * @param mixed $input
+     * @return void
+     */
+    protected function assertSandboxCastSafe(Environment $env, bool $isSandboxed, mixed $input): void
+    {
+        if (!$isSandboxed || !is_object($input) || $input instanceof \stdClass) {
+            return;
+        }
+
+        // See assertSandboxDumpSafe(): the SandboxExtension is only registered when
+        // security.twig_sandbox.enabled is true, and with the sandbox off there is
+        // nothing to enforce (getgrav/grav#4175).
+        if (!$env->hasExtension(SandboxExtension::class)) {
+            return;
+        }
+
+        /** @var SandboxExtension $sandbox */
+        $sandbox = $env->getExtension(SandboxExtension::class);
+        $policy = $sandbox->getSecurityPolicy();
+
+        if (method_exists($input, 'toArray')) {
+            $policy->checkMethodAllowed($input, 'toArray');
+
+            return;
+        }
+
+        if ($input instanceof Iterator && $policy instanceof GravSecurityPolicy && $policy->isClassAllowed($input)) {
+            return;
+        }
+
+        throw new SecurityNotAllowedFilterError(
+            sprintf('Filter "array" is not allowed on a "%s" object inside sandboxed content.', $input::class),
+            'array'
+        );
     }
 
     /**
@@ -442,9 +595,9 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      * @param int $depth
      * @return string|false
      */
-    public function jsonEncodeGuarded(Environment $env, mixed $value, int $flags = 0, int $depth = 512)
+    public function jsonEncodeGuarded(Environment $env, bool $isSandboxed, mixed $value, int $flags = 0, int $depth = 512)
     {
-        $this->assertSandboxDumpSafe($env, $value, 'json_encode', false);
+        $this->assertSandboxDumpSafe($env, $isSandboxed, $value, 'json_encode', false);
         return json_encode($value, $flags, $depth);
     }
 
@@ -453,9 +606,9 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      * @param mixed $value
      * @return string
      */
-    public function stringGuarded(Environment $env, mixed $value)
+    public function stringGuarded(Environment $env, bool $isSandboxed, mixed $value)
     {
-        $this->assertSandboxDumpSafe($env, $value, 'string', false);
+        $this->assertSandboxDumpSafe($env, $isSandboxed, $value, 'string', false);
         return $this->stringFilter($value);
     }
 
@@ -503,7 +656,9 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
             '@' => '&#64;'
         ];
 
-        $characters = mb_str_split($str, 1, 'UTF-8');
+        // mb_str_split() sizes each character from its lead byte alone, so a broken sequence would take
+        // the bytes after it (a `<` or a quote) along in one chunk that matches nothing in the list above.
+        $characters = mb_str_split(mb_scrub($str, 'UTF-8'), 1, 'UTF-8');
 
         $encoded = '';
         foreach ($characters as $chr) {
@@ -679,6 +834,35 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
     }
 
     /**
+     * `sort_by_key` as registered in Twig. Utils::sortArrayByKey() reads
+     * `$row[$key]` from every row, which on an ArrayAccess object is an
+     * offsetGet() from PHP. In sandboxed templates each object row is first
+     * checked the way Twig checks `row[key]`, as Twig's own `column` filter does.
+     *
+     * @param Environment $env
+     * @param bool $isSandboxed Whether the current render is sandboxed (injected by Twig)
+     * @param  array    $input
+     * @param  string   $filter
+     * @param  int      $direction
+     * @param  int      $sort_flags
+     * @return array
+     */
+    public function sortByKeyGuarded(Environment $env, bool $isSandboxed, $input, $filter, $direction = SORT_ASC, $sort_flags = SORT_REGULAR)
+    {
+        // See assertSandboxDumpSafe() for why hasExtension() is asked as well.
+        if ($isSandboxed && is_array($input) && $env->hasExtension(SandboxExtension::class)) {
+            $policy = $env->getExtension(SandboxExtension::class)->getSecurityPolicy();
+            foreach ($input as $row) {
+                if (is_object($row)) {
+                    $policy->checkPropertyAllowed($row, (string) $filter);
+                }
+            }
+        }
+
+        return $this->sortByKeyFilter($input, $filter, $direction, $sort_flags);
+    }
+
+    /**
      * Return ksorted collection.
      *
      * @param  array|null $array
@@ -766,9 +950,12 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
 
         // Strip HTML tags and decode entities
         $cleanText = html_entity_decode(strip_tags($text), ENT_QUOTES, 'UTF-8');
+        // The patterns below use the `u` modifier, which fails on a single invalid
+        // UTF-8 byte; replace such bytes so the rest of the text is still counted.
+        $cleanText = mb_scrub($cleanText, 'UTF-8');
 
         // Remove extra whitespace and normalize
-        $cleanText = trim(preg_replace('/\s+/', ' ', $cleanText));
+        $cleanText = trim(preg_replace('/\s+/u', ' ', $cleanText) ?? '');
 
         if (empty($cleanText)) {
             return 0;
@@ -800,7 +987,7 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
 
                 // Filter out pure punctuation
                 $words = array_filter($words, function($word) {
-                    return preg_match('/\w/', $word);
+                    return preg_match('/[\p{L}\p{N}]/u', $word);
                 });
 
                 return count($words);
@@ -816,7 +1003,7 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
     public function cronFunc($at)
     {
         try {
-            return CronExpression::factory($at);
+            return new CronExpression($at);
         } catch (\InvalidArgumentException $e) {
             // Invalid cron expression - return null to prevent DoS
             return null;
@@ -869,7 +1056,7 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
         if ((string)(int)$date === (string)$date) {
             $unix_date = $date;
         } else {
-            $unix_date = strtotime($date);
+            $unix_date = Utils::strtotime($date);
         }
 
         // check validity of date
@@ -960,7 +1147,8 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
     public function absoluteUrlFilter($string)
     {
         $url    = $this->grav['uri']->base();
-        $string = preg_replace('/((?:href|src) *= *[\'"](?!(http|ftp)))/i', "$1$url", $string);
+        // Only root-relative URLs: `mailto:`, `#anchor`, `//host` and others are complete without the host.
+        $string = preg_replace('/((?:href|src) *= *[\'"])(?=\/(?!\/))/i', "$1$url", $string);
 
         return $string;
     }
@@ -1201,11 +1389,34 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      * @param  string $input  Resource to be located.
      * @param  bool   $domain True to include domain name.
      * @param  bool   $failGracefully If true, return URL even if the file does not exist.
+     * @param  string|bool|null $lang Language prefix for path input. Omit (or `false`) to keep the URL
+     *                                language-neutral, which is what assets need; `true` uses the active language;
+     *                                a language code such as `'de'` uses that one. Use it when linking to a
+     *                                language-sensitive route that isn't a page, e.g. `{{ url('/search', lang=true) }}`.
      * @return string|false      Returns url to the resource or null if resource was not found.
      */
-    public function urlFunc($input, $domain = false, $failGracefully = false)
+    public function urlFunc($input, $domain = false, $failGracefully = false, $lang = null)
     {
-        return Utils::url($input, $domain, $failGracefully);
+        return Utils::url($input, $domain, $failGracefully, $lang);
+    }
+
+    /**
+     * url() as registered for templates. In sandboxed page content a stream URI
+     * is resolved only inside the media folders (`security.media.allowed_roots`,
+     * the same rule as stream images and media_directory()), and any other
+     * stream location gets `false` whether or not the file exists. Trusted theme
+     * and plugin templates are unaffected.
+     *
+     * @param  bool   $isSandboxed Whether the current render is sandboxed (injected by Twig)
+     * @param  string $input
+     * @param  bool   $domain
+     * @param  bool   $failGracefully
+     * @param  string|bool|null $lang
+     * @return string|false
+     */
+    public function urlGuarded(bool $isSandboxed, $input, $domain = false, $failGracefully = false, $lang = null)
+    {
+        return Utils::url($input, $domain, $failGracefully, $lang, $isSandboxed);
     }
 
     /**
@@ -1339,7 +1550,9 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      */
     public function arrayKeyValueFunc($key, $val, $current_array = null)
     {
-        if (empty($current_array)) {
+        // Only ever extend a real array: on an ArrayAccess object the assignment
+        // below would be an offsetSet() call the sandbox policy never sees.
+        if (!is_array($current_array)) {
             return [$key => $val];
         }
 
@@ -1358,7 +1571,8 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
     public function arrayIntersectFunc($array1, $array2)
     {
         if ($array1 instanceof Collection && $array2 instanceof Collection) {
-            return $array1->intersect($array2)->toArray();
+            // Intersect a copy: the collection passed in from the template stays as it was.
+            return $array1->copy()->intersect($array2)->toArray();
         }
 
         return array_intersect($array1, $array2);
@@ -1602,7 +1816,7 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      */
     public function regexFilter($array, $regex, $flags = 0)
     {
-        return preg_grep($regex, $array, $flags);
+        return preg_grep($regex, $array, $flags) ?: [];
     }
 
     /**
@@ -1697,7 +1911,12 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
             $exif_reader = $this->grav['exif']->getReader();
 
             if ($image && file_exists($image) && $this->config->get('system.media.auto_metadata_exif') && $exif_reader) {
-                $exif_data = $exif_reader->read($image);
+                try {
+                    $exif_data = $exif_reader->read($image);
+                } catch (Throwable $e) {
+                    $this->grav['log']->error($image . ' - ' . $e->getMessage());
+                    $exif_data = null;
+                }
 
                 if ($exif_data) {
                     if ($raw) {
@@ -1738,7 +1957,8 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      */
     public function mediaDirFunc($media_dir)
     {
-        if (!is_string($media_dir) || $media_dir === '') {
+        // realpath() below throws on a null byte instead of returning false.
+        if (!is_string($media_dir) || $media_dir === '' || str_contains($media_dir, "\0")) {
             return null;
         }
 
@@ -1753,48 +1973,41 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
             return null;
         }
 
-        // Resolve and verify canonical containment, the same way FileReader::read()
-        // does for read_file(). A plain path was previously handed straight to
-        // Media, so page content could point this anywhere the web server can read
-        // and enumerate it, or republish images from it through the image cache.
-        // media_directory is on the Twig sandbox allow-list and modular pages
-        // render their content Twig unconditionally, so editor-authored content
-        // reaches this without any page-Twig permission. (GHSA-47ch-6w46-6xm7)
-        $realDir = realpath($media_dir);
+        // List only a media folder, the same folders a stream image in page
+        // content may come from. media_directory is on the Twig sandbox
+        // allow-list and modular pages render their content Twig
+        // unconditionally, so editor-authored content reaches this without any
+        // page-Twig permission, and every image it lists can be republished
+        // through the image cache. (GHSA-47ch-6w46-6xm7)
         // is_readable() also keeps Media::init()'s FilesystemIterator from throwing
         // out of a page render on a directory that exists but cannot be read.
-        if ($realDir === false || !is_dir($realDir) || !is_readable($realDir)) {
+        // realpath() goes first because it only ever looks at the local
+        // filesystem: an argument that is not a Grav stream may still name a PHP
+        // one (`ftp://host:port/`, `phar://`), and is_dir() on that would have the
+        // server connect to an address the page content chose.
+        $media_dir = realpath($media_dir);
+        if ($media_dir === false || !is_dir($media_dir) || !is_readable($media_dir) || !GlobalMedia::isMediaPath($media_dir)) {
             return null;
         }
-        $realDir = rtrim($realDir, DIRECTORY_SEPARATOR);
 
-        // USER_DIR is listed separately from GRAV_WEBROOT on purpose: a user folder
-        // symlinked outside the install is a supported layout, and resolving it here
-        // keeps those sites working.
-        foreach ([GRAV_ROOT, GRAV_WEBROOT, USER_DIR] as $root) {
-            $realRoot = realpath($root);
-            if ($realRoot === false) {
-                continue;
-            }
-            // The trailing separator is essential. Without it `/var/grav` would
-            // prefix-match `/var/grav-evil`.
-            $realRoot = rtrim($realRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
-            if (strncmp($realDir . DIRECTORY_SEPARATOR, $realRoot, strlen($realRoot)) === 0) {
-                return new Media($realDir);
-            }
-        }
-
-        return null;
+        return new Media($media_dir);
     }
 
     /**
-     * Dump a variable to the browser
+     * Dump a variable to the browser as escaped plain text
+     *
+     * Always text, whatever the request's Accept header, so the output is the
+     * same for every visitor and never carries markup from the dumped value.
      *
      * @return void
      */
     public function vardumpFunc(mixed $var)
     {
-        dump($var);
+        $dumper = new CliDumper();
+        $dumper->setColors(false);
+        $text = (string) $dumper->dump((new VarCloner())->cloneVar($var), true);
+
+        echo '<pre class="vardump">' . htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '</pre>';
     }
 
     /**
@@ -1864,13 +2077,49 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      */
     public function themeVarFunc($context, $var, $default = null, $page = null, $exists = false)
     {
+        return $this->themeVarGuarded($context, false, $var, $default, $page, $exists);
+    }
+
+    /**
+     * theme_var() as registered in Twig. Sandboxed content gets its `theme`
+     * variable with `security.twig_sandbox.config_denied_paths` removed (see
+     * Twig::buildSandboxVars()); this reads the same tree by name, so the
+     * fallback to the theme's configuration has to leave out the same paths.
+     *
+     * @param array $context      Twig Context
+     * @param bool $isSandboxed Whether the current render is sandboxed (injected by Twig)
+     * @param string $var variable to be found (using dot notation)
+     * @param null $default the default value to be used as last resort
+     * @param PageInterface|null $page an optional page to use for the current page
+     * @param bool $exists toggle to simply return the page where the variable is set, else null
+     * @return mixed
+     */
+    public function themeVarGuarded($context, bool $isSandboxed, $var, $default = null, $page = null, $exists = false)
+    {
         $page ??= $context['page'] ?? Grav::instance()['page'] ?? null;
 
         // Try to find var in the page headers
         if ($page instanceof PageInterface && $page->exists()) {
             // Loop over pages and look for header vars
-            while ($page && !$page->root()) {
-                $header = new Data((array)$page->header());
+            for (; $page && !$page->root(); $page = $page->parent()) {
+                // Content reads a header only where it could read `page.header`
+                // (see PageWriteGuard::mayRead()): the page it passes, the one it
+                // set as `page` and every parent on the way up.
+                if ($isSandboxed && !PageWriteGuard::mayRead($page)) {
+                    continue;
+                }
+
+                // Read plain header data only: an `(array)` cast of any other
+                // object would also list its protected and private properties.
+                $header = $page->header();
+                if ($header instanceof Header) {
+                    $header = $header->toArray();
+                } elseif ($header instanceof \stdClass) {
+                    $header = (array)$header;
+                } else {
+                    $header = [];
+                }
+                $header = new Data($header);
                 $value = $header->get($var);
                 if (isset($value)) {
                     if ($exists) {
@@ -1879,7 +2128,6 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
 
                     return $value;
                 }
-                $page = $page->parent();
             }
         }
 
@@ -1887,7 +2135,22 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
             return false;
         }
 
-        return Grav::instance()['config']->get('theme.' . $var, $default);
+        return $this->themeConfig($isSandboxed)->get('theme.' . $var, $default);
+    }
+
+    /**
+     * The configuration theme_var(), header_var() and body_class() fall back to:
+     * the redacting facade for a sandboxed render, the real Config otherwise.
+     *
+     * @param bool $isSandboxed
+     * @return Config|SandboxConfig
+     */
+    protected function themeConfig(bool $isSandboxed)
+    {
+        /** @var Config $config */
+        $config = Grav::instance()['config'];
+
+        return $isSandboxed ? new SandboxConfig($config, Security::effectiveConfigDeniedPaths($config)) : $config;
     }
 
     /**
@@ -1901,12 +2164,26 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      */
     public function pageHeaderVarFunc($context, $var, $pages = null)
     {
+        return $this->pageHeaderVarGuarded($context, false, $var, $pages);
+    }
+
+    /**
+     * header_var() as registered in Twig, see themeVarGuarded().
+     *
+     * @param array $context
+     * @param bool $isSandboxed Whether the current render is sandboxed (injected by Twig)
+     * @param string $var the variable to look for in the page header
+     * @param string|string[]|null $pages array of pages to check (current page upwards if not null)
+     * @return mixed
+     */
+    public function pageHeaderVarGuarded($context, bool $isSandboxed, $var, $pages = null)
+    {
         if (is_array($pages)) {
             $page = array_shift($pages);
         } else {
             $page = null;
         }
-        return $this->themeVarFunc($context, $var, null, $page);
+        return $this->themeVarGuarded($context, $isSandboxed, $var, null, $page);
     }
 
     /**
@@ -1919,16 +2196,32 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      */
     public function bodyClassFunc($context, $classes)
     {
+        return $this->bodyClassGuarded($context, false, $classes);
+    }
 
-        $header = $context['page']->header();
+    /**
+     * body_class() as registered in Twig, see themeVarGuarded().
+     *
+     * @param array $context
+     * @param bool $isSandboxed Whether the current render is sandboxed (injected by Twig)
+     * @param string|string[] $classes
+     * @return string
+     */
+    public function bodyClassGuarded($context, bool $isSandboxed, $classes)
+    {
+        // As in themeVarGuarded(): content reads the header of the page it set
+        // as `page` only where it could read `page.header`.
+        $page = $context['page'] ?? null;
+        $header = $page instanceof PageInterface && (!$isSandboxed || PageWriteGuard::mayRead($page)) ? $page->header() : null;
         $body_classes = $header->body_classes ?? '';
+        $config = $this->themeConfig($isSandboxed);
 
         foreach ((array)$classes as $class) {
             if (!empty($body_classes) && Utils::contains($body_classes, $class)) {
                 continue;
             }
 
-            $val = $this->config->get('theme.' . $class, false) ? $class : false;
+            $val = $config->get('theme.' . $class, false) ? $class : false;
             $body_classes .= $val ? ' ' . $val : '';
         }
 
@@ -1946,11 +2239,21 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
     {
         $path = Utils::fullPath($path);
 
+        // Themes print this with |raw and often take the path from config or a page
+        // header, so only ever inline an actual SVG file.
+        if (!is_string($path) || strtolower(pathinfo($path, PATHINFO_EXTENSION)) !== 'svg') {
+            return null;
+        }
+
         $classes = $classes ?: '';
 
         if (file_exists($path) && !is_dir($path)) {
-            $svg = file_get_contents($path);
-            $classes = " inline-block $classes";
+            $svg = (string) file_get_contents($path);
+            if (!preg_match('/<svg\b/i', $svg)) {
+                return null;
+            }
+
+            $classes = ' inline-block ' . htmlspecialchars((string) $classes, ENT_QUOTES | ENT_HTML5, 'UTF-8');
             $matched = false;
 
             //Remove xml tag if it exists
@@ -1967,7 +2270,7 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
             //Look for existing class
             $svg = preg_replace_callback('/^<svg[^>]*(class=\"([^"]*)\")[^>]*>/', function($matches) use ($classes, &$matched) {
                 if (isset($matches[2])) {
-                    $new_classes = $matches[2] . $classes;
+                    $new_classes = rtrim($matches[2] . $classes);
                     $matched = true;
                     return str_replace($matches[1], "class=\"$new_classes\"", $matches[0]);
                 }
@@ -1975,16 +2278,14 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
             }, (string) $svg
             );
 
-            // no matches found just add the class
-            if (!$matched) {
+            // no matches found just add the class to the root element
+            $svg = trim((string) $svg);
+            if (!$matched && ($pos = strpos($svg, '<svg')) !== false) {
                 $classes = trim($classes);
-                if (!$matched) {
-                    $classes = trim($classes);
-                    $svg = str_replace('<svg', "<svg class=\"$classes\" ", trim($svg));
-                }
+                $svg = substr_replace($svg, "<svg class=\"$classes\" ", $pos, 4);
             }
 
-            return trim((string) $svg);
+            return trim($svg);
         }
 
         return null;
@@ -2065,17 +2366,13 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      * @return array|CallbackFilterIterator
      * @throws RuntimeError
      */
-    function filterFunc(Environment $env, $array, $arrow)
+    function filterFunc(Environment $env, bool $isSandboxed, $array, $arrow)
     {
         if (!$arrow instanceof \Closure && !is_string($arrow) || Utils::isDangerousFunction($arrow)) {
             throw new RuntimeError('Twig |filter("' . $arrow . '") is not allowed.');
         }
 
-        if ($array === null) {
-            $array = [];
-        }
-
-        return twig_array_filter($env, $array, $arrow);
+        return CoreExtension::filter($env, $isSandboxed, $array ?? [], $arrow);
     }
 
     /**
@@ -2085,17 +2382,13 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      * @return array|CallbackFilterIterator
      * @throws RuntimeError
      */
-    function mapFunc(Environment $env, $array, $arrow)
+    function mapFunc(Environment $env, bool $isSandboxed, $array, $arrow)
     {
         if (!$arrow instanceof \Closure && !is_string($arrow) || Utils::isDangerousFunction($arrow)) {
             throw new RuntimeError('Twig |map("' . $arrow . '") is not allowed.');
         }
 
-        if ($array === null) {
-            $array = [];
-        }
-
-        return twig_array_map($env, $array, $arrow);
+        return CoreExtension::map($env, $isSandboxed, $array ?? [], $arrow);
     }
 
     /**
@@ -2105,17 +2398,13 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      * @return array|CallbackFilterIterator
      * @throws RuntimeError
      */
-    function reduceFunc(Environment $env, $array, $arrow)
+    function reduceFunc(Environment $env, bool $isSandboxed, $array, $arrow, $initial = null)
     {
         if (!$arrow instanceof \Closure && !is_string($arrow) || Utils::isDangerousFunction($arrow)) {
             throw new RuntimeError('Twig |reduce("' . $arrow . '") is not allowed.');
         }
 
-        if ($array === null) {
-            $array = [];
-        }
-
-        return twig_array_map($env, $array, $arrow);
+        return CoreExtension::reduce($env, $isSandboxed, $array ?? [], $arrow, $initial);
     }
 
     /**
@@ -2170,5 +2459,71 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
         }
 
         return CoreExtension::sort($env, $isSandboxed, $array ?? [], $arrow);
+    }
+
+    /**
+     * Convert a fragment of rendered HTML to Markdown.
+     *
+     * @param string|null $html
+     * @return string
+     */
+    public function htmlToMarkdownFilter($html): string
+    {
+        return $this->grav['markdown_output']->convert((string)$html);
+    }
+
+    /**
+     * The full Markdown document for a page: frontmatter, body and navigation links.
+     *
+     * @param PageInterface|null $page Defaults to the current page
+     * @return string
+     */
+    public function markdownOutputFunc(?PageInterface $page = null): string
+    {
+        return $this->grav['markdown_output']->render($page);
+    }
+
+    /**
+     * The YAML frontmatter block of a page's Markdown document.
+     *
+     * @param PageInterface|null $page Defaults to the current page
+     * @return string
+     */
+    public function markdownFrontmatterFunc(?PageInterface $page = null): string
+    {
+        return $this->grav['markdown_output']->frontmatter($page);
+    }
+
+    /**
+     * The Markdown body of a page: title, content and modules.
+     *
+     * @param PageInterface|null $page Defaults to the current page
+     * @return string
+     */
+    public function markdownBodyFunc(?PageInterface $page = null): string
+    {
+        return $this->grav['markdown_output']->body($page);
+    }
+
+    /**
+     * The navigation section of a page's Markdown document.
+     *
+     * @param PageInterface|null $page Defaults to the current page
+     * @return string
+     */
+    public function markdownLinksFunc(?PageInterface $page = null): string
+    {
+        return $this->grav['markdown_output']->links($page);
+    }
+
+    /**
+     * The absolute `.md` URL of a page.
+     *
+     * @param PageInterface|null $page Defaults to the current page
+     * @return string
+     */
+    public function markdownUrlFunc(?PageInterface $page = null): string
+    {
+        return $this->grav['markdown_output']->url($page);
     }
 }

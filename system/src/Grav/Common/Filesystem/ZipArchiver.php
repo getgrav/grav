@@ -273,59 +273,173 @@ class ZipArchiver extends Archiver
         }
 
         // Get real path for our folder
-        $rootPath = realpath($source);
+        $rootPath = Folder::realpath((string) $source);
         if (!$rootPath) {
             throw new InvalidArgumentException('ZipArchiver: ' . $source . ' cannot be found...');
         }
 
-        $zip = new ZipArchive();
-        $result = $zip->open($this->archive_file, ZipArchive::CREATE);
-        if ($result !== true) {
-            $error = 'unknown error';
-            if ($result === ZipArchive::ER_NOENT) {
-                $error = 'file does not exist';
-            } elseif ($result === ZipArchive::ER_EXISTS) {
-                $error = 'file already exists';
-            } elseif ($result === ZipArchive::ER_OPEN) {
-                $error = 'cannot open file';
-            } elseif ($result === ZipArchive::ER_READ) {
-                $error = 'read error';
-            } elseif ($result === ZipArchive::ER_SEEK) {
-                $error = 'seek error';
+        // ZipArchive only notes each file in addFile(); libzip reads them all in close(). A file
+        // another process rewrites in between -- a scheduler job saving its state, a search index --
+        // fails the whole archive with "Unexpected length of data". Such writes are brief, so build
+        // the archive again rather than lose the backup.
+        //
+        // libzip doesn't say which file failed, so the error names the files that changed, went
+        // or can't be read (on Windows, any file another handle holds a lock on, #4455).
+        $attempts = 3;
+        for ($attempt = 1; ; $attempt++) {
+            $started = time();
+            $added = [];
+            $zip = new ZipArchive();
+            $result = $zip->open($this->archive_file, ZipArchive::CREATE);
+            if ($result !== true) {
+                $error = 'unknown error';
+                if ($result === ZipArchive::ER_NOENT) {
+                    $error = 'file does not exist';
+                } elseif ($result === ZipArchive::ER_EXISTS) {
+                    $error = 'file already exists';
+                } elseif ($result === ZipArchive::ER_OPEN) {
+                    $error = 'cannot open file';
+                } elseif ($result === ZipArchive::ER_READ) {
+                    $error = 'read error';
+                } elseif ($result === ZipArchive::ER_SEEK) {
+                    $error = 'seek error';
+                }
+                throw new InvalidArgumentException('ZipArchiver: ' . $this->archive_file . ' cannot be created: ' . $error);
             }
-            throw new InvalidArgumentException('ZipArchiver: ' . $this->archive_file . ' cannot be created: ' . $error);
-        }
 
-        $files = $this->getArchiveFiles($rootPath);
-
-        $status && $status([
-            'type' => 'count',
-            'steps' => iterator_count($files),
-        ]);
-
-        foreach ($files as $file) {
-            $filePath = $file->getPathname();
-            $relativePath = ltrim(substr((string) $filePath, strlen($rootPath)), '/');
-
-            if ($file->isDir()) {
-                $zip->addEmptyDir($relativePath);
-            } else {
-                $zip->addFile($filePath, $relativePath);
+            $files = $this->getArchiveFiles($rootPath);
+            if ($attempt === 1 && $this->unlistedRootEntries !== null) {
+                $status && $status([
+                    'type' => 'message',
+                    'message' => 'Warning: ' . $rootPath . ' cannot be listed, so only these entries in it are archived: ' . (implode(', ', $this->unlistedRootEntries) ?: 'none')
+                ]);
             }
 
             $status && $status([
-                'type' => 'progress',
+                'type' => 'count',
+                'steps' => iterator_count($files),
+            ]);
+
+            foreach ($files as $file) {
+                $filePath = $file->getPathname();
+                $relativePath = ltrim(substr((string) $filePath, strlen($rootPath)), '/');
+
+                if ($file->isDir()) {
+                    $zip->addEmptyDir($relativePath);
+                } else {
+                    $zip->addFile($filePath, $relativePath);
+                    $added[$relativePath] = $filePath;
+                }
+
+                $status && $status([
+                    'type' => 'progress',
+                ]);
+            }
+
+            $status && $status([
+                'type' => 'message',
+                'message' => 'Compressing...'
+            ]);
+
+            $error = $this->closeArchive($zip);
+            if (null === $error) {
+                break;
+            }
+
+            // libzip doesn't say which file failed, so look for it.
+            $problems = $this->findProblemFiles($added, $started);
+            $culprits = $problems ? 'Files that changed or could not be read: ' . $this->describeProblemFiles($problems) : 'A file probably changed while it was being archived';
+            if ($attempt >= $attempts) {
+                throw new RuntimeException('ZipArchiver: ' . $this->archive_file . ' could not be written: ' . $error . '. ' . $culprits . '.');
+            }
+
+            $status && $status([
+                'type' => 'message',
+                'message' => 'The archive could not be written (' . $error . '). ' . $culprits . '. Trying again...'
             ]);
         }
 
-        $status && $status([
-            'type' => 'message',
-            'message' => 'Compressing...'
-        ]);
-
-        $zip->close();
-
         return $this;
+    }
+
+    /**
+     * Which of the files added to a failed archive are why close() failed: gone, unreadable (on
+     * Windows, locked by another handle), or changed since the attempt started.
+     *
+     * @param array<string,string> $files Paths, keyed by their name in the archive
+     * @param int $since When the attempt started
+     * @return array<string,string> 'missing', 'unreadable' or 'changed', keyed by name in the archive
+     */
+    protected function findProblemFiles(array $files, int $since): array
+    {
+        $problems = [];
+        foreach ($files as $relativePath => $path) {
+            clearstatcache(true, $path);
+            if (!is_file($path)) {
+                $problems[$relativePath] = 'missing';
+                continue;
+            }
+
+            // Read the way libzip does: a locked file on Windows opens, but the read fails.
+            $readable = false;
+            try {
+                $handle = @fopen($path, 'rb');
+                if ($handle !== false) {
+                    $readable = @fread($handle, 1) !== false;
+                    fclose($handle);
+                }
+            } catch (\Throwable) {
+                $readable = false;
+            }
+
+            if (!$readable) {
+                $problems[$relativePath] = 'unreadable';
+            } elseif ((int) @filemtime($path) >= $since) {
+                $problems[$relativePath] = 'changed';
+            }
+        }
+
+        return $problems;
+    }
+
+    /**
+     * @param array<string,string> $problems As returned by findProblemFiles()
+     * @return string
+     */
+    protected function describeProblemFiles(array $problems): string
+    {
+        $labels = ['missing' => 'deleted', 'unreadable' => 'cannot be read', 'changed' => 'changed'];
+        $names = [];
+        foreach (array_slice($problems, 0, 10, true) as $relativePath => $problem) {
+            $names[] = $relativePath . ' (' . ($labels[$problem] ?? $problem) . ')';
+        }
+        if (count($problems) > 10) {
+            $names[] = 'and ' . (count($problems) - 10) . ' more';
+        }
+
+        return implode(', ', $names);
+    }
+
+    /**
+     * Close an archive, returning why it failed rather than a bare false. The reason arrives as a
+     * PHP warning, which Grav's error handling may have turned into an exception.
+     *
+     * @param ZipArchive $zip
+     * @return string|null Null when the archive was written
+     */
+    protected function closeArchive(ZipArchive $zip): ?string
+    {
+        error_clear_last();
+        try {
+            if (@$zip->close()) {
+                return null;
+            }
+            $error = error_get_last()['message'] ?? $zip->getStatusString();
+        } catch (\Throwable $e) {
+            $error = $e->getMessage();
+        }
+
+        return preg_replace('/^ZipArchive::close\(\):\s*/', '', (string) $error);
     }
 
     /**

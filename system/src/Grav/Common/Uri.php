@@ -10,6 +10,7 @@
 namespace Grav\Common;
 
 use Grav\Common\Config\Config;
+use Grav\Common\Helpers\JsonBody;
 use Grav\Common\Language\Language;
 use Grav\Common\Page\Interfaces\PageInterface;
 use Grav\Common\Page\Pages;
@@ -17,6 +18,8 @@ use Grav\Framework\Route\Route;
 use Grav\Framework\Route\RouteFactory;
 use Grav\Framework\Uri\UriFactory;
 use Grav\Framework\Uri\UriPartsFilter;
+use JsonException;
+use LengthException;
 use RocketTheme\Toolbox\Event\Event;
 use RuntimeException;
 use function array_key_exists;
@@ -161,11 +164,6 @@ class Uri implements \Stringable
         /** @var Language $language */
         $language = $grav['language'];
 
-        // add the port to the base for non-standard ports
-        if ($this->port && $config->get('system.reverse_proxy_setup') === false) {
-            $this->base .= ':' . $this->port;
-        }
-
         // Handle custom base
         $custom_base = rtrim((string) $grav['config']->get('system.custom_base_url', ''), '/');
         if ($custom_base) {
@@ -193,7 +191,17 @@ class Uri implements \Stringable
 
         $this->url = $this->base . $this->uri;
 
-        $uri = Utils::replaceFirstOccurrence(static::filterPath($this->root), '', $this->url);
+        // Strip the root only where it ends a path segment. A raw prefix match made a
+        // custom base of `/act` also match `/action-bar`, leaving `ion-bar` (#3057). The
+        // query string is part of $this->url, so `?` ends the root too, and a request
+        // that is not under the root at all keeps its path relative to the site's base.
+        $root = rtrim(static::filterPath($this->root), '/');
+        $next = substr($this->url, strlen($root), 1);
+        if (str_starts_with($this->url, $root) && ($next === '' || strpbrk($next, '/?#') !== false)) {
+            $uri = substr($this->url, strlen($root));
+        } else {
+            $uri = Utils::replaceFirstOccurrence($this->base, '', $this->url);
+        }
 
         // remove the setup.php based base if set:
         $setup_base = $grav['pages']->base();
@@ -698,6 +706,22 @@ class Uri implements \Stringable
     {
         $forwarded = (array)Grav::instance()['config']->get('system.http_x_forwarded', []);
 
+        // Request variables come from $_SERVER, which every SAPI populates.
+        // getenv() answers only where the SAPI provides a hook for it: PHP's
+        // built-in server has none, and some CGI/FastCGI hosts do not answer
+        // either, so every caller used to come back as UNKNOWN there. getenv()
+        // stays as the fallback, including when $_SERVER carries the name with
+        // an empty or non-string value, so nothing changes on a host where
+        // getenv() already worked.
+        $server = static function (string $name): string {
+            $value = $_SERVER[$name] ?? null;
+            if (!is_string($value) || $value === '') {
+                $value = getenv($name);
+            }
+
+            return is_string($value) ? $value : '';
+        };
+
         // Each forwarded header is opt-in. Defaults ship as false in Grav 2.0:
         // only enable for a header when the request genuinely comes through a
         // proxy that sets and overwrites it (e.g. cf_connecting_ip behind
@@ -706,25 +730,25 @@ class Uri implements \Stringable
         // throttling, banning, or audit logging.
         $candidates = [];
 
-        if (!empty($forwarded['client_ip']) && getenv('HTTP_CLIENT_IP')) {
-            $candidates[] = getenv('HTTP_CLIENT_IP');
+        if (!empty($forwarded['client_ip']) && $server('HTTP_CLIENT_IP')) {
+            $candidates[] = $server('HTTP_CLIENT_IP');
         }
-        if (!empty($forwarded['cf_connecting_ip']) && getenv('HTTP_CF_CONNECTING_IP')) {
-            $candidates[] = getenv('HTTP_CF_CONNECTING_IP');
+        if (!empty($forwarded['cf_connecting_ip']) && $server('HTTP_CF_CONNECTING_IP')) {
+            $candidates[] = $server('HTTP_CF_CONNECTING_IP');
         }
         if (!empty($forwarded['ip'])) {
-            if (getenv('HTTP_X_FORWARDED_FOR')) {
-                $ips = array_map('trim', explode(',', getenv('HTTP_X_FORWARDED_FOR')));
+            if ($server('HTTP_X_FORWARDED_FOR')) {
+                $ips = array_map('trim', explode(',', $server('HTTP_X_FORWARDED_FOR')));
                 $candidates[] = array_shift($ips);
             }
-            if (getenv('HTTP_X_FORWARDED')) {
-                $candidates[] = getenv('HTTP_X_FORWARDED');
+            if ($server('HTTP_X_FORWARDED')) {
+                $candidates[] = $server('HTTP_X_FORWARDED');
             }
-            if (getenv('HTTP_FORWARDED_FOR')) {
-                $candidates[] = getenv('HTTP_FORWARDED_FOR');
+            if ($server('HTTP_FORWARDED_FOR')) {
+                $candidates[] = $server('HTTP_FORWARDED_FOR');
             }
-            if (getenv('HTTP_FORWARDED')) {
-                $candidates[] = getenv('HTTP_FORWARDED');
+            if ($server('HTTP_FORWARDED')) {
+                $candidates[] = $server('HTTP_FORWARDED');
             }
         }
 
@@ -734,7 +758,7 @@ class Uri implements \Stringable
             }
         }
 
-        $remote = getenv('REMOTE_ADDR');
+        $remote = $server('REMOTE_ADDR');
 
         return $remote && filter_var($remote, FILTER_VALIDATE_IP) ? $remote : 'UNKNOWN';
     }
@@ -778,7 +802,31 @@ class Uri implements \Stringable
      */
     public static function isExternal($url)
     {
+        // Cheap rejects first: this runs on every Utils::url() call and the overwhelmingly common input is a
+        // site-relative path with no scheme at all, which the scheme list below would test sixteen times over.
+        $first = $url[0] ?? '';
+        if ($first === '/') {
+            return str_starts_with($url, '//');
+        }
+        if ($first === '' || !str_contains($url, ':')) {
+            return false;
+        }
+
         return (str_starts_with($url, 'http://') || str_starts_with($url, 'https://') || str_starts_with($url, '//') || str_starts_with($url, 'mailto:') || str_starts_with($url, 'tel:') || str_starts_with($url, 'ftp://') || str_starts_with($url, 'ftps://') || str_starts_with($url, 'news:') || str_starts_with($url, 'irc:') || str_starts_with($url, 'gopher:') || str_starts_with($url, 'nntp:') || str_starts_with($url, 'feed:') || str_starts_with($url, 'cvs:') || str_starts_with($url, 'ssh:') || str_starts_with($url, 'git:') || str_starts_with($url, 'svn:') || str_starts_with($url, 'hg:'));
+    }
+
+    /**
+     * Percent-encode the characters of a decoded URL path that would otherwise change
+     * its meaning: `%` (read as the start of an escape), `?` and `#` (read as the start
+     * of the query and fragment) and the space. Everything else is left as written, so
+     * a path that has none of them is returned unchanged.
+     *
+     * @param string $path A decoded path, e.g. a file name as it is on disk.
+     * @return string
+     */
+    public static function encodePath(string $path): string
+    {
+        return strtr($path, ['%' => '%25', ' ' => '%20', '#' => '%23', '?' => '%3F']);
     }
 
     /**
@@ -823,6 +871,22 @@ class Uri implements \Stringable
         }
 
         return '/' . implode('/', $output);
+    }
+
+    /**
+     * file_exists() for a path built from a link in page content. A value longer than any
+     * real path (such as an inline `data:` image written as `/data:image/png;base64,...`)
+     * is not a file, and with open_basedir set PHP raises a warning for it instead of
+     * returning false, which turned the whole page into an error.
+     *
+     * @param string|null $path
+     * @return bool
+     */
+    protected static function pathExists($path): bool
+    {
+        $path = (string) $path;
+
+        return $path !== '' && strlen($path) < PHP_MAXPATHLEN && !str_contains($path, "\0") && file_exists($path);
     }
 
     /**
@@ -883,9 +947,9 @@ class Uri implements \Stringable
                 $full_path = $url_bits['path'];
                 $raw_full_path = rawurldecode((string) $full_path);
 
-                if (file_exists($raw_full_path)) {
+                if (static::pathExists($raw_full_path)) {
                     $full_path = $raw_full_path;
-                } elseif (!file_exists($full_path)) {
+                } elseif (!static::pathExists($full_path)) {
                     $full_path = false;
                 }
 
@@ -926,13 +990,25 @@ class Uri implements \Stringable
 
         // handle absolute URLs
         if (is_array($url) && !$external && ($absolute === true || $grav['config']->get('system.absolute_urls', false))) {
-            $url['scheme'] = $uri->scheme(true);
-            $url['host'] = $uri->host();
-            $url['port'] = $uri->port(true);
+            // Use the site's origin, as `base_url_absolute` does: a full `custom_base_url` wins
+            // over the request, and `reverse_proxy_setup` leaves the port out. The converted
+            // link is cached with the page content, under a key built from that same root URL
+            // (see Cache::init()), so the Host header of whichever request renders the page
+            // first must not decide where the links point for everyone else.
+            $origin = parse_url((string) $uri->rootUrl(true)) ?: [];
+            if (isset($origin['host'])) {
+                $url['scheme'] = $origin['scheme'] ?? $uri->scheme(true);
+                $url['host'] = $origin['host'];
+                $url['port'] = $origin['port'] ?? null;
+            } else {
+                $url['scheme'] = $uri->scheme(true);
+                $url['host'] = $uri->host();
+                // Same rule as the base URL, which leaves the port out behind a reverse proxy.
+                $url['port'] = $grav['config']->get('system.reverse_proxy_setup') === false ? $uri->port(true) : null;
+            }
 
             // check if page exists for this route, and if so, check if it has SSL enabled
             $pages = $grav['pages'];
-            $routes = $pages->routes();
 
             // if this is an image, get the proper path
             $url_bits = Utils::pathinfo($url_path);
@@ -951,8 +1027,9 @@ class Uri implements \Stringable
             }
 
             // look to see if this page exists and has ssl enabled
-            if (isset($routes[$target_path])) {
-                $target_page = $pages->get($routes[$target_path]);
+            $target_page_path = $pages->routePath($target_path);
+            if (null !== $target_page_path) {
+                $target_page = $pages->get($target_page_path);
                 if ($target_page) {
                     $ssl_enabled = $target_page->ssl();
                     if ($ssl_enabled !== null) {
@@ -1109,9 +1186,9 @@ class Uri implements \Stringable
         $url_bits = parse_url($normalized_path);
         $full_path = $url_bits['path'];
 
-        if (file_exists($full_path)) {
+        if (static::pathExists($full_path)) {
             // do nothing
-        } elseif (file_exists(rawurldecode($full_path))) {
+        } elseif (static::pathExists(rawurldecode((string) $full_path))) {
             $full_path = rawurldecode($full_path);
         } else {
             return $normalized_url;
@@ -1243,28 +1320,41 @@ class Uri implements \Stringable
     }
 
     /**
+     * Resolve the HTTP scheme using the configured forwarding policy.
+     */
+    public static function getSchemeFromEnvironment(array $env, bool $forwarded = false): string
+    {
+        $scheme = null;
+        if ($forwarded) {
+            $scheme = $env['HTTP_X_FORWARDED_PROTO'] ?? $env['X-FORWARDED-PROTO'] ?? $env['HTTP_CLOUDFRONT_FORWARDED_PROTO'] ?? null;
+        }
+        if ($scheme === null && empty($env['HTTPS'])) {
+            $scheme = $env['REQUEST_SCHEME'] ?? null;
+        }
+        $scheme = is_string($scheme) ? strtolower(trim($scheme)) : '';
+        if ($scheme === 'http' || $scheme === 'https') {
+            return $scheme;
+        }
+
+        $https = $env['HTTPS'] ?? '';
+
+        return empty($https) || strtolower((string)$https) === 'off' ? 'http' : 'https';
+    }
+
+    /**
      * @param array $env
      * @return void
      */
     protected function createFromEnvironment(array $env)
     {
-        // Build scheme.
-        if (isset($env['HTTP_X_FORWARDED_PROTO']) && Grav::instance()['config']->get('system.http_x_forwarded.protocol')) {
-            $this->scheme = $env['HTTP_X_FORWARDED_PROTO'];
-        } elseif (isset($env['X-FORWARDED-PROTO'])) {
-            $this->scheme = $env['X-FORWARDED-PROTO'];
-        } elseif (isset($env['HTTP_CLOUDFRONT_FORWARDED_PROTO'])) {
-            $this->scheme = $env['HTTP_CLOUDFRONT_FORWARDED_PROTO'];
-        } elseif (isset($env['REQUEST_SCHEME']) && empty($env['HTTPS'])) {
-            $this->scheme = $env['REQUEST_SCHEME'];
-        } else {
-            $https = $env['HTTPS'] ?? '';
-            $this->scheme = (empty($https) || strtolower((string) $https) === 'off') ? 'http' : 'https';
-        }
+        $forwarded_proto = (bool)Grav::instance()['config']->get('system.http_x_forwarded.protocol');
+        $this->scheme = static::getSchemeFromEnvironment($env, $forwarded_proto);
 
-        // Build user and password.
-        $this->user = $env['PHP_AUTH_USER'] ?? null;
-        $this->password = $env['PHP_AUTH_PW'] ?? null;
+        // The visitor's HTTP Basic credentials are left out on purpose. They come
+        // from the Authorization header, not the address, and toArray(),
+        // __toString() and addNonce() would print them into the page.
+        $this->user = null;
+        $this->password = null;
 
         // Build host.
         if (isset($env['HTTP_X_FORWARDED_HOST']) && Grav::instance()['config']->get('system.http_x_forwarded.host')) {
@@ -1286,7 +1376,7 @@ class Uri implements \Stringable
             $this->port = (int)$env['HTTP_X_FORWARDED_PORT'];
         } elseif (isset($env['X-FORWARDED-PORT'])) {
             $this->port = (int)$env['X-FORWARDED-PORT'];
-        } elseif (isset($env['HTTP_CLOUDFRONT_FORWARDED_PROTO'])) {
+        } elseif (isset($env['HTTP_CLOUDFRONT_FORWARDED_PROTO']) && $forwarded_proto) {
            // Since AWS Cloudfront does not provide a forwarded port header,
            // we have to build the port using the scheme.
             $this->port = $this->port();
@@ -1311,7 +1401,7 @@ class Uri implements \Stringable
         }
 
         // Support ngnix routes.
-        if (str_starts_with((string) $this->query, '_url=')) {
+        if (str_starts_with((string) $this->query, '_url=') && !str_contains((string) $this->query, "\0")) {
             parse_str((string) $this->query, $query);
             unset($query['_url']);
             $this->query = http_build_query($query);
@@ -1380,7 +1470,10 @@ class Uri implements \Stringable
     protected function reset()
     {
         // resets
-        parse_str($this->query, $this->queries);
+        $this->queries = [];
+        if (!str_contains((string) $this->query, "\0")) {
+            parse_str((string) $this->query, $this->queries);
+        }
         $this->extension    = null;
         $this->basename     = null;
         $this->paths        = [];
@@ -1408,8 +1501,14 @@ class Uri implements \Stringable
         if (!$this->post) {
             $content_type = $this->getContentType();
             if ($content_type === 'application/json') {
-                $json = file_get_contents('php://input');
-                $this->post = json_decode($json, true);
+                // Decoded within the configured limits; a body the request service has
+                // decoded already is not parsed again.
+                try {
+                    $post = JsonBody::decode((string)file_get_contents('php://input'));
+                    $this->post = is_array($post) ? $post : null;
+                } catch (JsonException|LengthException) {
+                    $this->post = null;
+                }
             } elseif (!empty($_POST)) {
                 $this->post = (array)$_POST;
             }
@@ -1421,7 +1520,9 @@ class Uri implements \Stringable
         if ($this->post && null !== $element) {
             $item = Utils::getDotNotation($this->post, $element);
             if ($filter_type) {
-                if ($filter_type === FILTER_SANITIZE_STRING || $filter_type === GRAV_SANITIZE_STRING) {
+                // 513 is FILTER_SANITIZE_STRING, still accepted from older plugins. Reading the
+                // constant itself logs a deprecation since PHP 8.1, and it goes away in PHP 9.
+                if ($filter_type === 513 || $filter_type === GRAV_SANITIZE_STRING) {
                     $item = htmlspecialchars(strip_tags((string) $item), ENT_QUOTES, 'UTF-8');
                 } else {
                     $item = filter_var($item, $filter_type);
@@ -1512,7 +1613,16 @@ class Uri implements \Stringable
      */
     private function buildBaseUrl()
     {
-        return $this->scheme() . $this->host;
+        $base = $this->scheme() . $this->host;
+
+        // Add the port for non-standard ports. This is done here and not in init(), because
+        // services created before init(), such as the cache, key what they store by this
+        // origin, and the content they store is rendered after init().
+        if ($this->port && Grav::instance()['config']->get('system.reverse_proxy_setup') === false) {
+            $base .= ':' . $this->port;
+        }
+
+        return $base;
     }
 
     /**

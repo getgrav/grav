@@ -12,9 +12,11 @@ namespace Grav\Common;
 use DirectoryIterator;
 use Exception;
 use Grav\Common\Config\Config;
+use Grav\Common\Config\Languages;
 use Grav\Common\File\CompiledYamlFile;
 use Grav\Common\Data\Blueprints;
 use Grav\Common\Data\Data;
+use Grav\Common\Service\ConfigServiceProvider;
 use Grav\Framework\Psr7\Response;
 use InvalidArgumentException;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
@@ -93,11 +95,36 @@ class Themes extends Iterator
                 $events->addSubscriber($instance);
             }
 
-            // Register blueprints.
-            if (is_dir('theme://blueprints/pages')) {
-                /** @var UniformResourceLocator $locator */
-                $locator = $this->grav['locator'];
-                $locator->addPath('blueprints', '', ['theme://blueprints'], ['user', 'blueprints']);
+            // Register blueprints. Each namespace subfolder (pages, flex-objects,
+            // user, config, ...) is mounted individually rather than mounting the
+            // whole blueprints/ tree at the blueprints:// root. A theme that keeps
+            // unnamespaced content directly under blueprints/ (e.g. Quark's
+            // blueprints/default.yaml, which self-extends via `extends@: default`)
+            // would otherwise shadow the stream root and recurse into itself when
+            // resolved, an out-of-memory fatal that takes down the whole site. See
+            // getgrav/grav#4303 and the reverted 8488c81d7.
+            /** @var UniformResourceLocator $locator */
+            $locator = $this->grav['locator'];
+            if ($locator->findResource('theme://blueprints')) {
+                /** @var \DirectoryIterator $item */
+                foreach ($locator->getIterator('theme://blueprints') as $item) {
+                    if ($item->isDot() || !$item->isDir()) {
+                        continue;
+                    }
+
+                    $namespace = $item->getFilename();
+
+                    // A namespace prefix is its own bucket and is consulted
+                    // before the '' prefix these lookups used to land in, so
+                    // environment:// has to be listed here or the theme would
+                    // start winning over it. Trailing slash so `pages` cannot
+                    // also match `pages-legacy`: prefixes are matched with a
+                    // plain strpos(), not per path segment.
+                    $locator->addPath('blueprints', "{$namespace}/", [
+                        "environment://blueprints/{$namespace}",
+                        "theme://blueprints/{$namespace}",
+                    ]);
+                }
             }
 
             // Register form fields.
@@ -248,15 +275,25 @@ class Themes extends Iterator
 
         // If the class hasn't been initialized yet, guess the class name and create a new instance.
         if (null === $class) {
-            $themeClassFormat = [
-                'Grav\\Theme\\' . Inflector::camelize($name),
-                'Grav\\Theme\\' . ucfirst($name)
-            ];
+            $camelized = Inflector::camelize($name);
+            $themeClassFormat = ['Grav\\Theme\\' . $camelized];
+            $ucfirst = ucfirst($name);
+            if ($ucfirst !== $camelized && !str_contains($ucfirst, '-')) {
+                $themeClassFormat[] = 'Grav\\Theme\\' . $ucfirst;
+            }
 
             foreach ($themeClassFormat as $themeClass) {
-                if (is_subclass_of($themeClass, Theme::class, true)) {
+                if (class_exists($themeClass, false) && is_subclass_of($themeClass, Theme::class, true)) {
                     $class = new $themeClass($grav, $config, $name);
                     break;
+                }
+            }
+            if (null === $class) {
+                foreach ($themeClassFormat as $themeClass) {
+                    if (is_subclass_of($themeClass, Theme::class, true)) {
+                        $class = new $themeClass($grav, $config, $name);
+                        break;
+                    }
                 }
             }
         }
@@ -367,39 +404,73 @@ class Themes extends Iterator
      */
     protected function loadConfiguration($name, Config $config)
     {
+        // CompiledConfig already scanned themes://<name>/<name>.yaml and merged user overrides
+        // into themes.<name>. Skip the redundant per-request CompiledYamlFile read + joinDefaults
+        // when config was compiled against the same themes:// stream paths.
+        if ($config->checksum() !== null && $config->get("themes.{$name}") !== null) {
+            /** @var UniformResourceLocator $locator */
+            $locator = $this->grav['locator'];
+            if (ConfigServiceProvider::hasCompiledThemePaths($this->grav, $locator->findResources('themes://'))) {
+                return;
+            }
+        }
+
         $themeConfig = CompiledYamlFile::instance("themes://{$name}/{$name}" . YAML_EXT)->content();
         $config->joinDefaults("themes.{$name}", $themeConfig);
     }
 
     /**
      * Load theme languages.
-     * Reads ALL language files from theme stream and merges them.
+     * Defers reading theme language files until `$grav['languages']` is accessed,
+     * and loads per-language files in `theme://languages/` on demand.
      *
      * @param Config $config Configuration class
      * @return void
      */
     protected function loadLanguages(Config $config)
     {
+        if (!$config->get('system.languages.translations', true)) {
+            return;
+        }
+
+        if ($this->grav->initialized('languages')) {
+            $this->applyThemeLanguages($this->grav['languages']);
+
+            return;
+        }
+
+        ConfigServiceProvider::addDeferredLanguageLoader($this->grav, function (Languages $languages): void {
+            $this->applyThemeLanguages($languages);
+        });
+    }
+
+    /**
+     * Merge theme language files into the given Languages instance.
+     *
+     * @param Languages $languages
+     * @return void
+     */
+    protected function applyThemeLanguages(Languages $languages): void
+    {
         /** @var UniformResourceLocator $locator */
         $locator = $this->grav['locator'];
 
-        if ($config->get('system.languages.translations', true)) {
-            $language_files = array_reverse($locator->findResources('theme://languages' . YAML_EXT));
-            foreach ($language_files as $language_file) {
-                $language = CompiledYamlFile::instance($language_file)->content();
-                $this->grav['languages']->mergeRecursive($language);
-            }
-            $languages_folders = array_reverse($locator->findResources('theme://languages'));
-            foreach ($languages_folders as $languages_folder) {
-                $languages = [];
-                $iterator = new DirectoryIterator($languages_folder);
-                foreach ($iterator as $file) {
-                    if ($file->getExtension() !== 'yaml') {
-                        continue;
-                    }
-                    $languages[$file->getBasename('.yaml')] = CompiledYamlFile::instance($file->getPathname())->content();
+        $language_files = array_reverse($locator->findResources('theme://languages' . YAML_EXT));
+        foreach ($language_files as $language_file) {
+            $language = CompiledYamlFile::instance($language_file)->content();
+            $languages->mergeRecursive($language);
+        }
+
+        $languages_folders = array_reverse($locator->findResources('theme://languages'));
+        foreach ($languages_folders as $languages_folder) {
+            $iterator = new DirectoryIterator($languages_folder);
+            foreach ($iterator as $file) {
+                if ($file->getExtension() !== 'yaml') {
+                    continue;
                 }
-                $this->grav['languages']->mergeRecursive($languages);
+                $code = $file->getBasename('.yaml');
+                $pathname = $file->getPathname();
+                $languages->mergeLanguageLazy($code, static fn(): array => (array)CompiledYamlFile::instance($pathname)->content());
             }
         }
     }

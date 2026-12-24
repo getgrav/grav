@@ -11,6 +11,8 @@ declare(strict_types=1);
 
 namespace Grav\Framework\Flex\Pages\Traits;
 
+use Grav\Common\Grav;
+use Grav\Common\Page\Interfaces\PageInterface;
 use Grav\Common\User\Interfaces\UserInterface;
 use Grav\Framework\Acl\Access;
 use InvalidArgumentException;
@@ -75,7 +77,7 @@ trait PageAuthorsTrait
         if (null === $this->_permissionsCache) {
             $permissions = [];
             if ($inherit && $this->getNestedProperty('header.permissions.inherit', true)) {
-                $parent = $this->parent();
+                $parent = $this->getPermissionsParent();
                 if ($parent && method_exists($parent, 'getPermissions')) {
                     $permissions = $parent->getPermissions($inherit);
                 }
@@ -158,6 +160,8 @@ trait PageAuthorsTrait
      * 2. else if any of the groups allow access, return true
      * 3. else return null
      *
+     * The rules apply only to an enabled account and, for the session user, a completed login.
+     *
      * @param UserInterface $user
      * @param string $action
      * @param string $scope
@@ -167,24 +171,40 @@ trait PageAuthorsTrait
      */
     protected function isAuthorizedByGroup(UserInterface $user, string $action, string $scope, bool $isMe, bool $isAuthor): ?bool
     {
+        // The page rules answer without calling authorize(), so they have to hold the same preconditions.
+        // Account state is a fact about the account and applies to a user passed in explicitly as well.
+        if ($user->get('state', 'enabled') !== 'enabled') {
+            return null;
+        }
+
+        // As in authorize(), the session facts (logged in, past 2FA) apply to the session user only. Until
+        // then the session user has no groups, is not an author and does not get the defaults either.
+        if ($isMe && (!$user->authenticated || !$user->authorized)) {
+            return null;
+        }
+
         $authorized = null;
 
         // In admin we want to check against group permissions.
         $pageGroups = $this->getPermissions();
-        $userGroups = (array)$user->groups;
+        // Group names are matched as strings, as an account may list a numeric name such as 2024 as an integer.
+        $userGroups = array_map('strval', array_filter((array)$user->groups, static fn($name) => is_string($name) || is_int($name)));
+        $config = Grav::instance()['config'];
 
         /** @var Access $access */
         foreach ($pageGroups as $group => $access) {
+            // PHP turns a numeric group name into an integer array key, even if it was quoted in the page header.
+            $group = (string)$group;
             if ($group === 'defaults') {
-                // Special defaults permissions group does not apply to guest.
-                if ($isMe && !$user->authorized) {
-                    continue;
-                }
+                // Special defaults permissions group applies to everyone who got this far, so not to guest.
             } elseif ($group === 'authors') {
                 if (!$isAuthor) {
                     continue;
                 }
             } elseif (!in_array($group, $userGroups, true)) {
+                continue;
+            } elseif (!$config->get("groups.{$group}.enabled", true)) {
+                // A disabled group has no say, the same as UserGroupObject::authorize().
                 continue;
             }
 
@@ -200,13 +220,28 @@ trait PageAuthorsTrait
 
         if (null === $authorized && $this->getNestedProperty('header.permissions.inherit', true)) {
             // Authorize against parent page.
-            $parent = $this->parent();
+            $parent = $this->getPermissionsParent();
             if ($parent && method_exists($parent, 'isParentAuthorized')) {
                 $authorized = $parent->isParentAuthorized($action, $scope, !$isMe ? $user : null, $isAuthor);
             }
         }
 
         return $authorized;
+    }
+
+    /**
+     * Get the parent page which the permissions are inherited from.
+     *
+     * Permissions only exist on Flex pages, so the parent always comes from the Flex directory. Outside of admin
+     * PageObject::parent() returns the parent from the page tree of the site instead, which is a regular page unless
+     * system.pages.type is flex; a regular parent would silently end the inheritance and the page would fall back to
+     * the account wide permissions.
+     *
+     * @return PageInterface|null
+     */
+    protected function getPermissionsParent(): ?PageInterface
+    {
+        return self::parent();
     }
 
     /**

@@ -14,6 +14,7 @@ use Grav\Common\Config\Config;
 use Grav\Common\Filesystem\Folder;
 use Grav\Common\Grav;
 use Grav\Common\Language\Language;
+use Grav\Common\Page\Medium\AbstractMedia;
 use Grav\Common\Page\Medium\Medium;
 use Grav\Common\Page\Medium\MediumFactory;
 use Grav\Common\Security;
@@ -148,8 +149,10 @@ trait MediaUploadTrait
 
         // Handle conflicting filename if needed.
         if ($settings['avoid_overwriting']) {
-            $destination = $settings['destination'];
-            if ($destination && $this->fileExists($filename, $destination)) {
+            // Without a destination the file goes to the media folder, see copyUploadedFile().
+            $destination = $settings['destination'] ?? $this->getPath();
+            // The new name can be taken as well, so it gets the same check.
+            while ($destination && $this->mediumExists($filename, $destination)) {
                 $filename = date('YmdHis') . '-' . $filename;
             }
         }
@@ -162,9 +165,10 @@ trait MediaUploadTrait
             );
         }
 
-        // Check if the file extension is allowed.
+        // Check if the file extension is allowed. Note that `media.types.defaults` holds
+        // the fallback settings for all the types, it is not a file type.
         $extension = mb_strtolower($extension);
-        if (!$extension || !$this->getConfig()->get("media.types.{$extension}")) {
+        if (!$extension || $extension === 'defaults' || !$this->getConfig()->get("media.types.{$extension}")) {
             // Not a supported type.
             throw new RuntimeException($this->translate('PLUGIN_ADMIN.UNSUPPORTED_FILE_TYPE') . ': ' . $extension, 400);
         }
@@ -296,22 +300,20 @@ trait MediaUploadTrait
                     // Original image support: override original image if it's the same as the uploaded image.
                     $this->doCopy($basename, $filename, $path);
                 }
-
-                // FormFlashFile may also contain metadata.
-                $metadata = $uploadedFile->getMetaData();
-                if ($metadata) {
-                    // TODO: This overrides metadata if used with multiple retina image sizes.
-                    $this->doSaveMetadata(['upload' => $metadata], $name, $path);
-                }
             } else {
                 // Not a FormFlashFile.
                 $this->doMoveUploadedFile($uploadedFile, $filename, $path);
             }
 
-            // Post-processing: Special content sanitization for SVG.
-            $mime = Utils::getMimeByFilename($filename);
-            if (Utils::contains($mime, 'svg', false)) {
-                $this->doSanitizeSvg($filename, $path);
+            // Post-processing: Special content sanitization for SVG. This needs to be the first
+            // thing done to the stored file: if a later step fails, the file stays in the folder.
+            $this->doSanitizeSvg($filename, $path);
+
+            // FormFlashFile may also contain metadata.
+            $metadata = $uploadedFile instanceof FormFlashFile ? $uploadedFile->getMetaData() : [];
+            if ($metadata) {
+                // TODO: This overrides metadata if used with multiple retina image sizes.
+                $this->doSaveMetadata(['upload' => $metadata], $name, $path);
             }
 
             // Add the new file into the media.
@@ -441,6 +443,37 @@ trait MediaUploadTrait
             && strpbrk($filename, "\\\0") === false
             && !str_starts_with($filename, '/')
             && !in_array('..', explode('/', $filename), true);
+    }
+
+    /**
+     * Returns true if the folder has the file, or another file of the medium which the file would become a part of.
+     *
+     * Files are grouped into media by their names: `photo@2x.jpg`, `photo.jpg.thumb.png` and `photo.jpg.meta.yaml`
+     * all belong to `photo.jpg`. An upload can therefore change an existing medium without overwriting any file.
+     *
+     * @param string $filename
+     * @param string $destination
+     * @return bool
+     */
+    protected function mediumExists(string $filename, string $destination): bool
+    {
+        if ($this->fileExists($filename, $destination)) {
+            return true;
+        }
+
+        $files = is_dir($destination) ? scandir($destination, SCANDIR_SORT_NONE) : false;
+        if (false === $files) {
+            return false;
+        }
+
+        [$name, $extension] = $this->getFileParts($filename);
+        foreach ($files as $file) {
+            if ([$name, $extension] === array_slice($this->getFileParts($file), 0, 2)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -603,10 +636,11 @@ trait MediaUploadTrait
         // Anchor both ends. Without a leading `^` the name matches as a suffix of
         // a longer one, so deleting `banner.jpg` also swept `my-banner@2x.jpg` and
         // `other-banner.jpg.meta.yaml`, which belong to a different media item.
-        $pattern = "`^(?:{$preg_name}@\d+x\.{$preg_ext}(?:\.meta\.yaml)?|{$preg_filename}\.meta\.yaml)$`";
+        $pattern = "`^(?:{$preg_name}@(\d+)x\.{$preg_ext}(?:\.meta\.yaml)?|{$preg_filename}\.meta\.yaml)$`";
 
         foreach ($dir as $file) {
-            if (preg_match($pattern, $file)) {
+            // A scale above the limit is a medium of its own (see AbstractMedia::getFileParts()).
+            if (preg_match($pattern, $file, $matches) && (int) ($matches[1] ?? 0) <= AbstractMedia::MAX_RETINA_SCALE) {
                 $testPath = $targetPath . '/' . $file;
                 if ($locator->isStream($testPath)) {
                     $testPath = (string)$locator->findResource($testPath, true, true);
@@ -672,6 +706,8 @@ trait MediaUploadTrait
     }
 
     /**
+     * Sanitize the uploaded file if it is going to be served as SVG.
+     *
      * @param string $filename
      * @param string $path
      */
@@ -687,7 +723,12 @@ trait MediaUploadTrait
             $filepath = (string)$locator->findResource($filepath, true, true);
         }
 
-        Security::sanitizeSVG($filepath);
+        // Every extension counts, not just the last one: the web server types
+        // `drawing.svg.foo` by its `.svg` part (see Security::isSvgFile()).
+        $mime = Utils::getMimeByFilename($filename);
+        if (Utils::contains($mime, 'svg', false) || Security::isSvgFile($filename, $filepath)) {
+            Security::sanitizeSVG($filepath);
+        }
     }
 
     /**

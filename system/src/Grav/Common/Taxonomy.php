@@ -42,6 +42,8 @@ class Taxonomy
     protected $loader_query;
     /** @var string|false|null Language the pending loader's data belongs to, exactly as Language::getLanguage() returns it (false when languages are not enabled); null means no loader. */
     protected $loader_language;
+    /** @var array|null Info array of the last page added, shared by its taxonomy entries while it is the same. */
+    private $last_info;
     /** @var Grav */
     protected $grav;
     /** @var Language */
@@ -163,7 +165,12 @@ class Taxonomy
             // being overwritten by a later lazy load.
             $this->ensureLoaded();
             $active = $this->language->getLanguage();
-            $this->taxonomy_map[$active][$taxonomy][(string) $value][$page->path()] = ['slug' => $page->slug()];
+            // One page usually has several taxonomy values: give its entries one shared info array.
+            $info = ['slug' => $page->slug()];
+            if ($info !== $this->last_info) {
+                $this->last_info = $info;
+            }
+            $this->taxonomy_map[$active][$taxonomy][(string) $value][$page->path()] = $this->last_info;
         }
     }
 
@@ -224,7 +231,9 @@ class Taxonomy
     {
         $active = $this->language->getLanguage();
 
-        if ($var) {
+        // Only a real array is a taxonomy map: findTaxonomy() indexes it with keys
+        // from page collections, which would reach any ArrayAccess object.
+        if ($var && is_array($var)) {
             // An explicit set replaces whatever a pending loader would provide
             // for the same language; a loader for another language stays pending.
             if ($this->loader_language === null || $this->loader_language === $active) {

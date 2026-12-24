@@ -22,6 +22,28 @@ final class DeferredNodeVisitor implements NodeVisitorInterface
 {
     private $hasDeferred = false;
 
+    public function shouldTraverse(Node $node, Environment $env): bool
+    {
+        if (!$node instanceof ModuleNode) {
+            return true;
+        }
+
+        if ($node->hasNode('blocks')) {
+            foreach ($node->getNode('blocks') as $blockBody) {
+                foreach ($blockBody as $blockNode) {
+                    if ($blockNode instanceof DeferredBlockNode) {
+                        $node->getNode('constructor_end')->setNode('deferred_initialize', new DeferredInitializeNode());
+                        $node->getNode('display_end')->setNode('deferred_resolve', new DeferredResolveNode());
+                        $node->getNode('class_end')->setNode('deferred_declare', new DeferredDeclareNode());
+                        return false;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
     public function enterNode(Node $node, Environment $env) : Node
     {
         if (!$this->hasDeferred && $node instanceof DeferredBlockNode) {

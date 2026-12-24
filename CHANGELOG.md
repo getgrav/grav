@@ -1,3 +1,860 @@
+# v2.2.48
+## 12/21/2026
+
+1. [](#improved)
+    * Swedish core translation completed, and its frontmatter error page keeps its line breaks so the broken page shows with its title. Thanks [@0xNorin](https://github.com/0xNorin) [#4474](https://github.com/getgrav/grav/pull/4474)
+1. [](#bugfix)
+    * `truncate_html` and `safe_truncate_html` (and HTML page summaries) no longer add the ellipsis when the text is exactly as long as the limit and nothing was cut, and letter mode no longer counts one letter too many each time it steps into a new text node, so summaries reach their configured size. Thanks [@farisbasha](https://github.com/farisbasha) [#4472](https://github.com/getgrav/grav/pull/4472)
+    * With `native_yaml` frontmatter on and the yaml extension installed, a page whose frontmatter has a plain `y:`, `n:`, `yes:`, `no:`, `on:` or `off:` key keeps that key as text instead of reading and saving it as `1:` or `0:` [#4475](https://github.com/getgrav/grav/issues/4475)
+    * Updated RocketTheme Toolbox to 2.0.2, which applies the same fix to every YAML file read through its `YamlFile` (such as `security.yaml` and Flex directory settings), since it uses the yaml extension by default whatever `native_yaml` is set to [#4475](https://github.com/getgrav/grav/issues/4475)
+    * A Markdown image's media action arguments are split on commas before they are decoded, so an encoded `%2C` stays inside its argument and `+` reads as a space, and `?sizes=%28max-width%3A26em%29+100vw%2C+60vw` gives the whole `sizes` list as in the docs instead of `(max-width:26em)+100vw`. A `sizes` list with commas in `images.defaults` is kept whole too, and an external image keeps its query string as written [#4473](https://github.com/getgrav/grav/issues/4473)
+    * Updated `rhukster/dom-sanitizer` to 1.0.22, which removes HTML comments from attribute values before checking them. Grav sanitizes SVG only and was not affected
+
+# v2.2.47
+## 12/17/2026
+
+1. [](#new)
+    * Flex collection labels can be translated without touching the blueprint: the title, description, field labels, help, placeholders, option labels and list column labels each have a language key (`FLEX_BOOKS.TITLE`, `FLEX_BOOKS.FIELDS.TITLE.LABEL`), and a translation of that key replaces the blueprint text. `FlexDirectory::getTitle()` and `getDescription()` return the active language's text, so frontend templates show the translated title with no change. `FlexLabels` derives the keys, and labels already written as language keys work as before
+    * Flex objects can hold translated content: fields marked `translate: true` keep one value per language in a `_translations` overlay inside the object's own record, so every storage works unchanged, while shared fields (prices, dates, relations, media) stay single. The base data is in the source language (`translate.source`, the site's default language when the blueprint doesn't name one). `getTranslation('fr')` gives the object in French with fallback along the language's fallback chain, and `getLanguage()`, `getLanguages()`, `hasTranslation()` and `getTranslationStatus()` tell what is translated. On the frontend, objects, collections, filters, searches and sorting use the active language, so `/fr/` shows French with no template change; admin, API and CLI requests load the source language unless code asks for another one with `FlexDirectory::setContentLanguage()`. Saving a translated object writes only the translatable fields it changed into its language's overlay and never writes shared fields, empty values fall back, and `removeTranslation()` removes a language. A base object loaded before a translation was saved keeps that translation when it is saved later. A storage that keeps values per language gets its directory's translation settings and content language through the `translate_config` and `content_language` storage options. Nothing changes for a collection without `translate: true` or a site with one language, and pages keep their own translations
+1. [](#bugfix)
+    * A permission type that uses another type declared after it gets all of that type's actions, so Flex Objects' collection groups offer Create, Read, Update, Delete and List instead of List alone, and a permission section a plugin registers after its own entries (Flex Objects' **Flex Directories**) keeps those entries in the permission editor instead of showing up empty [flex-objects#249](https://github.com/trilbymedia/grav-plugin-flex-objects/issues/249)
+
+# v2.2.46
+## 12/16/2026
+
+1. [](#bugfix)
+    * On Apache with PHP-FPM or FastCGI, the `Authorization` header now reaches PHP, so `Authorization: Bearer` sign-in works for the API plugin and MCP connectors instead of arriving with no credentials. The upgrade adds the two lines to an existing `.htaccess` unless it already passes the header on; nginx, Caddy and Apache with mod_php pass it already [#4469](https://github.com/getgrav/grav/issues/4469)
+    * Twig in page content no longer prints an unpublished page, or one with access rules, through `yaml_encode`, `json_encode` and the other serializing filters, and `theme_var()`, `header_var()` and `body_class()` skip such a page when content sets it as `page` or reaches it as a parent. Thanks [@thisALL](https://github.com/thisALL), [@GPLaider](https://github.com/GPLaider)
+    * A pre-compressed response larger than 2 MB, such as a big gzipped API or Sync response, keeps its `Content-Encoding: gzip` header when it is streamed, so clients no longer receive gzip bytes they can't decode [#4467](https://github.com/getgrav/grav/issues/4467)
+
+# v2.2.45
+## 12/13/2026
+
+1. [](#bugfix)
+    * `bin/grav yamllinter` and the Admin2 Reports page also check the YAML files every plugin and theme ships with (`blueprints.yaml`, its default config, `languages.yaml`, `languages/*.yaml` and `blueprints/`), so a theme that drops out of the admin because its `blueprints.yaml` doesn't parse is reported with the file and line. The `--strict` help text now says it uses the lenient compatibility parser [#4460](https://github.com/getgrav/grav/issues/4460)
+    * A `month` field no longer refuses February, April, June, September and November on the 29th to 31st of a month [#4461](https://github.com/getgrav/grav/pull/4461)
+    * `type: color` accepts short colors like `#fff`, a `pattern` with alternatives must match the whole value as it does in the browser, and the `json` rule accepts `[]`, `0`, `false` and `null` [#4462](https://github.com/getgrav/grav/pull/4462)
+    * `commalist` and `lines` values no longer keep a space before the first item or after the last one [#4463](https://github.com/getgrav/grav/pull/4463)
+    * `Collection::intersect()` and `array_intersect()` on two collections compare pages by path instead of slug, so `blog/intro` and `docs/intro` aren't treated as the same page, and the Twig function no longer changes the first collection [#4464](https://github.com/getgrav/grav/pull/4464)
+    * The `wordcount` filter counts words in Cyrillic, Greek, Arabic, Hindi, Thai and other non-Latin scripts instead of returning 0 [#4465](https://github.com/getgrav/grav/pull/4465)
+    * The `absolute_url` filter only adds the host to root-relative links, leaving `mailto:`, `tel:`, `#anchor`, `//host`, `data:` and relative links as they are instead of breaking them [#4466](https://github.com/getgrav/grav/pull/4466)
+    * A plugin or theme YAML file that fails the strict YAML check but loads with the lenient parser (an unquoted `: ` in a value, a duplicate key) loads again instead of dropping the theme or plugin out of the admin as it did since 2.2.43; Grav logs a warning once, lists the file in `cache/compiled/yaml-fallback.json` for Admin2's dashboard, and `yamllinter` notes that it is loaded with the lenient parser [#4460](https://github.com/getgrav/grav/issues/4460)
+
+# v2.2.44
+## 12/11/2026
+
+1. [](#bugfix)
+    * Scheduled backups work on Windows again: the scheduler's run lock moved from `user/data/scheduler/` to `tmp/`, since on Windows a held lock kept the backup from reading it and every attempt failed. A backup that can't be written now names the files that changed or couldn't be read, and the scheduler webhook reports a failed job instead of `success: true` [#4455](https://github.com/getgrav/grav/issues/4455)
+    * On a VirtualBox shared folder, the rename check no longer prints a warning or leaves a new scratch folder in `tmp/` each run, and a temporary folder that can't be removed after an install or upgrade is logged instead of failing the command [#4457](https://github.com/getgrav/grav/issues/4457)
+
+# v2.2.43
+## 12/10/2026
+
+1. [](#new)
+    * Flex short-form blueprints: field hints (`list`, `search`, `filter`) and the top-level `icon`, `label`, `export` and `storage` keys fill in most of the `config` block, and anything a blueprint spells out still wins. A short-form blueprint gets its own `flex.<type>` permission group
+    * Flex relations: `type: relation` fields with `to`, `multiple`, `on_delete` (`restrict`, `nullify` or `cascade`) and `inverse`; `related()`, `referencedBy()` and `preloadRelated()` in PHP and Twig; a `relation` validation type; and deletes that follow the relations, planned in full before anything is written (`FlexDeletePlan`, `onFlexDeletePlan`)
+    * Flex index fields: relation fields and `index: true` fields are kept in the index, so filtering and sorting on them load no objects
+    * Flex storage types by name (`FlexDirectoryConfig::registerStorageType()`) and `FlexQueryableStorageInterface`, for storages such as a database that answer queries themselves. An unknown storage type falls back to the default file storage and logs a warning
+    * `FlexDirectory::saveObjects()` saves many objects with one write and one index rebuild
+    * `FlexDirectory::getObjectLabel()` and a blueprint `label` give objects a display name for relations
+    * Blueprint dependencies can say `if_installed: true`: the version is required only when that package is already installed, so GPM updates an older copy but never installs it for the dependent package, and never offers to remove it with it
+2. [](#improved)
+    * Faster requests and cache rebuilds: page scans and page setup do less work per page, a cold config rebuild loads fewer blueprints and writes fewer compiled files, theme languages, `.env` files, browser detection, the Twig sandbox policy and backups load only when they're used, Twig skips strings that hold no Twig, and plugin lookups, autoloading and event priorities are quicker
+    * In the Flex accounts directory, an account's `groups` is a relation to user groups, so deleting a group also removes it from its members. The account form keeps its select for Admin2 releases before 2.2.32
+    * `admin.list`, `admin.edit` and `admin.configure` are the one spelling for directory views; blueprints with the older `admin.views.*` keys keep working
+    * `filterBy()` matches a value inside a stored list, and compares relation keys as strings
+    * Flex errors name the flex type and the blueprint file
+3. [](#bugfix)
+    * `SimpleStorage::createRows()` stores each new row on its own; every created row used to hold the whole list
+    * Old `admin.flex-object.*` grants and explicit `flex.<type>` denies work the same for every kind of account
+    * The default list columns and search fields of a short-form blueprint leave out password, 2FA and `security@` fields
+    * GPM checks the installed version of a theme another package depends on, instead of installing it again, and leaves a symlinked theme alone
+    * Twig in page content reads the body and header of the pages it renders and of pages anyone can open, but no longer of an unpublished page or one with access rules reached through `page.find()`, collections, `theme_var()` or `header_var()`. Thanks [@RahilSahu](https://github.com/RahilSahu)
+    * The XSS check no longer reads a longer URL scheme that ends in a protocol name as that protocol, so `user-data://` stream paths in settings no longer fail validation as `data:` URIs
+    * A full-site backup also works on Windows hosts that can open every folder in the site but not the site folder itself: the site folder is read through one of its own folders (`system/..`) instead. If that fails too, the backup takes the known Grav files and folders and logs which ones it found [#4455](https://github.com/getgrav/grav/issues/4455)
+    * Plugin updates on VirtualBox shared folders no longer empty the updated plugin. Grav now checks once per filesystem whether renaming folders can be trusted, by renaming a scratch folder and reading it back. Where it can't, plugin updates copy the new files over the installed copy, and every other folder move (core upgrades, moving pages, Flex folder storage) copies and then deletes instead of renaming [#4457](https://github.com/getgrav/grav/issues/4457)
+    * `bin/gpm selfupgrade -n` explains why it stopped: `-n` answers every prompt with its default, which is No for the upgrade, and the message points to `-y` [#4459](https://github.com/getgrav/grav/issues/4459)
+
+# v2.2.42
+## 12/09/2026
+
+1. [](#bugfix)
+    * Backups work again on Windows hosts, such as shared IIS hosting, where PHP's `realpath()` can't resolve the site folder because the account isn't allowed to list the folders above it. Every backup failed with "Invalid backup location". The check that keeps the backup inside the site now falls back to resolving the path itself, and blueprint files on those hosts are no longer treated as untrusted for the same reason [#4455](https://github.com/getgrav/grav/issues/4455)
+
+# v2.2.41
+## 12/08/2026
+
+1. [](#new)
+    * `bin/grav --version-only` prints just the Grav version number, for scripts that need it without parsing `bin/grav -V`. Thanks @NginxL [#4444](https://github.com/getgrav/grav/issues/4444)
+1. [](#improved)
+    * `bin/grav install` falls back between `master` and `main` when a `.dependencies` branch is missing, so skeletons and older dependency files keep installing now that the Grav repos have renamed their stable branch to `main`
+    * Updated `rhukster/dom-sanitizer` to 1.0.21, which scheme-checks more URL attributes and always removes `srcdoc`
+1. [](#bugfix)
+    * A page's route in another language (used for hreflang tags and language switcher links) now follows `languages.content_fallback`. A language without its own page files, such as `fr-ca` falling back to `fr-fr`, got the default language's slug instead of the fallback language's one, so its hreflang link pointed at a URL that returns 404
+    * A URL with both a language prefix and `?lang=`, such as `/en-gb/features?lang=en-us`, returns the page again instead of a 404. `?lang=` still sets the language, but the prefix was left on the route
+
+# v2.2.40
+## 12/05/2026
+
+1. [](#bugfix)
+    * On a multi-language site, pages loaded in a language (the Admin2 page list, translated pages on the frontend) are served from the object cache again instead of being read from disk on every request, which made big folders several times slower. Thanks @slalabs [#4442](https://github.com/getgrav/grav/issues/4442)
+    * Self-upgrade on Windows no longer leaves the site without `bin/gpm`. The upgrade replaced the whole `bin` folder, and Windows only marks the running `bin/gpm` for deletion, so the new copy never arrived while the upgrade still reported success. `bin` is now updated file by file in place, and a missing `bin/grav`, `bin/gpm` or `bin/plugin` afterwards is reported as an error. Thanks @roybaum [#4443](https://github.com/getgrav/grav/issues/4443)
+    * A URL with a trailing slash below a file, such as `/index.php/de/` from an old Joomla or WordPress link, redirects again on hosts that set `open_basedir`, instead of returning an empty 500. Thanks @apxwn [#4441](https://github.com/getgrav/grav/issues/4441)
+
+# v2.2.39
+## 12/05/2026
+
+1. [](#bugfix)
+    * `config.environment` (and `$grav['setup']->environment`) is the host name again on a site with no `user/env/<host>` folder. Since 2.2.18 it was an internal cache name such as `@33e80688`, which broke templates and plugins that check the host to tell production from staging, for example to load analytics only on the live site. Hosts without an environment folder still share one set of compiled cache files, now named by the new `Setup::cacheKey()`
+
+# v2.2.38
+## 12/04/2026
+
+1. [](#security)
+    * Twig in page content can read a page's header and page fields through `value()`, but no longer its raw source (`value('content')`, `value('frontmatter')`) or a Flex page's other stored properties. Thanks @manus-pi
+2. [](#improved)
+    * Markdown output keeps the page date as written: `2025-01-04` stays a date, `2025-01-04 10:35` becomes an ISO 8601 time with the site's timezone, and a page with no `date` in its header no longer gets its file's modified date. A new `onMarkdownOutputFrontmatter` event lets a site add fields such as an `updated` date. Thanks @carstenfeller [#4439](https://github.com/getgrav/grav/issues/4439)
+3. [](#bugfix)
+    * `GRAV.YES` and `GRAV.NO` are translated again when PHP has the yaml extension, so form emails show "Yes" (or "Ja", "Oui") instead of `GRAV.YES` for a ticked checkbox. Single-language files such as `system/languages/en.yaml` now get the same check for `YES:` / `NO:` keys as every other YAML file. Thanks @nerdyjan [#4440](https://github.com/getgrav/grav/issues/4440)
+
+# v2.2.37
+## 12/03/2026
+
+1. [](#bugfix)
+    * Signed-in users stay signed in on pages served with an accounts folder of their own, such as a sub-site with its own accounts. The check for a deleted account (2.2.34) looked the account up in the accounts folder of the request, didn't find it there, and signed the session out. It now checks the account file the session's account was read from, and an account under the same username in another accounts folder is no longer taken for the session's account
+    * Responsive images list each file in `srcset` at the width it actually has. With `resize()` before or after `derivatives()`, or with `@2x` files and a resize, the widths came from the original image, so a browser could pick a 320px file for a 640px slot. The list is also sorted by width, with one file per width [#4438](https://github.com/getgrav/grav/issues/4438)
+    * When the lazy page index can't be used because PHP has no `pdo_sqlite` (and the database-yetisql plugin isn't installed), Grav logs a warning saying so and what to install, instead of silently loading the full pages cache on every request. The `lazy_index` comment in `system.yaml` no longer says a YetiSQL fallback ships with Grav [#4436](https://github.com/getgrav/grav/issues/4436)
+    * Building the page index takes about a fifth less memory on large sites, since each page no longer keeps extra copies of its taxonomy and process settings [#4437](https://github.com/getgrav/grav/issues/4437)
+
+# v2.2.36
+## 11/30/2026
+
+1. [](#bugfix)
+    * Form emails and save actions whose body includes `forms/default/data.txt.twig`, `forms/default/data.html.twig` or `forms/default/data.save.txt.twig` render again with the Twig sandbox on. Only the `forms/data.*` names were trusted partials, so the `{% autoescape %}` tag in the default templates was refused and the email went out with the raw Twig as its body. The `forms/data.*` templates only extend the `default/` ones, so trusting both names grants nothing new
+    * Collections sorted with different `sort_flags` in the same request each get their own order instead of reusing the first one's, and `Pages::sort()` with explicit flags no longer replaces the folder's stored order. Thanks @ZainnQureshii [#4431](https://github.com/getgrav/grav/pull/4431)
+
+# v2.2.35
+## 11/24/2026
+
+1. [](#bugfix)
+    * [security] The security fixes below were found by Anthropic's OSS Scanner
+    * [security] Page and taxonomy setters called from Twig in page content keep only plain data, and the session options in system configuration can't be read from page content
+    * [security] Page content can only change the page being rendered: setter methods called with arguments on any other page are refused
+    * [security] Saving a Flex group or account no longer drops a permission that overrides the one above it, such as a denied backup under allowed system access
+    * [security] The Twig `constant` test follows the content sandbox's function allowlist, a collection's `sort_flags` only accepts sort flag names, and `media_directory()` only opens local media folders
+    * [security] The asset pipeline and inline asset loader only read stylesheets and scripts inside the Grav folder, and asset lists that can't be encoded get a bundle of their own
+    * [security] Folders named like configuration files are no longer loaded as configuration (run `bin/grav clear` once after updating)
+    * [security] The detailed error page no longer shows environment variable values or stack trace arguments
+    * [security] New sites show the simple error page by default, and `errors.display` can be turned on in `user/config/system.yaml` when the detailed page is needed
+    * [security] `vardump()` always prints its output as escaped plain text
+    * [security] The debugger always hides protected configuration, its own token and login details, whatever `censored` is set to
+    * [security] Absolute links in page content always use the site's own address and port, including a full custom base URL
+    * [security] A request that still carries a session id replaced at login gets a new empty session instead of the signed-in one
+    * [security] The built-in PHP server router applies its access rules when Grav runs from a subfolder with `GRAV_BASEDIR`
+    * [security] A Flex page's template only picks a blueprint when it names a registered page type, and only `.yaml` files are trusted as blueprints
+    * [security] Pending form uploads are stored in a folder named after a hash of the session id, so uploads pending during the update have to be added again
+    * [security] The `language` page header is only used when it is a plain language code
+    * [security] Saving an account through a form keeps only the avatar files the account already has
+    * [security] Passwords that haven't been hashed yet are no longer returned with account data
+    * [security] Creating a group that grants super admin needs a super admin, managing super admin accounts and groups through Flex forms needs super admin granted by name, and super admin groups in any environment's `groups.yaml` count for that protection
+    * [security] A session is signed out when its account was re-created under the same username, and passkeys removed from an account are removed from its open sessions
+    * [security] Saving one group no longer undoes changes others made to the groups file at the same time, and refreshing a Flex object picks up access changes stored since it was loaded
+    * [security] Saving a Flex object clears its cached copy for every host name, and accounts with digit-only usernames are found again with folder storage
+    * [security] Creating, updating or checking a Flex object can no longer replace another object, take a storage key from submitted data or skip the permission check when no user is passed
+    * [security] Saving a page through a front-end Flex pages form no longer replaces another page when its source page was deleted or moved, and an empty template no longer renames the page file
+    * [security] Front-end Flex pages forms always check create permission on the parent page, and page rules apply to groups with digit-only names and never to a disabled account or an unfinished login
+    * [security] With Flex pages enabled, each page keeps the language of its own file, pages in suffixed default-language files pass their permissions to their children, and deleting a folder with sub-folders the page index can't list is refused
+    * [security] A page's `routes` aliases, default or canonical route only claim URLs that no other page already has by its folder or slug
+    * [security] Uploaded file names with `.var` among their extensions are refused, and the shipped `.htaccess` turns off Apache's type-map handler (added to existing sites on update)
+    * [security] An uploaded SVG is sanitized even when saving its metadata file fails
+    * [security] Images that wouldn't fit in PHP's memory limit, JPEGs with more than 100 scans and oversized `zoomCrop` canvases are served as the original, and fixing an image's orientation reads only its Exif orientation
+    * [security] Checking form input for XSS takes time in line with the input's size and stops at the first flagged value
+    * [security] Footnote labels and abbreviation meanings in Markdown Extra are escaped, and a page whose frontmatter can't be read shows the invalid frontmatter page instead of being served as content
+    * Flex pages protect Twig tags from Markdown with the same placeholders regular pages use, and removing a `markdown="1"` attribute no longer joins the text around it
+    * The invalid frontmatter page shows the parser's message as plain text
+    * A module renders its template in the format of the page that embeds it, and a format that isn't a plain extension (such as `amp.html`) uses the HTML template
+    * HTML captured in page Twig and passed to a theme partial shows as text, and page titles and menu names are always text
+    * The `safe_email` filter handles text that isn't valid UTF-8
+    * Deferred blocks inside a Twig capture in page content no longer cut the page's output short
+    * With frontmatter Twig on, a printed quote no longer breaks the pages build, and the shared lazy page index isn't used
+    * A slow JSON upload no longer holds up plugin updates, and JSON declared larger than the limit is refused unread
+    * Error pages and other pages built on the fly no longer fill the cache with entries that are never read
+    * Non-POST multipart requests with more parts than PHP allows are refused, and an over-long boundary is ignored
+    * Setting a Flex page header with a bare `header.` name no longer replaces the whole header
+    * Forms named `0` are no longer dropped from the page that shows them
+    * Form error messages are escaped unless they come from field validation, and an email field that isn't `multiple` refuses a list of addresses
+    * A `routes.default` page header that doesn't start with a single slash is ignored
+    * Text fields report a value that isn't valid UTF-8 as invalid instead of empty
+    * Wrong-typed values in the `append_url_extension`, `taxonomy`, `lang` and `dateformat` page headers no longer cause errors
+    * Creating, moving or copying a Flex page into a folder that differs from a sibling's only by order prefix or case is refused
+    * With Flex pages enabled, folders named `0` or containing `@@` work like any other page instead of stopping the site
+    * Deeply nested pages using `cascade_unpublish` no longer slow the Admin2 page list to a timeout
+    * Flex simple and file storage no longer lose objects when a key is renamed, and saving JSON that can't be encoded fails instead of leaving an empty file
+    * Creating a Flex object through the API applies the same field guards as updating one
+    * Flex uploads and removals no longer touch files in media folders shared with other objects
+    * A collection's page access filter matches nested access rules by name
+    * Page media is no longer served through the page route in a language the page has no file for
+    * WebP images get the generic placeholder thumbnail, so an empty `.webp` no longer breaks pages that use `link()` or `lightbox()`
+    * A percentage resize on a page with an `@2x` image no longer fails
+    * Compiled cache files are written without indentation, so a deeply nested header no longer produces a huge cache file
+    * Saving a binary YAML list item that would read back differently is refused, and a page the YAML parser can't read no longer stops the site
+    * A page with a malformed modular collection, sort or form name in its header no longer stops the page index from building
+    * [security] An image saved again after `url(false)` or `path(false)` is cached under a name that covers every action queued on it, so it can no longer overwrite the cached file of another image
+
+# v2.2.34
+## 11/24/2026
+
+1. [](#new)
+    * `bin/grav install --dev` and `bin/grav composer --dev` keep Composer's dev dependencies. Both commands always ran Composer with `--no-dev`, so running `bin/grav install` after a plain `composer install` removed the dev packages again [#4422](https://github.com/getgrav/grav/issues/4422)
+2. [](#bugfix)
+    * The scheduler no longer forgets a job's last run when a slow run overlaps the next minute's run, which made hourly jobs that ran on time show as never having run
+    * A browser that was signed in when its account was deleted is now signed out on its next request. Thanks to @inanna-malick for the report
+
+# v2.2.33
+## 11/22/2026
+
+1. [](#improved)
+    * Added PHP 8.6 compatibility (while keeping PHP 8.3+ support): replaced deprecated `spl_object_hash()` calls with `spl_object_id()`, replaced `is_a()` on possible strings with `instanceof ArrayAccess`, guarded `parse_str()` and `Uri::pathExists()` against NUL-byte `ValueError` exceptions, handled `preg_grep()` and `Collator::asort()` error fallbacks, normalized `Page::taxonomy()` input before `array_walk()`, and cleaned up remaining PHP 8.5+ deprecations (`finfo_close()`, `Reflection*::setAccessible()`, `case ...;`, null array offset in `Job`, and `imagedestroy()` in tests)
+    * Faster page rendering on large sites: navigation menus work out the current page's parents once per request instead of once per menu item, and `active()`/`activeChild()` and absolute URLs look up a single route instead of loading every route from the lazy page index
+    * Sorting a collection no longer encodes every page's metadata as JSON to build its cache key, which took about 1 ms per sort on a 2,000-page blog
+    * `dateRange` and `type`/`types` collection filters read page dates and templates from the page index instead of loading every page in the collection (20–25% faster on a 2,000-page blog)
+    * The Redis and Memcached cache drivers share one connection per request instead of opening one for each cache
+    * Smaller savings: linked CSS/JS pipeline bundles aren't read from disk on every request, the summary-divider regex only runs when the content has a divider, and `Collection::isFirst()`/`isLast()` no longer copy the item list
+1. [](#bugfix)
+    * A `media://` (or other stream) image in a folder whose name starts with a number, such as a `2022/09` upload folder, rendered with a broken `//media:2022//09/...` address. Images with resize or crop actions and HTML `<img>` tags in content were affected too [#4417](https://github.com/getgrav/grav/issues/4417)
+    * `Utils::replaceLastOccurrence()` no longer cuts in the wrong place when the text has multibyte characters before the match (`/blog/über-uns.json` came out as `/blog/über-uns.`)
+    * `Uri::post()` with a filter no longer logs a PHP deprecation on every call. It compared against the deprecated `FILTER_SANITIZE_STRING` constant, which PHP 9 removes
+    * Removed a call to `ArrayAdapter::setNamespace()`, which doesn't exist in Symfony Cache 7, from the `array` cache driver, plus a few smaller static-analysis cleanups
+    * `Grav\Framework\Psr7\ServerRequest`, `Grav\Framework\Logger\Processors\UserProcessor` and `Grav\Framework\Cache\Adapter\SessionCache` load again. Their method signatures no longer matched PSR-7 2.0, Monolog 3 and Grav's cache base class, so PHP stopped with a fatal error on first use
+    * The Flex relationship classes no longer log PHP deprecations when they load
+    * `FlexIndex::findFirst()` and `reduce()` return a result instead of always returning `null`
+    * `bin/gpm selfupgrade` no longer calls `strftime()`, which is deprecated and removed in PHP 9
+    * Removed the unused `Scheduler\SchedulerController` class, which pointed to a scheduler class that no longer exists, and the scheduler service's setup for a `scheduler.modern.enabled` option that called methods that were gone. The scheduler sets up its own queue, workers and history from `scheduler.modern`
+    * Replaced deprecated library calls (Cron `factory()`, Monolog level constants, Doctrine `getOrderings()`, `utf8_encode()`) and removed compatibility branches for Twig 1/2 and PHP 7 that could no longer run, plus an unused Monolog 1/2 shim
+    * Object collection filtering (`ObjectExpressionVisitor`) no longer extends Doctrine's `ClosureExpressionVisitor`, which Doctrine marks final and may lock in a future major version. It builds on Doctrine's abstract `ExpressionVisitor` and handles AND/OR/NOT itself, with the same results
+
+# v2.2.32
+## 11/20/2026
+
+1. [](#bugfix)
+    * Images referenced through a stream such as `media://` now get a `srcset` from their `@2x`/`@3x` siblings, the same as page media [admin2#222](https://github.com/getgrav/grav-plugin-admin2/issues/222)
+    * The Template select on a page's Advanced tab in classic admin follows the "Hide page types" and "Hide module types" settings, and keeps a page's own template when it is hidden [admin#2244](https://github.com/getgrav/grav-plugin-admin/issues/2244)
+
+# v2.2.31
+## 11/18/2026
+
+1. [](#bugfix)
+    * Media of an unpublished page, including a page unpublished by a parent with `cascade_unpublish`, is no longer served through the page route. Thanks @MAYASEVEN and @fazilsubair
+
+# v2.2.30
+## 11/16/2026
+
+1. [](#improved)
+    * Added Maltese (`mt`, Malti) to the language codes [#4408](https://github.com/getgrav/grav/pull/4408)
+1. [](#bugfix)
+    * A scheduler run started from the admin on a host where PHP's `proc_open` is disabled skips the command jobs it can't start instead of recording them as failed, and still runs the jobs that call PHP, such as backups. `Scheduler::canRun($job)` tells the two apart [#4397](https://github.com/getgrav/grav/issues/4397)
+    * Retina images up to `@10x` are grouped with their base image again, as on 1.7, instead of `@5x` and higher showing up as separate media. Missing steps are still only generated up to `@4x`, and deleting the base image no longer removes files above the limit that are listed on their own [admin2#214](https://github.com/getgrav/grav-plugin-admin2/issues/214)
+    * A `summary:` setting left empty in `user/config/site.yaml`, such as one whose lines are all commented out, no longer stops page summaries with an "Undefined array key" error (seen on simplesearch results). Summaries fall back to the shipped settings instead [simplesearch#211](https://github.com/getgrav/grav-plugin-simplesearch/issues/211)
+
+# v2.2.29
+## 11/10/2026
+
+1. [](#new)
+    * Log files in `logs/` now rotate when they reach 10 MB: `grav.log` becomes `grav.log.1`, older copies are gzipped (`grav.log.2.gz` and on), and five are kept. `grav.log`, `security.log` and `scheduler.log` rotate as they are written, an hourly `log-rotate` scheduler job catches plugin logs, and `bin/grav logrotate` runs it by hand. Change or turn it off under `system.log.rotate` (Configuration → System → Error handler)
+    * A page can unpublish everything below it along with itself. Set `cascade_unpublish: true` on a page (Options → "Unpublish child pages too"), and while that page is unpublished, by `published: false` or by its `publish_date` / `unpublish_date`, every page below it is unpublished too: left out of menus, collections, the sitemap and search, and not served. The pages below keep their own `published` setting, so they are back as they were once the parent is published again, and a section given a `publish_date` goes live all at once. `system.pages.cascade_unpublish` (Configuration → System → Content) sets the default for every page, and is off. `$page->unpublishedBy()` returns the route of the page that hides a page
+1. [](#bugfix)
+    * A backup profile's Scheduled Backup switch now decides on its own whether the backup runs. An old Enabled or Disabled entry for the backup job in `user/config/scheduler.yaml`, which classic admin wrote whenever its Scheduler page was saved, used to override it, so backups could stop with the switch on [#4397](https://github.com/getgrav/grav/issues/4397)
+    * A scheduler job that fails now keeps what it printed to standard output as well as its error output, so the reason shows in the job's history, `user/data/scheduler/status.yaml` and the output file. Most console commands print their errors to standard output, so a failed run used to be recorded with no output at all
+    * A page with a link or image whose address is longer than any file path, such as an inline image written as `/data:image/png;base64,...`, no longer turns into an error page on servers with `open_basedir` set
+    * Several Grav sites on one server no longer try to load each other's files. The class loader's APCu cache is now kept separate for each site, so a class found in one site's `vendor/` folder is never looked up at another site's path [#4392](https://github.com/getgrav/grav/issues/4392)
+    * The Page IDs option and the GFM and table Markdown options in Configuration → System use translation keys instead of English written into the blueprint, so they can be translated. The English comes from Admin2 2.2.13 and Admin 1.10.63
+
+# v2.2.28
+## 11/07/2026
+
+1. [](#bugfix)
+    * `Browser::isHuman()` no longer counts link-preview fetchers (such as `facebookexternalhit`, which loads a page each time a shared link or ad is shown), AI fetchers (`ChatGPT-User`, `ClaudeBot`, `PerplexityBot` and others), uptime and monitoring services, and headless or auditing tools like HeadlessChrome and Lighthouse as people, so page statistics stop counting requests nobody made. Facebook's and Instagram's in-app browsers are real visitors and stay human
+
+# v2.2.27
+## 11/06/2026
+
+1. [](#bugfix)
+    * Showing the same image twice with different `derivatives()` ranges, for example in two modules on one page, no longer stretches the second set of responsive images, and the second set can now go up to the full width of the original [#4389](https://github.com/getgrav/grav/issues/4389)
+    * Cropping or resizing an image after `derivatives()`, such as `derivatives(400, 800, 400).cropZoom(300, 300)`, scales its responsive images down with it instead of making them larger than the image itself
+    * Links and images to media files with `#`, `?` or `%` in their names work again, written percent-encoded (`Invoice%20%2312.pdf`) or in angle brackets. Media URLs now come out percent-encoded too, so a space is `%20` [#4388](https://github.com/getgrav/grav/issues/4388)
+
+# v2.2.26
+## 11/05/2026
+
+1. [](#bugfix)
+    * When PHP can't start sessions (for example, `session.save_path` points at a folder that no longer exists after a server move), Grav now writes the reason to `grav.log` instead of showing "Session corruption detected" on every page to every visitor
+    * A session holding an unusable user object is now actually replaced with a fresh one, instead of crashing every page with an error until the visitor clears their cookies
+    * The debug bar no longer reports Twig deprecations on every page, one for Grav's sandbox source policy and one for how page content Twig is rendered [#4387](https://github.com/getgrav/grav/issues/4387)
+
+# v2.2.25
+## 11/05/2026
+
+1. [](#bugfix)
+    * A scheduled job that its plugin switches off with `when()` (such as YetiSearch Pro's embed job while semantic search is off) is no longer run and recorded as a failure each time it comes due. The scheduler leaves it out of the run and out of the health check, and `Job::passesWhen()` tells other tools whether a job's condition lets it run
+    * [security] A media link's attributes now go through the same name check as `attribute()`, so page content can no longer put an event handler on the link. Thanks @R0X4R
+
+# v2.2.24
+## 11/04/2026
+
+1. [](#bugfix)
+    * Running a plugin's test suite against a Grav checkout no longer leaves a `user/config/security-private.php` in the plugin's folder, where a `git add -A` could commit it into the plugin's release. Grav now creates the key file only in a real Grav install, and code that loads Grav's classes from anywhere else gets a key that lasts for that process
+
+# v2.2.23
+## 11/03/2026
+
+1. [](#bugfix)
+    * When a cache file can't be deleted, the cache purge job and `bin/grav clear` now name the file and the reason (such as "Permission denied") instead of "Unknown error", and carry on with the rest of the cache instead of stopping at the first one ([#4384](https://github.com/getgrav/grav/issues/4384))
+    * [security] The `svg_image()` Twig function now escapes the classes it adds to the SVG. Thanks @manus-pi
+    * [security] The `svg_image()` Twig function only inlines real `.svg` files, so a theme that takes the image path from a page header can no longer be pointed at other files on the server
+
+# v2.2.22
+## 11/02/2026
+
+1. [](#bugfix)
+    * On servers with the PHP `yaml` extension, a YAML file with a plain `y`, `yes`, `on`, `off`, `n` or `no` key keeps that key instead of turning it into `1` or `0`, so settings such as an image's `y:` size and the `YES`/`NO` language strings load the same as on servers without the extension
+    * An asset added by the site's own full URL, such as `url('theme://css/custom.css', true)`, or by a link that starts with the site's subfolder, no longer renders with the host or subfolder twice
+
+# v2.2.21
+## 11/01/2026
+
+1. [](#bugfix)
+    * A plugin that adds a scheduler job as a class method (such as `[$this, 'method']`) without an id, or with its id where the job's arguments go, no longer crashes every scheduler run and empties the admin's job list [#4380](https://github.com/getgrav/grav/issues/4380)
+
+# v2.2.20
+## 10/31/2026
+
+1. [](#bugfix)
+    * Updating or reinstalling a plugin swaps the new copy in all at once, so the site never runs with the plugin missing or half copied, and the old copy is put back if the new one cannot be moved in
+    * JSON sent to the site is now checked against size limits before it is read, so an oversized request is turned away quickly instead of tying up the server (limits are under `request.json` in `system.yaml`)
+    * Sites behind a proxy that ends HTTPS (such as Cloudflare in front of a server on port 80) no longer redirect visitors to the address with `:80` added, for example when reloading the admin
+
+# v2.2.19
+## 10/31/2026
+
+1. [](#bugfix)
+    * A number field given a value too large for an integer no longer causes a warning on PHP 8.5
+    * The bundled `lighttpd.conf` loads on current lighttpd releases again, serves `/.well-known/` files such as ACME challenges, and keeps Markdown source files and the same folders and file types private as the Apache rules do (lighttpd sites copy the updated rules from `webserver-configs/` by hand)
+    * The bundled Caddyfiles also keep JSON files under `system/`, `vendor/` and `user/`, Markdown source files such as `CHANGELOG.md`, the `webserver-configs/` folder and hidden files inside `/.well-known/` private (Caddy sites copy the updated rules from `webserver-configs/` by hand)
+    * The bundled `nginx.conf` also keeps Markdown source files such as `CHANGELOG.md` and the `webserver-configs/` folder private, and matches root files such as `composer.json` in any letter case (nginx sites copy the updated rules from `webserver-configs/` by hand)
+    * The bundled IIS `web.config` also keeps `LICENSE.txt`, `composer.json`, `composer.lock` and Markdown source files private, covers the same file types under `system/` and `vendor/` as the Apache rules, and matches its rules however a file path is written (IIS sites copy the updated rules from `webserver-configs/` by hand)
+    * The `php -S` development router (`system/router.php`) keeps `tmp/`, `user/config/`, `user/accounts/` and `user/data/` private and refuses scripts in `images/` and `assets/`, the same as the shipped web-server rules
+    * [security] The Apache `.htaccess` exception for `/.well-known/` now covers that folder only, so other hidden files and folders whose names start with `well-known` stay blocked. Upgrading updates existing `.htaccess` files
+
+# v2.2.18
+## 10/31/2026
+
+1. [](#bugfix)
+    * [security] The security fixes below were found by Anthropic's OSS Scanner
+    * [security] Twig in page content can only read an account's name, username, e-mail, language and login state, and account secrets such as password hashes, 2FA secrets and reset tokens are no longer included in form values or in an account's array and JSON output
+    * [security] Twig in page content can no longer use `page.path`, `page.filepath` or `{% autoescape %}`, page methods it calls only change that one page for the current request, and `array_key_value()` and `sort_by_key` only work with data content Twig may read
+    * [security] Settings hidden from content Twig by `security.twig_sandbox.config_denied_paths` now stay hidden through loops, theme helpers, plugin page settings, theme aliases, unusual path separators and full config listings
+    * [security] `yaml_decode` and page frontmatter always read invalid YAML as text, never as the name of a file
+    * [security] A page's `template` setting only picks a theme or plugin template, and a page whose template names a file path gets the default blueprint
+    * [security] Media file names and metadata are always shown as text when a page's Twig runs, and a media `.meta.yaml` file can no longer change which file a medium points to
+    * [security] Media actions in Markdown only call the documented action methods, and image output formats only accept supported image types
+    * [security] SVG uploads are checked under every file extension, cleared before sanitizing, and quarantined when sanitizing fails
+    * [security] A site without a `user/env/` folder only uses a folder of its own as a host's environment folder, and host names with slashes or a leading dot get none
+    * [security] Blueprint files are only trusted when they live in a blueprint, plugin or theme folder, and forms in page frontmatter can only import blueprints from those folders and always keep their state in the default forms folder
+    * [security] Field overrides in a page's Flex form only change that form and follow the same rules for dynamic options as other page-authored fields
+    * [security] With `security.twig_content.config_access` off, forms in page frontmatter can only read the `system`, `site` and `theme` settings
+    * [security] Creating, renaming or copying user accounts, groups and other Flex objects can no longer replace an existing one or take another file's storage key, and a Flex form only resumes saved state from a form of the same type
+    * [security] Only a super admin can switch a user group on or off or edit a group that grants super admin, disabling a group now applies to regular accounts too, and a super-admin group always counts for super-admin protection
+    * [security] YAML merge keys (`<<`) are no longer saved into account or other data files
+    * [security] User accounts are counted correctly when the site's folder path contains square brackets
+    * [security] A login still waiting for its two-factor code, or a disabled account, no longer gets access through its own Flex account or its groups
+    * [security] Signed-in sessions pick up changes to their account made elsewhere, and saving an account no longer overwrites changes made to it since it was loaded. This applies to Flex accounts as well
+    * [security] Sessions are tied to the site that created them, and the session cookie is only sent to the site's own host unless `system.session.domain` is set. Sessions active at the update carry on as before
+    * [security] Looking up an account by a name that isn't a valid username no longer finds another account, an email field only takes a list when set to `multiple`, and avatar images always stay in their own folder
+    * [security] Sorting or filtering a Flex collection by a field name only reads properties and a short list of read-only page fields
+    * [security] Flex pages check permissions on the parent and translations they actually affect when they are created, moved, saved in another language or deleted, and keep the permissions inherited from their real parent folder
+    * [security] Flex pages keep their own folder, storage key and header fields when saved, and Flex media changes only touch the object's own files and media fields
+    * [security] Flex pages follow their publish and unpublish dates, and unpublished pages no longer follow their `redirect`
+    * [security] Pages built for the admin and the API keep their own cache, so site visitors always get pages built with the rules from `frontmatter.yaml`
+    * [security] The requested URL is decoded once when looking up a page, so plugins that protect page media check the same page Grav serves the file from
+    * [security] Forwarded protocol headers, including `CloudFront-Forwarded-Proto`, are only used when `system.http_x_forwarded.protocol` is enabled
+    * [security] Responses that set a cookie always stay private to the browser, error responses are never cached, and HTML and Markdown versions of a page are kept apart in shared caches
+    * [security] Host names without an environment folder share one set of compiled caches and page index instead of each getting their own
+    * [security] Saved form state is written to a new file with limits on its size and depth, so form state pending during the update starts over
+    * [security] Very long or repetitive input in form field names, number fields, dates, uploads, Markdown links, taxonomy URLs and the XSS check is handled quickly instead of slowing the site down
+    * [security] Damaged images, unusual retina file names and large image actions no longer break a page's media or get past the image pixel limit
+    * [security] Configured redirects keep their intended destination, module output is only cached for real page routes, and official package downloads require HTTPS
+    * [security] Page summaries keep escaped text escaped, image loading options only accept their defined values, and with `escape_markup` on, Twig tag lines, `special_chars` maps and script links are escaped too
+    * [security] Theme and plugin templates that page content includes, embeds or extends now follow the same Twig rules as the content itself. The Form plugin's form and data templates keep working from page content as before, and its plain-text save template stays literal in saved files but is escaped when page content or an email includes it
+    * Upgrade note: if a page that includes a theme or plugin partial now shows its Twig as plain text, add the partial's name to `security.twig_sandbox.trusted_partials` or move the include into the theme template. A listed partial renders with Grav's own page variables, and page content can only pass it plain values such as text, numbers and lists, never under a name Grav already uses such as `grav`, `page` or `form`
+    * [security] The bundled IIS `web.config` now keeps everything under `user/data` and `user/accounts` blocked except the media and avatar images those folders are meant to serve, whatever the request's query string, and media links with a query string such as `?v=2` load again; IIS sites must copy the updated rules from `webserver-configs/web.config` by hand
+    * [security] The Caddy 0.8 sample `webserver-configs/Caddyfile-0.8.x` now blocks the same folders and files as the Caddy 2 `Caddyfile`, including `backup/`, `tmp/`, `user/config`, `user/accounts`, `user/data` and hidden files such as `.env`; sites using it must copy the updated rules by hand
+    * Page change checks skip unreadable folders, invalid route aliases are ignored, saving a page with an empty header keeps its content separate, and a page with an empty default route keeps its raw route
+    * A page with an unpublish date now disappears at that moment, image derivatives with an invalid width are ignored, and long runs of punctuation after a link render quickly
+    * Asset pipeline bundles are the same for every host name a site answers to, Flex directories list folders with unusual names, the image `style` option refuses transforms, srcset derivatives keep the image options given before them, and `url()` in page content only resolves streams inside the media folders
+    * [security] `system.images.max_pixels` now also refuses to resize an image whose size PHP can't read, instead of skipping the check. Imagick can decode formats such as JPEG XL and HEIC that `getimagesize()` can't measure, so a huge image in one of those formats could get past the limit. The image is served as it is, and a warning is logged
+    * `image/avif` was listed under an `image` extension in `mime.yaml` instead of `avif`, so Grav's MIME type list gave `image` as an extension for `image/avif`, ahead of `avif`
+
+# v2.2.17
+## 10/30/2026
+
+1. [](#bugfix)
+    * With `system.absolute_urls` and asset SRI both on, Grav looked for asset files at the web root plus the full URL, so no `integrity` was added and sites with `open_basedir` got a fatal error. It now finds the real file, also in subfolders whose name has characters like `.` or `+` [#4377](https://github.com/getgrav/grav/issues/4377)
+
+# v2.2.16
+## 10/29/2026
+
+1. [](#bugfix)
+    * [security] The `string()` Twig function now applies the same sandbox checks as the `|string` filter. Thanks @dagighost
+
+# v2.2.15
+## 10/29/2026
+
+1. [](#new)
+    * **Page ids**: a page folder can carry a hidden `.page-id` file holding a permanent id (a UUID) that stays with the folder however it is renamed, reordered or moved, in Admin, with git or over FTP. Read it with `$page->uuid()` and find a page by it with `$pages->findByUuid()`; `Grav\Common\Page\PageIdentity` writes ids, finds a folder by its id after a move, and decides which folder keeps an id that a copy made outside Grav duplicated (the older `.page-id` wins). Ids are off unless a plugin needs them: it calls `PageIdentity::enable()` in `onPluginsInitialized`, or a site sets `system.pages.uuid: true`, and then saving or creating a page gives its folder an id and a copied page gets its own. `bin/grav page-ids` gives every page folder an id and reports duplicates, and tells the pages cache so the next request finds the new ids. The file is hidden, so it never shows as a page file or as media, and a page folder moved to another disk (where Grav copies it instead of renaming it) takes its ids with it. Two requests saving one new page at the same moment give it one id, not two
+2. [](#bugfix)
+    * A scheduler custom job or backup profile added in the admin and saved without being filled in no longer breaks the scheduler: it is skipped, so the other jobs still run and the job list, health check and webhook keep working [getgrav/grav-plugin-scheduler-webhook#10](https://github.com/getgrav/grav-plugin-scheduler-webhook/issues/10)
+    * A new backup profile's default schedule runs once at 3:00 instead of every minute from 3:00 to 3:59, and a job whose Extra Arguments field is saved empty no longer fails
+    * The scheduler's custom job placeholders read as examples (`e.g. bin/grav`) instead of looking like values already filled in, and Run At saves the every-minute schedule it shows when left as is
+
+# v2.2.14
+## 10/26/2026
+
+1. [](#improved)
+    * Disabled plugins are no longer loaded, so a disabled plugin with code that doesn't work on this version of Grav can't take the site down, and requests do less work. A disabled plugin is still listed with its settings, and its class still loads if another plugin asks for it. Thanks @NoNoNo [#4374](https://github.com/getgrav/grav/issues/4374)
+2. [](#bugfix)
+    * CSS with a long quoted string or comment (such as an inlined data: URI) minifies again instead of failing with a PCRE error, and a very large data: URI no longer empties the whole stylesheet from the bundle. Thanks @NoNoNo [#4372](https://github.com/getgrav/grav/issues/4372)
+    * Inline JavaScript added with `loading: 'inline'` no longer renders a stray `inline` attribute on its script tag, and an inline JS module keeps its code when the pipeline is off. Thanks @NoNoNo [#4373](https://github.com/getgrav/grav/issues/4373)
+
+# v2.2.13
+## 10/23/2026
+
+1. [](#bugfix)
+    * [security] A field in a page's Flex form override keeps the stricter rules for dynamic options after it is merged into the directory blueprint, however it is renamed or numbered. Thanks @soquip
+    * [security] Page content is now checked for unsafe markup as though its Twig runs, even when Twig is off for that page, since a later move or rename can turn it into a module. Thanks @vLWa7ch
+    * [security] Flex user accounts: an account without super-admin access can no longer edit or delete a super-admin account through a Flex form, and a submitted password hash is ignored when an account is saved. Thanks @manus-pi
+    * [security] Flex page storage now refuses a folder, template or language that is not a plain name. Thanks @shm0x00
+    * [security] Images referenced by stream URI in page content, the watermark image and `media_directory()` now only come from media folders (pages, images, media, themes, plugins), configurable with the new `security.media.allowed_roots` setting. Thanks @123abab123789
+
+# v2.2.12
+## 10/22/2026
+
+1. [](#improved)
+    * The scheduler webhook now also runs jobs that missed their time since the last call, so a site pinged hourly (or late) no longer skips jobs set for another minute. Add `?mode=due` for the old behaviour. The scheduler health check now warns when a job is behind schedule, instead of five minutes after the last run [getgrav/grav-plugin-scheduler-webhook#9](https://github.com/getgrav/grav-plugin-scheduler-webhook/issues/9)
+2. [](#bugfix)
+    * Admin listings of a folder with thousands of pages no longer reload the folder once for every page in it, which made them slow and could run out of memory with caching on [getgrav/grav-plugin-admin2#200](https://github.com/getgrav/grav-plugin-admin2/issues/200)
+    * A scheduled backup no longer fails with "ZipArchive::close(): Unexpected length of data" when another job changes a file in the site while the backup is being written. The backup is built again (up to three tries), and if it still can't be written, it is marked as failed while the rest of the scheduler run carries on. A failing job used to stop the whole run, so the jobs after it never ran and none of their results were saved
+
+# v2.2.11
+## 10/19/2026
+
+1. [](#bugfix)
+    * A licence key saved with a stray space in the product slug or the key itself (` lightbox-gallery`, for example) now works for installs and updates. Spaces are trimmed when a key is saved, and keys already saved that way are read correctly
+    * An image pasted into the editor as inline data (a `data:` image) now shows on the frontend. Grav was turning the `+` characters in the image data into spaces, which also affected image paths with a `+` in them such as `a+b.png` [getgrav/grav-premium-issues#628](https://github.com/getgrav/grav-premium-issues/issues/628)
+
+# v2.2.10
+## 10/16/2026
+
+1. [](#bugfix)
+    * With `images.watermark.watermark_all` on, every image now gets the watermark, not only images with a resize or other action. A 1x image made from an `@2x` file and a framed image are stamped once, and retina alternatives are kept. Thanks @HawkForge [#4359](https://github.com/getgrav/grav/issues/4359) [#4360](https://github.com/getgrav/grav/pull/4360)
+    * A remote CSS or JS file in the asset pipeline (a CDN stylesheet, for example) now gives up after 5 seconds if its server doesn't answer (set with the new `assets.pipeline_remote_timeout` option in `system.yaml`), instead of holding the page until PHP's `max_execution_time` ends it with a 503. When a remote file can't be downloaded, its group is not cached: that request renders each file as its own tag, and the next request tries the download again
+
+# v2.2.9
+## 10/14/2026
+
+1. [](#bugfix)
+    * Adding an environment folder such as `user/env/<host>/` no longer creates a new security key for that host, which broke forms and sessions signed with the old one. The key stays in `user/config`, and a copy an earlier version put in an environment folder is moved there
+    * A plugin or theme zipped from inside its own folder, or a zip made on macOS with a `__MACOSX` folder, now installs with `bin/gpm direct-install` and the admin's install-from-zip instead of failing with "Not a valid Grav package". Thanks @wakqasahmed [#2688](https://github.com/getgrav/grav/issues/2688) [#4357](https://github.com/getgrav/grav/pull/4357)
+    * Sites on PHP-FPM pools that disable `getmypid()` (a common hardening) no longer fail when the page index is rebuilt: its temporary database file is named with a random string instead of the process id. The scheduler's `whoami()` also checks for `get_current_user()` before calling it
+
+# v2.2.8
+## 10/13/2026
+
+1. [](#new)
+    * Plugins can react when an image is loaded with the new `onImageMediumReset` event, for example to queue a watermark or other action on every image from its own metadata
+2. [](#bugfix)
+    * Setting only `watermark_all` for images in `system.yaml` no longer removes the watermark image, position and scale settings, and the watermark settings can now be edited in the Admin under Images
+
+# v2.2.7
+## 10/13/2026
+
+1. [](#bugfix)
+    * The scheduler log no longer gets two lines written every minute when no job was due; runs that do work still log their full detail. Thanks @onetrev [#4355](https://github.com/getgrav/grav/issues/4355)
+    * The compiled config, blueprints and languages caches are written to a temporary file and moved into place, and a damaged one is rebuilt, so a request arriving while the cache is being rewritten no longer fails with a blank error page. Thanks @omega8cc [#4356](https://github.com/getgrav/grav/issues/4356)
+    * The scheduler's run summary in `scheduler.log` counted each successful job twice
+
+# v2.2.6
+## 10/09/2026
+
+1. [](#bugfix)
+    * With the logs or cache folder moved by `GRAV_LOG_PATH` or `GRAV_CACHE_PATH`, the cache and backup jobs write their output to the moved logs folder, a job's `output:` can be a `log://` path, and `bin/grav cache-cleanup` and the GPM permission check find the moved cache folder. Thanks @onetrev [#4344](https://github.com/getgrav/grav/issues/4344)
+    * Scheduler history files older than the `retention_days` setting are now deleted, instead of collecting forever [#4344](https://github.com/getgrav/grav/issues/4344)
+
+# v2.2.5
+## 10/06/2026
+
+1. [](#improved)
+    * Twig in page content can use the `guard` tag to check that a function, filter or test exists before calling it [#4341](https://github.com/getgrav/grav/issues/4341)
+2. [](#bugfix)
+    * Folder settings in a `.env` file, such as `GRAV_BACKUP_PATH` and `GRAV_TMP_PATH`, now apply on hosts that turn off PHP's `putenv()` for web requests, and no longer write an error to the log on every request [#4344](https://github.com/getgrav/grav/issues/4344)
+    * An SVG with only a viewBox now reports its real width and height, a viewBox separated by commas is understood, and a relative width such as `100%` is no longer read as 100 pixels [#4347](https://github.com/getgrav/grav/issues/4347)
+    * A redirect with a status code followed by a query string, such as `/new[301]?a=1&b=2`, is now sent with that status code and without the `[301]` in the address, instead of as a 302 to an address containing it [#3320](https://github.com/getgrav/grav/issues/3320) [#4343](https://github.com/getgrav/grav/issues/4343)
+    * A page's group permissions now deny every letter after a `-` up to the next `+`, so `-c+r-ud`, which the Admin saves for create, update and delete denied, no longer allows delete [#4340](https://github.com/getgrav/grav/issues/4340)
+    * Query parameters reach the Admin and API on web servers that rewrite to `index.php` without passing the query string on, such as an nginx `try_files` line missing `?$query_string`, so switching the editor to another language no longer loads the default language's page [#4338](https://github.com/getgrav/grav/discussions/4338)
+    * A form field directive written in page frontmatter can now only check whether its Flex object exists; directives in blueprint files are unchanged
+    * The current page address no longer includes the visitor's HTTP Basic username and password when it is printed or turned into an array, and `Uri::user()` and `Uri::password()` are empty for the current request
+
+# v2.2.4
+## 10/01/2026
+
+1. [](#bugfix)
+    * A page's Markdown version (`<route>.md`) and `llms-full.txt` include the full page again on sites running the Archives plugin, instead of only a title and navigation links [#4339](https://github.com/getgrav/grav/issues/4339)
+    * An uploaded SVG whose doctype declares entities is no longer emptied by the sanitizer (rhukster/dom-sanitizer 1.0.19)
+    * A multisite that keeps each site in `user/env/<host>/` loads its theme, plugin and media files again. The bundled server configs protect `config/`, `accounts/` and `data/` inside each env folder the same way they protect them in `user/`, and the upgrade updates an existing `.htaccess`, and the `user/env/.htaccess` an earlier upgrade added, to match. Sites on nginx, Caddy, lighttpd or IIS need to copy the new rules from `webserver-configs/` by hand [#4335](https://github.com/getgrav/grav/issues/4335)
+    * Saving a page whose blueprint has a list containing only an `elements` field no longer fails with an error, and the fields inside each element now belong to their list item instead of the top of the blueprint, where they could clash with a field of the same name (rockettheme/toolbox 2.0.1) [#4337](https://github.com/getgrav/grav/issues/4337)
+
+# v2.2.3
+## 09/29/2026
+
+1. [](#improved)
+    * Updated Twig to 3.30 (through Grav's getgrav/Twig fork), which brings upstream's fixes since 3.29, among them faster object attribute reads and macros declared by a parent template, a `for` loop variable that was undefined inside a nested loop's sequence, and the spread operator now rejected outside sequences, mappings and call arguments.
+    * Theme and plugin templates now compile without any of the Twig sandbox's checks, which only ever apply to Twig in page content, so pages render faster (about half the Twig time on a busy listing template, within a few percent of running with no sandbox at all). Twig in page content, and any template rendered with the sandbox switched on, is checked exactly as before. That includes a theme template that was already loaded when a `{% sandbox %}` block or a sandboxed include reaches it, along with its blocks, macros and parent: it renders from a separately compiled copy with every check in place, so it gives the same output, and blocks the same things, as before. This uses a new opt-in feature of Grav's Twig fork (getgrav/Twig), so it needs that fork's matching commit.
+2. [](#bugfix)
+    * Grav's Twig now refuses a template loaded by a different Twig environment when one is passed to `include()` or `{% include %}`, the same as Twig itself does, instead of rendering it with the other environment's settings. A template object from Grav's own environment passed on its own now renders instead of failing with a type error.
+
+# v2.2.2
+## 09/28/2026
+
+1. [](#improved)
+    * The `.htaccess` and Caddy configs now let browsers keep the Admin panel's bundled files for a year, since their names change whenever they do. On Apache, copy the new block from `webserver-configs/htaccess.txt` into an existing site's `.htaccess` to get it ([getgrav/grav-plugin-admin2#181](https://github.com/getgrav/grav-plugin-admin2/issues/181))
+2. [](#bugfix)
+    * Upgrading Grav from the admin on Windows, for example under Laragon, no longer deletes `index.php` and leaves the site showing a 404 page ([forum](https://getgrav.org/forum/general/laragon-grav-update-issue-t9436))
+    * An upgrade no longer blocks most of the Twig sandbox, such as `date`, `max` and `batch`, on sites whose `security.twig_sandbox` lists only add entries. Sites an earlier upgrade already did this to get those defaults back.
+    * A fresh install now records the current upgrade level, so its first upgrade no longer reruns fixes meant for older installs.
+    * [security] Updated the bundled DOM sanitizer to 1.0.18, which closes several ways a crafted stylesheet could hide an external resource reference using CSS escapes, such as a backslash-newline line continuation ([GHSA-94fv-h7hv-365q](https://github.com/rhukster/dom-sanitizer/security/advisories/GHSA-94fv-h7hv-365q)).
+    * Commands run by the scheduler, such as a plugin's `bin/plugin` worker, now run in the same environment as the scheduler, so a site started with `bin/grav scheduler --env <host>` no longer runs its jobs without the settings in `user/env/<host>/config`.
+    * With `pages.media_route_urls` enabled, page files whose names contain a space or an accented character, such as `foo bar.pdf` or `bär.png`, no longer return a 404 ([#4332](https://github.com/getgrav/grav/issues/4332))
+    * An image used more than once in Markdown no longer picks up the query parameters, `#fragment` or style of the earlier uses, and keeps its retina `srcset` after an earlier use was cropped or resized. Thanks @wakqasahmed ([#3567](https://github.com/getgrav/grav/issues/3567), [#4333](https://github.com/getgrav/grav/pull/4333))
+    * The content XSS check now also flags a `javascript:` link with a space after the colon, and no longer misses a link when the text elsewhere contains an encoded character it could not decode. Thanks @manus-pi
+    * The private key file `user/config/security-private.php` is now created readable only by the site's own user, instead of being locked down a moment after it is written. Thanks @shxtterme
+    * Modular sections on Flex-stored pages now re-run their Twig on every request, the same as regular pages already did, so one visitor's output is never reused for another.
+    * On Apache, the file-type rules for `images/`, `assets/`, `user/`, `system/` and `vendor/` now also apply when a path follows the file name. Upgrading adds the rule to an existing site's `.htaccess`. Thanks @ma4ter
+    * [security] With image URL actions turned on, the image pixel limit now measures the image each resize actually produces, including one-dimension, percentage and zoomCrop resizes. Thanks @manus-pi
+    * [security] A form defined in page frontmatter now reads `config-*@` values through the same filter as page Twig, so it can only show configuration that page Twig may read. Thanks @manus-use and @Hama1cco
+    * [security] Dynamic-data directives in a form defined in page frontmatter now go through the allowed-callable check when the form builds its defaults and validates, not only when it first loads.
+    * [security] Renaming a field while a page-authored Flex form is merged no longer lets it skip the allowed-callable check. Thanks @manus-use
+
+# v2.2.1
+## 09/25/2026
+
+1. [](#bugfix)
+    * The `.htaccess` files under `user/` no longer use mod_rewrite, so hosts that broke on them, such as some shared Apache setups, serve the admin, theme files and images again. Upgrading replaces the copies Grav wrote and leaves edited ones alone ([#4309](https://github.com/getgrav/grav/issues/4309))
+
+# v2.2.0
+## 09/24/2026
+
+1. [](#improved)
+    * Rebuilding the pages cache no longer writes a compiled file for every page, so the first request after a cache clear is much faster on large sites.
+    * A pages rebuild no longer loads a compiled file for every page into OPcache, so large sites stop pushing the rest of Grav's cached code out of memory.
+    * A pages rebuild reuses the page headers it read last time, so rebuilding after editing one page stays as quick as before.
+    * Checking whether pages changed now looks only at the page folders and files Grav already knows about instead of scanning the whole pages folder, which makes requests on large sites faster.
+    * Only one request at a time checks whether pages changed, and the others keep using the last result meanwhile.
+    * When the pages cache has to be rebuilt, one request rebuilds it and the others wait and use its result instead of all rebuilding at once.
+    * Saving or deleting a page through Grav now updates the pages cache on the next request instead of waiting for the change check, and plugins can do the same by calling `Pages::markChanged()`.
+    * That change notice is kept in a small file rather than the cache, so a page saved from the command line is picked up by the website even when the two use different cache drivers.
+    * A new `pages.frontmatter.native_yaml` setting reads page frontmatter with the much faster YAML extension when the server has it installed. It is off by default because the extension reads unquoted dates and `yes`/`no` differently.
+    * Translations are now prepared one language at a time, when a request first needs that language, so the first request after a cache clear no longer reads every language that core and the plugins ship.
+    * Editing a language file now rebuilds only that language instead of every language.
+    * The pages cache is smaller because it no longer keeps a second, raw copy of every page's frontmatter.
+    * Listing every page, which the sitemap and `@page.descendants` collections do, is several times faster on large sites.
+    * Page ETags are calculated with a much faster hash.
+    * Configuration and translation caches built by a request are loaded into OPcache after the response has been sent, instead of making that request wait.
+    * Rebuilding the pages cache after an edit no longer reads the pages and folders that did not change, so on large sites it takes about half the time it did before.
+    * With `pages.lazy_index` on, lists of pages such as menus, taxonomy pages, `@page.descendants` collections and the sitemap load their pages in a few batches instead of one at a time.
+    * `pages.lazy_index` now defaults to `auto`, which uses the page index on sites with 1,000 pages or more and the classic pages cache on smaller ones, so large sites load pages faster and use far less memory without any setup.
+    * Plugin classes load faster because Grav now asks only the plugin autoloaders that can have the class, in the same order as before.
+    * A modular page can set `cache_modules: true` to cache its modules' output, while modules with their own Twig or a form, logged-in visitors and form submissions are always rendered fresh.
+    * A new `session.lazy` setting, off by default, starts the session only when a visitor needs one, so anonymous page views can go out without a session cookie and be cached by a proxy or CDN.
+    * CSS minification now uses wikimedia/minify, which understands modern CSS and is about 15 to 25 times faster on real stylesheets.
+1. [](#bugfix)
+    * Sites on Apache older than 2.4.8, common on Plesk and CentOS 7 hosts, no longer answer 500 for everything under `user/` after upgrading, and upgrading fixes the `.htaccess` files earlier releases wrote there ([grav-plugin-admin2#179](https://github.com/getgrav/grav-plugin-admin2/issues/179))
+    * Plugins' `onShutdown` work runs again after Admin Next saves on sites with `session.read_and_close` on, when another plugin had already finished the response.
+    * Deleting or renaming a page folder is now picked up without clearing the cache.
+    * The `file` change check no longer counts files that only contain `.md` somewhere in their name, such as `page.md.bak`, or whose name merely ends in `yaml`.
+    * Searching Flex pages now matches a page's route as well as its title, slug and menu.
+    * `calc()` inside `@media`, `@supports` and `@container` conditions keeps its spacing when CSS is minified, so browsers no longer drop those blocks.
+    * A stylesheet with a quote that is never closed is now served unminified instead of losing the rules that follow it.
+
+# v2.1.12
+## 09/23/2026
+
+1. [](#bugfix)
+    * SVG fills that point at a gradient on the same page, such as `fill: url(#linear-gradient)`, keep working with CSS pipelining on. Thanks @wakqasahmed [#2784](https://github.com/getgrav/grav/issues/2784)
+    * CSS pipelining no longer breaks `url()` values that aren't file paths, such as `about:blank` or `blob:` links, and now correctly rewrites paths written as `URL(...)` or with spaces inside the brackets.
+
+
+# v2.1.11
+## 09/23/2026
+
+1. [](#bugfix)
+    * Files under `.well-known/` are now served when running Grav with the built-in PHP server (`bin/grav server`), matching the shipped web server configs. Thanks @wakqasahmed [#4016](https://github.com/getgrav/grav/issues/4016)
+    * Themes whose stylesheets use `@import`, such as Learn2, look right again with CSS pipelining and minification on. 2.1.10 could move a block of the theme's styles to the top of the combined file along with the import. Thanks @Gazoo [#4330](https://github.com/getgrav/grav/issues/4330)
+
+# v2.1.10
+## 09/22/2026
+
+1. [](#improved)
+    * The shipped web server configs now block running PHP and other scripts in `images/` and `assets/`, and upgrading adds the same rule to an existing site's `.htaccess`.
+    * Uploaded filenames are now rejected when any extension in the name is a dangerous one, not just the last, so `evil.php.jpg` can't run as PHP on servers that map PHP with `AddHandler`.
+    * PHP-executable extensions are now always treated as dangerous uploads, even if a site's config drops them from the list.
+    * `webserver-configs/htaccess.txt` now blocks `tmp/` like the root `.htaccess` does.
+    * File uploads sent with `PUT` or `PATCH` now drop any folder path from the filename, as PHP already does for `POST` uploads.
+    * Image derivatives now include the maximum width you ask for. Thanks @wakqasahmed [#2429](https://github.com/getgrav/grav/issues/2429)
+1. [](#bugfix)
+    * Multipart `PATCH` requests are now parsed, instead of being skipped because of a typo in the method check.
+    * A page whose `summary:` header is text rather than summary settings no longer crashes when its summary is read. Grav reads `summary` in a header as settings (`enabled`, `size`, `format`), and a site that used it for a page's lede broke the page's Markdown version (`.md` or `Accept: text/markdown`), which is what AI crawlers ask for. The text is now ignored as settings and the site's own summary settings apply.
+    * A stylesheet the CSS minifier can't handle no longer breaks the page. Its group is served unminified instead, in the original order, and cached like any other bundle. Thanks @wakqasahmed and @sridharkalaibala [#4305](https://github.com/getgrav/grav/issues/4305)
+    * A script the JS minifier can't handle no longer changes the order scripts load in, for the same reason. Thanks @wakqasahmed [#4313](https://github.com/getgrav/grav/issues/4313)
+    * Space-separated `rgb()` and `hsl()` colours are no longer mangled or dropped when CSS minification is on. Thanks @onetrev [#4305](https://github.com/getgrav/grav/issues/4305)
+    * Visiting a real folder such as `/user/pages` no longer sends the browser into an endless redirect loop. Thanks @3e33 [#4325](https://github.com/getgrav/grav/issues/4325)
+    * Watermarks now land in the right place on resized, cropped and derivative images, including retina files, instead of being placed for the original size or missed entirely. Thanks @phmg701 [#4322](https://github.com/getgrav/grav/issues/4322)
+    * Watermarks now follow the position set in configuration, and an unknown position or a bare `?watermark` no longer breaks the image. [#4322](https://github.com/getgrav/grav/issues/4322)
+
+# v2.1.9
+## 09/21/2026
+
+1. [](#bugfix)
+    * The bundled `robots.txt` no longer blocks pipelined CSS and JS. `Disallow: /assets/` was removed, because it beat the shorter `Allow: *.css$` rules and stopped Google from rendering pages on sites with the asset pipeline turned on. The CSS and JS rules now start with `/`, also match URLs with a query string, and explicitly allow assets under `system/` and `user/plugins/`. Upgrades never replace `robots.txt`, so existing sites need to apply this change by hand.
+
+# v2.1.8
+## 09/18/2026
+
+1. [](#bugfix)
+    * Upgrading now adds the `tmp/` block from 2.1.7 to an existing site's `.htaccess`, so upgraded Apache sites stop serving temporary files and the dashboard storage warning clears. [#4316](https://github.com/getgrav/grav/issues/4316)
+
+# v2.1.7
+## 09/18/2026
+
+1. [](#improved)
+    * Updated vendor libraries to latest versions
+    * Defer OPcache compilation of newly generated YAML and Markdown cache files until they are first included, reducing cold-cache rebuild work on large sites while still invalidating stale bytecode immediately.
+    * Repeated deprecation notices now share one debug trace with an occurrence count, preventing large page-tree rebuilds from filling memory and the debug toolbar with thousands of identical traces. Notices from different YAML documents and Twig source locations remain separate.
+
+1. [](#bugfix)
+    * [security] Editor-authored Twig can no longer read the Clockwork debugger token from system configuration. Thanks @manus-pi
+    * [security] Bundled nginx, Caddy, lighttpd and IIS rules now block hidden files and directories at any depth, including nested Git repositories, while still allowing `.well-known` for ACME challenges. Operators who copied one of these configurations must update their active server configuration. Thanks @onetrev
+    * [security] Image transforms now refuse source rasters above the configured pixel limit before GD or Imagick decodes them. Thanks @manus-pi
+    * Modular page content that uses request-aware Twig is now rendered for each visitor instead of being shared from the page cache. Thanks @Lxcardoza993
+    * [security] Clockwork profiler data now requires a configured token, including for requests from the local machine. Thanks @Zagn
+    * GPM now explains skipped symlinked updates and reports unwritable package directories before downloading or changing packages. Preflight annotates the same destination issues, and development builds no longer receive a misleading prompt to upgrade to an older release. [#4319](https://github.com/getgrav/grav/issues/4319)
+    * Block direct access to `tmp/` in the bundled Apache, nginx, Caddy, lighttpd and IIS rules, including temporary package downloads. Servers that serve static files before Apache must apply the equivalent rule at that layer, and operators who copied one of these configurations must update their active server configuration. [#4316](https://github.com/getgrav/grav/issues/4316)
+    * Image `format()` and `quality()` settings now apply to all srcset alternatives, including derivatives created before or after those settings. This also fixes format conversion through `images.defaults`. Thanks @onetrev [#4318](https://github.com/getgrav/grav/pull/4318)
+    * **A theme's Flex, user or config blueprints are now found, instead of being ignored unless the theme also happened to ship page blueprints.** A theme supplying, say, a Flex type of its own had it quietly never register: nothing errored and nothing was logged, the type simply never appeared. Each kind of blueprint a theme ships is now registered on its own, which also keeps a theme from shadowing the blueprints Grav itself provides. Thanks @wakqasahmed [#4303](https://github.com/getgrav/grav/issues/4303)
+
+# v2.1.6
+## 09/15/2026
+
+1. [](#improved)
+    * **A package that ships its own `.htaccess` can no longer opt out of the protections around `user/`.** Those rules are pushed down into every folder beneath `user/` and run first, which is what stops a plugin or theme from replacing them. A folder can still ask Apache to run them last and then stop before they are reached. That takes a deliberate line in the package's own file rather than the accidental case this guards against, but the protection Grav shipped before 2.1.4 held against it, so this restores that. A second set of rules now backs up the first using a different Apache module, one that a folder underneath cannot switch off. [#4236](https://github.com/getgrav/grav/issues/4236)
+
+1. [](#bugfix)
+    * **The compiled cache is written in one piece, so a busy site no longer logs `Corrupt compiled cache` warnings after an install or a cache clear.** Every request includes the compiled copy of a YAML or markdown file without taking a lock, while the process rebuilding it truncated the file first and filled it afterwards. A request landing in between saw a syntax error, and since 2.0.20 each one wrote a warning to `grav.log`, which on a cold cache with the admin's parallel requests meant a burst of them for a problem that had already healed itself. The compiled file is now written next to its target and renamed over it, so a reader only ever sees a complete file. The warning stays for a file that really is broken, but no longer fires when another process is in the middle of writing it, and a corrupt file is reported once per request rather than once per read path. A compiled file that cannot be written is now a cache miss instead of a server error.
+    * **`user/data` answers correctly on a restricted host too, on sites an earlier update had put beyond the reach of 2.1.5's repair.** An update in June widened that folder's file in place rather than replacing it, which produced two versions that exist only on disk — in no release and in no checkout — so the sweep behind 2.1.5 could not find them to list. A site carrying either one kept the directive that returns a server error for the whole folder on a host with a restricted `AllowOverride`, which is every image and file uploaded to `user/data`. Both are now recognised and replaced. [#4311](https://github.com/getgrav/grav/issues/4311)
+    * **A number field accepts every value that sits on its step, instead of refusing some of them.** Checking a value against a step was done in binary floating point, where a decimal like `0.0000001` has no exact representation, so a perfectly valid entry could be rejected with no way for the person filling the form to tell why — a latitude of `81.96` on a field stepping by `0.0000001` was refused. The check is now done on the digits as typed, which has an exact answer. Thanks @TheoAcker12 [#3585](https://github.com/getgrav/grav/issues/3585)
+    * **A number, range or select field no longer takes the site down when its step is `any`, zero, or not a number.** `any` is the standard way to say a field has no step at all, and it was being read as zero and then divided by, which is a fatal error rather than a failed validation — the same for a step left empty or set to something that is not a number. Multi-value select and checkbox fields had the same fault a few lines away. All of them now treat a step that is not a positive number as no step, which is what browsers do. Thanks @sridharkalaibala [#4308](https://github.com/getgrav/grav/pull/4308)
+    * **The last folder under `user/` that could answer with a server error on a host with a restricted `AllowOverride` now answers correctly.** 2.1.5 fixed the four files Grav ships, but a site with a `user/env` folder also has a file there that an earlier update wrote, and Grav has never shipped that one — so it kept the directive the rest were moved off. Nothing is served from that folder, so no site was broken by it; it is a stray error page where a "forbidden" belongs. An upgrade replaces the file if it is the one Grav wrote, and leaves a file you edited alone. [#4311](https://github.com/getgrav/grav/issues/4311)
+
+# v2.1.5
+## 09/14/2026
+
+1. [](#bugfix)
+    * **Avatars and files uploaded to `user/data` are served again, and the rest of the `user/.htaccess` fix from 2.1.4 now reaches the folders it missed.** 2.1.4 restated the site root's folder blocks without the two exceptions the root makes, so profile avatars and Flex Object image uploads came back as "forbidden" on Apache. The separate files in `user/accounts`, `user/config` and `user/data` also still used the directive that takes a site offline on a host with a restricted `AllowOverride`, so those three folders kept failing where 2.1.4 had fixed the rest. All four files now work the same way, and an upgrade replaces any of them a previous Grav wrote — a file you edited yourself is left alone. Thanks @onetrev [#4311](https://github.com/getgrav/grav/issues/4311)
+    * **A premium package covered by a licence you already hold now installs, instead of being refused as unlicensed.** A store can sell one licence that carries several packages — a shop plugin whose payment providers come with it, say — and the repository entry says so with `premium.license_product`. The download proxy has always honoured that, but GPM only ever looked for a key filed under the package's own name, so a customer holding one key had to paste it once per package, and `bin/gpm install` failed on every package they had not pasted it against. The key filed under the product a package belongs to now counts for that package, and a key filed under the package's own name still wins wherever there is one.
+
+# v2.1.4
+## 09/14/2026
+
+1. [](#bugfix)
+    * **Sites on hosts with a restricted `AllowOverride` are no longer taken offline by the `user/.htaccess` file added in 2.0.19.** That file used an Apache directive many shared hosts do not permit in `.htaccess`, and where it was not permitted Apache returned an error for everything inside `user/` — so the admin went blank, the theme's styles and scripts stopped loading, and the front end broke too. It kept happening after a rollback, because rolling back Grav never replaces `user/`. The file now does the same job with directives every host running Grav already allows. Thanks @elanorpam [#4309](https://github.com/getgrav/grav/issues/4309)
+
+# v2.1.3
+## 09/13/2026
+
+1. [](#bugfix)
+    * **Asking a template for an image caption or credit that was never set no longer changes the image address.** Reading a `.meta.yaml` field that is missing, such as `{{ image.copyright }}`, added the field name to the end of the image URL for every visitor instead of simply returning nothing. Thanks @phmg701 [#4301](https://github.com/getgrav/grav/issues/4301)
+    * **The debug bar is back on pages that swap in a different page while the request runs.** A form that failed validation, or an error page served by the Error plugin, rendered without the bar because Grav no longer recognised the replacement page as one it had already loaded. Thanks @hughbris [#4300](https://github.com/getgrav/grav/issues/4300)
+    * The Clockwork debug badge now appears when the JavaScript pipeline is enabled. Its script was being merged into the combined file, which dropped the attributes it needs to find itself. Thanks @wakqasahmed [#3871](https://github.com/getgrav/grav/issues/3871)
+    * AVIF images now honour the quality setting when the Imagick adapter is in use. The value was being written to a field the AVIF encoder never reads, so every AVIF came out at the encoder's own default regardless of the setting. Thanks @sridharkalaibala and @Rotzbua [#4059](https://github.com/getgrav/grav/issues/4059)
+    * **Saving a page or a Flex object no longer fails with `Invalid input in "Date"` on a date the author never touched.** A `date:` written the ordinary unquoted way comes back out of YAML as a number, and the date validator only accepted text, so editing any other field and saving was refused outright in Admin Next and through the API. Classic admin was never affected because it reformatted the date before submitting it [#4304](https://github.com/getgrav/grav/issues/4304)
+
+# v2.1.2
+## 09/11/2026
+
+1. [](#bugfix)
+    * **Updating a 2.0 site to 2.1 from Admin2 no longer fails.** The check that runs before an update still treated a minor release as a major one, so it refused the update unless every enabled plugin and theme listed Grav 2.1 as compatible, which almost none do yet. From 2.0 on those checks only run for a new major version [#4299](https://github.com/getgrav/grav/issues/4299)
+    * `bin/gpm update` no longer calls a 2.0 to 2.1 update a new major version
+
+# v2.1.1
+## 09/11/2026
+
+1. [](#bugfix)
+    * **Grav 2.0 sites can update to 2.1.** `bin/gpm selfupgrade` treated each minor release as a separate line, the way 1.7 and 1.8 were, so a 2.0 site was told it was up to date while 2.1.0 was out. Only a new major version now needs a manual move [#4299](https://github.com/getgrav/grav/issues/4299)
+    * When a new major version of Grav is out, `bin/gpm selfupgrade` says so and links to the migration guide instead of only reporting that the site is up to date
+
+# v2.1.0
+## 09/11/2026
+
+1. [](#new)
+    * Every page can now be read as Markdown, built for AI agents and other text clients. Add `.md` to any page URL, or send an `Accept: text/markdown` request header, and Grav answers with the rendered page converted back to Markdown instead of the theme's HTML
+    * The Markdown is the page as the theme renders it, reduced to its main content region, so blog listings, shops, product pages and anything else a template builds read the way they display. Shortcodes, content Twig, modular pages and resolved image and link paths all come through, and site navigation, sidebars and footers are left out
+    * Each Markdown document opens with a YAML block (title, URL, date, description, taxonomy) and closes with links to the parent, neighbouring and child pages by their own `.md` URLs, so an agent can walk a whole site without leaving Markdown
+    * The feature and each of its parts can be switched off under the new **Markdown Output** settings in **Configuration → System → Content**
+    * HTML responses now carry a `Link` header and a `<link rel="alternate" type="text/markdown">` tag pointing at their Markdown version, and Markdown responses carry an `X-Markdown-Tokens` header with an estimated token count, matching Cloudflare's Markdown for Agents
+    * Themes can override the Markdown layout with a `default.md.twig` or `<template>.md.twig` template, using the new `markdown_output()`, `markdown_frontmatter()`, `markdown_body()`, `markdown_links()` and `markdown_url()` Twig functions and the `html_to_markdown` filter
+    * Grav's own templates are now also reachable under the `@grav` Twig namespace, so a theme can include or extend `@grav/partials/metadata.html.twig` to add a line instead of keeping a copy of the whole file
+    * The home page can be requested in any output format as `/index.md`, `/index.rss`, `/index.json` and so on, the way static site generators do it, instead of `/.md`, which every web server treats as a hidden file. A root page actually named `index` still takes precedence
+    * `page.url()` takes a fifth argument naming an output format, so `page.url(true, false, true, false, 'rss')` gives the right link for any page, home included, without a theme having to check for the home page and append `index` itself
+    * A media file's `url()` now takes a second argument that prepends the scheme and host, so `page.media['photo.jpg'].url(true, true)` gives a full URL for one image where Open Graph, Pinterest or a feed needs it, without turning on `absolute_urls` for the whole site. It matches `page.url(true)` in subfolder installs, with `custom_base_url`, and for media linked through the page route with `pages.media_route_urls` [#894](https://github.com/getgrav/grav/issues/894)
+    * The content type served for an output format can be changed per site: set `media.types.rss.mime` in `user/config/media.yaml` and the RSS feed is sent as that type, so a feed can be styled with XSLT without a plugin. The same works for `atom`, `xml`, `json` and `md`. Thanks to @wakqasahmed for the matching PR [#4293](https://github.com/getgrav/grav/pull/4293) [#3735](https://github.com/getgrav/grav/issues/3735)
+    * The short and long date format pickers offer ISO 8601 presets, `Y-m-d` and `Y-m-d H:i` [#2283](https://github.com/getgrav/grav/issues/2283)
+    * A new **Flex Render Hints** debugger setting wraps every rendered Flex object and collection in an HTML comment naming it, so the source of a block can be found in the page markup. Off by default
+1. [](#improved)
+    * A redirect answered to a `.md` request now points at the `.md` version of its target, so a section URL that forwards to its first page keeps an agent in Markdown
+    * A URL with no extension sends `Vary: Accept` while Markdown output is on, so a shared cache never hands an agent the HTML or a browser the Markdown
+    * The Apache and lighttpd configs now forbid `.md` URLs only when they point at a real file, so page routes ending in `.md` reach Grav while source files under `user/pages` stay blocked
+    * Upgrading patches the same rule into an existing site's `.htaccess`, which upgrades never replace, as long as the stock line is still there untouched. nginx, Caddy and IIS configs never blocked page routes and need no change
+    * Parsedown Extra updated to 1.0.1, which removes two PHP 8.2+ deprecation notices
+1. [](#bugfix)
+    * **The Clockwork browser extension can now sign in with the debugger token.** The extension posts the password as a multipart form, and the `/__clockwork/auth` endpoint only read raw JSON or query-string bodies, so every password entered in the extension was refused while `curl` with the same token worked. The parsed form body is read first now
+    * **Updating Grav no longer deletes the processed-image cache.** The update ran a full cache clear that ignored `cache.clear_images_by_default`, so every gallery thumbnail was regenerated on the next visit. Resized images now survive every cache clear and update unless that setting is on; `bin/grav cache --images-only` still removes them on demand [#3416](https://github.com/getgrav/grav/issues/3416)
+    * With the debugger on, Flex wrote a comment marker around every rendered object and collection into RSS, Atom, XML and Markdown output, breaking feeds and sitemaps. The marker also used dashes that are not a valid HTML comment. It is now opt-in through the new Flex Render Hints setting, only ever appears in HTML pages, and is a real comment [#3538](https://github.com/getgrav/grav/issues/3538)
+    * Pages with `twig_first: true` broke in 2.0.26 with a Twig syntax error such as `Unexpected character "&"`, because the fix for GHSA-pp89-h475-7gj6 sent every content-Twig page down a path that always ran Markdown before Twig. Twig-first pages run Twig on the raw source again and their output is never put in the page cache, and Markdown-first pages no longer have their Twig tags altered by Markdown
+    * **Large responses on hosts with `zlib.output_compression` turned on no longer end in a PHP error.** On the way out Grav tried to close PHP's own compression buffer, which PHP refuses once compressed output has started, so every response over about 16 KB got an HTML error block appended (breaking Admin2's plugin picker and other large API responses), a CRITICAL line was logged, and `onShutdown` work never ran. Grav now only closes the buffers PHP allows it to. Thanks to @sandymac [#4294](https://github.com/getgrav/grav/issues/4294)
+    * **Scheduler folders and processed-image cache folders are created group-writable like the rest of Grav**, so on hosts where the web server and the command line run as different users, `bin/grav clearcache` can empty them again. The `system.images.cache_perms` default is now `0775`, and the umask still applies. Thanks to @sandymac [#4295](https://github.com/getgrav/grav/issues/4295)
+    * A user group saved without a display name is listed under its own name in the Groups field, instead of as a blank entry [getgrav/grav-plugin-admin2#172](https://github.com/getgrav/grav-plugin-admin2/issues/172)
+    * Saving a page whose code samples contain heredocs or long runs of `key='value'` lines no longer fails with `PREG_BACKTRACK_LIMIT_ERROR`. The XSS check's event-handler rule gave up on that content, and a check that can't finish counts as a hit, so the save was refused. The rule now runs in linear time and still catches everything it did before. Thanks to @amadeusp [#4291](https://github.com/getgrav/grav/issues/4291)
+    * Markdown Extra no longer deletes page content that follows the first element of an HTML block. Every raw HTML block went through PHP's DOM parser, which kept only its first element [#4291](https://github.com/getgrav/grav/issues/4291) [#3452](https://github.com/getgrav/grav/issues/3452) [#1198](https://github.com/getgrav/grav/issues/1198)
+    * Markdown Extra leaves raw HTML exactly as written, as it does with Extra off, so Twig in `href` and `src` attributes works again and SVG attributes, entities and self-closing tags are no longer rewritten. Only blocks marked `markdown="1"` are still processed [#1495](https://github.com/getgrav/grav/issues/1495) [#1449](https://github.com/getgrav/grav/issues/1449) [#1352](https://github.com/getgrav/grav/issues/1352)
+    * Pages with an HTML block that starts with `<html>` no longer crash with Markdown Extra turned on
+    * Markdown inside a `markdown="1"` block is now rendered from the text as written, so a fenced code block keeps its capital letters and tags [#1840](https://github.com/getgrav/grav/issues/1840)
+    * A `>` blockquote inside a `markdown="1"` block now renders as a blockquote [#3204](https://github.com/getgrav/grav/issues/3204)
+    * `&` in code spans and entities such as `&commat;` inside a `markdown="1"` block are no longer escaped twice [#764](https://github.com/getgrav/grav/issues/764) [#2590](https://github.com/getgrav/grav/issues/2590)
+    * `<https://...>` and `<name@example.com>` links now work inside a `markdown="1"` block [#287](https://github.com/getgrav/grav/issues/287)
+    * A `<source>` inside a `<picture markdown="1">` no longer swallows the image after it [#1168](https://github.com/getgrav/grav/issues/1168)
+    * Twig in attributes, SVG attribute names and text after a `<` are kept as written inside a `markdown="1"` block
+    * `markdown="1"` on a `<script>` or `<style>` tag no longer turns its code into paragraphs
+    * Reference links, footnotes and abbreviations now work on both sides of a `markdown="1"` block, instead of the block wiping out every definition written above it
+    * Footnotes inside a `markdown="1"` block now join the page's single footnote list and are numbered in reading order
+    * A definition list item with more than one paragraph no longer breaks every reference link after it on the page
+    * With `system.custom_base_url` set to something like `/act`, pages whose names start with the same letters, such as `/action-bar`, no longer open the wrong page. Thanks to @wakqasahmed [#4296](https://github.com/getgrav/grav/pull/4296) [#3057](https://github.com/getgrav/grav/issues/3057)
+    * Images placed in page content with Markdown, including images from other pages and the image inside a `?lightbox` link, now link through the page route when `pages.media_route_urls` is on, so enabling the `user/pages` deny rule that goes with it no longer turns them into 403s. Thanks to @complanar [#4298](https://github.com/getgrav/grav/issues/4298)
+    * With `pages.media_route_urls` and `images.cls.auto_sizes` both on, a page showing an image at its original size no longer fails with a `getimagesize()` error [#4298](https://github.com/getgrav/grav/issues/4298)
+    * **Licence keys from other stores are accepted.** GPM serves packages licensed by stores other than Grav Premium, but the key format check only knew the Grav Premium shape, so a KahunaCart key such as `KC-XXXX-XXXX-XXXX-XXXX` was refused by the API plugin's install endpoint and by License Manager while a hand-written `user/data/licenses.yaml` worked. The check now only turns away what no store could have issued and leaves the store that issued the key to say whether it is real
+    * When getgrav.org refuses a premium download for a reason the person can act on, such as an updates window that has ended or a key that does not cover the add-on being installed, `bin/gpm install` now prints the store's explanation and where to renew or buy, instead of only "Unauthorized Premium License Key"
+
+# v2.0.26
+## 09/09/2026
+
+1. [](#bugfix)
+    * Plain text that happens to contain a word ending in `data`, `feed` or another URI scheme name no longer blocks a page from saving with "Potential XSS issues detected". The check matched the scheme anywhere inside a word, so a Hungarian sentence ending in "mondata:" or an English one mentioning "metadata:" was read as a `data:` URI. Thanks to @csbrny [#619](https://github.com/getgrav/grav-premium-issues/issues/619)
+
+# v2.0.25
+## 09/09/2026
+
+1. [](#new)
+    * A new `pages.media_route_urls` setting in `system.yaml`, off by default, links a page's media by its page route instead of its path on disk, so plugins can apply the page's `access` rules to media requests. Resized images keep serving from the image cache
+    * Every web server config now carries a commented rule for denying direct access to `user/pages`, which only becomes safe to enable once `pages.media_route_urls` is on
+
+2. [](#improved)
+    * Now depends on a released `rockettheme/toolbox` 2.0 rather than tracking its development branch, so a build always resolves to the same code
+    * **An operator who manages users can no longer give themselves full admin rights.** Permission fields that only a super admin may write were guarded by name, and writing the same field under its flattened name slipped past that guard. Thanks to @movon-ava
+    * **Twig in page content can no longer read the site's configuration through the `array` filter.** The `|array` cast was the one conversion that never asked the sandbox whether it was allowed, so it could turn Grav's internal service registry into a plain list and read the settings the sandbox exists to keep out of page content, including plugin passwords and API keys. Thanks to @1diot9 and @AlpetGexha
+    * **A page can no longer capture the session of an administrator who views it.** Page content could read the visitor's cookies, and the finished page was stored in a cache shared by everyone, so an administrator's session could be handed to the next visitor. Cookie reading is no longer available to page content, and pages that run editor-written code are no longer cached after that code runs. Thanks to @canhieu
+    * **The bundled IIS and lighttpd configs now block sensitive files whatever the capitalisation of the request.** Only the Apache and PHP rules were corrected when this was last fixed. Anyone serving Grav with the bundled `web.config` or `lighttpd.conf` should re-copy the sample, as the updater only heals `.htaccess`. Thanks to @movon-ava
+    * Uploaded files are now checked for embedded scripts based on the file itself rather than the type the browser claims it is. Thanks to @AlpetGexha
+    * A disabled account is now refused permissions even when its rights are checked outside of a login session, and an account permission check no longer matches any permission whose name merely contains the word "login". Thanks to @AlpetGexha
+
+3. [](#bugfix)
+    * `onShutdown` now fires after a request that ended through `close()` or `redirect()`, not only after a rendered page. Those requests echoed their response and exited before the shutdown handler was registered, so a plugin doing slow work after the response (sending queued mail, warming a cache) never ran on a form submit that redirected. The non-FastCGI fallback also stops trying to set headers once they have been sent
+    * Fixed the Flex user ACL treating an unsaved account and an anonymous visitor as the same person. Thanks to @AlpetGexha
+    * Corrected the `security.yaml` comment claiming Twig in page content is off by default. It has shipped on since 2.0.19
+    * A page dated with an unquoted `date: 2022-01-06` header no longer lands in the year 7200. The YAML parser reads an unquoted date as a date and hands over a timestamp rather than a string, which the date parsing then misread. Thanks to @wakqasahmed [#3812](https://github.com/getgrav/grav/issues/3812)
+    * A relative path handed to the resource locator can no longer resolve outside the site folder. Making file paths absolute meant a `..` climbed out through the base instead of being refused. Stream paths such as `user://` were never affected, and Grav addresses its own resources that way
+    * Page content is now validated against the rules its blueprint declares. The Content field and the Content tab that holds it share the name `content`, and the tab was overwriting the field, so every rule set on a page body was quietly unused. Thanks to @wakqasahmed [#4271](https://github.com/getgrav/grav/issues/4271)
+
+# v2.0.24
+## 09/03/2026
+
+1. [](#new)
+    * **A dependency can now name the generation of Grav it is for.** A plugin that supports both 1.7 and 2.0 often needs a different version of the same dependency on each, so a `dependencies` entry takes an optional `grav` key: `- { name: form, version: '>=9.1.0', grav: '2.0' }`. Entries without it apply everywhere, so existing blueprints are unchanged. See [Plugin Compatibility](https://learn.getgrav.org/20/plugins/plugin-compatibility#requiring-different-versions-per-grav-generation)
+    * A new `system.images.progressive_jpeg` setting, on by default, controls whether resized and cached JPEGs are saved as progressive
+
+1. [](#bugfix)
+    * Installing a package whose dependency is not in the GPM index now says so and carries on, instead of stopping the command with a PHP fatal error. A plugin that still asks for the Grav 1.7 admin plugin was enough to trigger it [getgrav/grav-premium-issues#618](https://github.com/getgrav/grav-premium-issues/issues/618)
+    * A plugin that asks for the `admin` plugin now has that read as Admin 2 on Grav 2, so a plugin written for both 1.7 and 2.0 installs instead of failing on a dependency that cannot exist there. The version it asks for is not carried over, because it describes the old admin's numbering [getgrav/grav-premium-issues#618](https://github.com/getgrav/grav-premium-issues/issues/618)
+    * Any other dependency that cannot be installed on this generation of Grav is now left out of the install rather than attempted and failed
+    * A JSON request whose body is a bare scalar (`"text"`, `12345`, `true`) sent with `Content-Type: application/json` no longer answers a 500 from the request pipeline before any route runs. It is treated as an empty body, so a plugin's webhook or API route gets to answer it, log it and refuse it itself. With `errors.display` on, the old failure also printed a stack trace with server paths to whoever sent it
+    * An image default such as `resize` set in `system.images.defaults` works again. Every image manipulation was being skipped since 2.0.22, leaving only the loading and decoding hints [#4282](https://github.com/getgrav/grav/issues/4282)
+    * Settings such as `loading: lazy` now stay on the image when `link` is also on, instead of moving onto the surrounding link where the browser never sees them [#4282](https://github.com/getgrav/grav/issues/4282)
+    * Resized and cached JPEGs are saved as progressive again, so a photo appears as a whole blurry image that sharpens instead of filling in one line at a time. It has been Grav's default since 2014 but silently stopped working in 1.4.6 [#4284](https://github.com/getgrav/grav/issues/4284)
+    * A media file's own settings from `media.yaml` are no longer overwritten the moment the image is opened, so custom default filters for an image type work again
+    * A URL typed with a trailing slash no longer errors out on a site that has the debugger switched on and the Login plugin protecting page media, because the debug bar is now skipped on redirects, where there is no page to put it on [#4280](https://github.com/getgrav/grav/issues/4280)
+    * With the optional `system.session.read_and_close` setting turned on, a change made to the session early in a request is no longer thrown away by a later write in that same request, and a message added just before a redirect now reaches the page it was meant for [#4281](https://github.com/getgrav/grav/issues/4281)
+
+# v2.0.23
+## 09/02/2026
+
+1. [](#improved)
+    * `composer.json` now declares the `ctype` and `session` extensions it has always used, and suggests `fileinfo` and `simplexml`. Installing with `composer create-project` on a machine missing one of these no longer quietly walks back to a years-old release of Grav instead of failing [#4273](https://github.com/getgrav/grav/discussions/4273)
+1. [](#bugfix)
+    * Reading the browser name, platform or version no longer raises a PHP deprecation notice when a request arrives with no user agent, which is every request from a bare script or a health check
+    * Opening Clockwork before anything has been profiled, on a fresh install or right after `bin/grav clear`, now reports that there is no data yet instead of failing with a 500
+    * A `GRAV_CONFIG__` override set to `true` or `false` now reaches the configuration as a real yes/no value instead of the word itself, so switching something off from a `.env` file or the server environment actually switches it off. Thanks to @nerdyjan for the report and @AdilAzhariOmsan for the fix [#4277](https://github.com/getgrav/grav/issues/4277)
+    * `Uri::ip()` now reads the visitor's address from `$_SERVER`, falling back to the environment, so hosts that don't hand request variables to PHP's environment no longer report every visitor as `UNKNOWN`. Anything that counts per address there, such as the Login plugin's failed-login lockout and per-IP rate limiting, had been sharing a single bucket. Thanks to @sandymac [#2507](https://github.com/getgrav/grav/issues/2507)
+    * On those same hosts the `system.http_x_forwarded` options for `ip`, `client_ip` and `cf_connecting_ip` had no effect at all, and now work as documented. If you turned one on and saw nothing change, turn it back off unless the site really is behind a proxy that overwrites that header
+
+# v2.0.22
+## 08/31/2026
+
+1. [](#new)
+    * The `url()` Twig function now takes a language, so a link to a route that isn't a page - a search page, a form action - can carry the site's language prefix: `{{ url('/search', lang=true) }}`
+    * Blueprints can use a `media` field type, which saves a picked file as its path and keeps a list of them when the field allows more than one
+    * Page collections can now exclude one or more template types with `notOfType()`, the counterpart to the existing `ofType()` [#3910](https://github.com/getgrav/grav/issues/3910)
+    * The scheduler can now run the jobs that have missed their scheduled time, rather than only the ones due this very minute. Run it with `bin/grav scheduler --catch-up`, which is what you want on a site that has no cron entry set up
+1. [](#improved)
+    * Twig in page content can no longer read the site's configuration through the `print_r`, `vardump`, `json_encode`, `yaml_encode` and `string` filters. The check that was meant to stop it had been asking whether the whole site was in sandbox mode, which Grav never does — it decides per template — so it had been letting everything through. Thanks to @Vectrain51
+    * The `|map`, `|filter` and `|reduce` Twig filters now check for themselves whether the template calling them is sandboxed, rather than relying on Twig to work it out. Thanks to @DhiyaneshGeek
+    * The scheduler no longer rebuilds a queued job from an unsigned queue file, so a file written into the queue folder by something other than Grav can at most re-run a job the site was already set up to run. The page index also refuses to build objects while reading its cache. Thanks to @elite0529
+    * Plugin and theme descriptions are now rendered in Parsedown's safe mode before admin displays them, so a description carrying raw HTML shows as text rather than being rendered. Thanks to @alham-rizvi
+    * The debugger's Clockwork data endpoint now answers only requests coming from the server itself, or requests presenting the secret set in the new `debugger.token` option. Cookies and API tokens are no longer recorded in profiler data whatever the `censored` option is set to
+    * Building a URL is now faster, which adds up over the hundreds of asset and link URLs a single page render produces
+    * The scheduler now records whether a run was started by cron or by hand, and a run you started yourself no longer counts as evidence that cron is set up
+    * `bin/grav scheduler -r` now records the run against each job, the same as a scheduled run, so the next run knows what has already happened
+    * A field that is rejected only for being too long or too short now says so, and gives both the length submitted and the limit, instead of the same "Invalid input" any other bad value gets
+    * Multiline fields no longer carry a length limit low enough to affect real writing. Set `max: 0` on a field to remove the limit altogether
+1. [](#bugfix)
+    * The `|reduce` Twig filter now actually reduces. It was running the `|map` code by mistake and throwing away the starting value, so `[1,2,3]|reduce((c, v) => c + v, 0)` gave back a list instead of `6`. Thanks to @DhiyaneshGeek
+    * A form field's `minlength` and `maxlength` are now checked when the form is submitted, not only by the browser. They were being written into the page as HTML attributes but ignored on the server, so anything that skipped the browser's own check went straight through [#642](https://github.com/getgrav/grav-plugin-form/issues/642)
+    * A field with a `step` set now accepts the lengths and counts that land on a step, and rejects the ones that do not. The check was the wrong way round, so it rejected exactly the values it was meant to allow
+    * A long page can be saved from the admin again. Page content was capped at 65,536 characters, so anything longer than roughly twenty pages of text was refused, and the only way to edit it was to write the file directly [#3643](https://github.com/getgrav/grav/issues/3643)
+    * A site installed in a subfolder no longer mangles URLs whose path repeats the install folder's name, such as an image at `/images/subdir/photo.jpg` on a site installed at `/subdir`
+    * A link to a page that carries a query string or an anchor, such as `/blog?page=2`, now resolves to the page and keeps its language prefix, instead of being passed through as a plain path
+    * On a site installed in a subfolder, links written with the full path now resolve to the page, so they pick up the site's language and page extension
+    * A cache folder that the web server cannot write to no longer takes the whole site down. Grav now logs a warning naming the folder and serves the request without the cache, so the front end and the admin both stay reachable and the Problems plugin can report what is wrong [#4260](https://github.com/getgrav/grav/issues/4260)
+    * The same failure writing `user/config/versions.yaml` no longer stops the site either [#3688](https://github.com/getgrav/grav/issues/3688)
+    * Errors about a file that cannot be written now name the folder and say whether it is missing or not writable, instead of only reporting the file
+    * A session cookie name starting with `__Secure-` or `__Host-` now keeps that prefix and is sent with the settings browsers require for it, so the extra protection those prefixes give actually applies. Thanks to @wakqasahmed for the fix [#3773](https://github.com/getgrav/grav/issues/3773)
+      Note: sites whose `system.session.name` contains capitals, underscores or a leading or trailing dash will get a slightly different cookie name after this update, which signs their users out once.
+    * The scheduler no longer reports that cron is not set up when the crontab entry is written in a valid but slightly different style, such as one using `&&` or an absolute path to `bin/grav`
+    * On a site with a custom scheduler job of its own, looking up a job by name no longer misses every job the system and its plugins register, so the backup and cache jobs can be found and run individually
+    * A scheduler job that finished its work but could not then write its output file, send its notification email or run its callback no longer aborts the whole run. The remaining jobs run, every result is still recorded, and the problem is written to the log
+    * A scheduler job registered without a schedule of its own no longer causes an error when its next run time is worked out
+    * `bin/grav scheduler -j` no longer fails on a site with jobs registered by a plugin, and `-d` no longer fails on a job that has never run
+    * A scheduler job that runs one of Grav's own command line scripts now works when the scheduler is triggered from the web rather than from cron. Those jobs used to fail with "env: php: No such file or directory", because the web server does not have php on its path
+    * A scheduler job registered as a whole command line, such as `bin/plugin myplugin sync`, now runs. Only the executable and its arguments given separately used to work, so a job written the other way looked for a file whose name contained spaces and failed every time it ran
+    * A site served from a subpath by a proxy no longer loses that subpath when a trailing slash is redirected, which previously sent visitors outside the site. The homepage of such a site also no longer redirects to the bare domain. Thanks to @wakqasahmed for the fix [#3822](https://github.com/getgrav/grav/issues/3822)
+    * With `force_ssl` turned on, a page that does not exist now redirects to HTTPS like every other page, instead of serving the 404 over plain HTTP. Thanks to @wakqasahmed for the fix [#3703](https://github.com/getgrav/grav/issues/3703)
+    * Image settings are no longer applied to audio, video, SVG or document media. An embedded MP3 kept its player instead of being turned into a linked thumbnail, and media URLs no longer pick up stray `loading`, `decoding` and `fetchpriority` values, which happened on every site whether or not those settings had been changed. Thanks to @wakqasahmed for the fix [#4264](https://github.com/getgrav/grav/issues/4264)
+
 # v2.0.21
 ## 08/22/2026
 

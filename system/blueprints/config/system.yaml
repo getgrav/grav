@@ -66,6 +66,75 @@ form:
               default: ['html','htm','json','xml','txt','rss','atom']
               value_only: true
 
+            markdown_output_section:
+              type: section
+              title: PLUGIN_ADMIN.MARKDOWN_OUTPUT
+              underline: true
+
+            pages.markdown_output.enabled:
+              type: toggle
+              label: PLUGIN_ADMIN.MARKDOWN_OUTPUT_ENABLED
+              help: PLUGIN_ADMIN.MARKDOWN_OUTPUT_ENABLED_HELP
+              highlight: 1
+              options:
+                1: PLUGIN_ADMIN.YES
+                0: PLUGIN_ADMIN.NO
+              validate:
+                type: bool
+
+            pages.markdown_output.frontmatter:
+              type: toggle
+              label: PLUGIN_ADMIN.MARKDOWN_OUTPUT_FRONTMATTER
+              help: PLUGIN_ADMIN.MARKDOWN_OUTPUT_FRONTMATTER_HELP
+              highlight: 1
+              options:
+                1: PLUGIN_ADMIN.YES
+                0: PLUGIN_ADMIN.NO
+              validate:
+                type: bool
+
+            pages.markdown_output.links:
+              type: toggle
+              label: PLUGIN_ADMIN.MARKDOWN_OUTPUT_LINKS
+              help: PLUGIN_ADMIN.MARKDOWN_OUTPUT_LINKS_HELP
+              highlight: 1
+              options:
+                1: PLUGIN_ADMIN.YES
+                0: PLUGIN_ADMIN.NO
+              validate:
+                type: bool
+
+            pages.markdown_output.max_links:
+              type: number
+              size: x-small
+              label: PLUGIN_ADMIN.MARKDOWN_OUTPUT_MAX_LINKS
+              help: PLUGIN_ADMIN.MARKDOWN_OUTPUT_MAX_LINKS_HELP
+              validate:
+                type: int
+                min: 0
+
+            pages.markdown_output.absolute_urls:
+              type: toggle
+              label: PLUGIN_ADMIN.MARKDOWN_OUTPUT_ABSOLUTE_URLS
+              help: PLUGIN_ADMIN.MARKDOWN_OUTPUT_ABSOLUTE_URLS_HELP
+              highlight: 1
+              options:
+                1: PLUGIN_ADMIN.YES
+                0: PLUGIN_ADMIN.NO
+              validate:
+                type: bool
+
+            pages.markdown_output.token_header:
+              type: toggle
+              label: PLUGIN_ADMIN.MARKDOWN_OUTPUT_TOKEN_HEADER
+              help: PLUGIN_ADMIN.MARKDOWN_OUTPUT_TOKEN_HEADER_HELP
+              highlight: 1
+              options:
+                1: PLUGIN_ADMIN.YES
+                0: PLUGIN_ADMIN.NO
+              validate:
+                type: bool
+
             timezone:
               type: select
               label: PLUGIN_ADMIN.TIMEZONE
@@ -103,6 +172,7 @@ form:
                 "d-m-y G:i": Date4
                 "jS M Y": Date5
                 "Y-m-d G:i": Date6
+                "Y-m-d": Date7
 
             pages.dateformat.long:
               type: dateformat
@@ -117,6 +187,7 @@ form:
                 "d-m-y G:i": Date4
                 "jS M Y": Date5
                 "Y-m-d G:i:s": Date6
+                "Y-m-d H:i": Date7
 
             pages.order.by:
               type: select
@@ -171,6 +242,17 @@ form:
               label: PLUGIN_ADMIN.DATE_BASED_PUBLISHING
               help: PLUGIN_ADMIN.DATE_BASED_PUBLISHING_HELP
               highlight: 1
+              options:
+                1: PLUGIN_ADMIN.YES
+                0: PLUGIN_ADMIN.NO
+              validate:
+                type: bool
+
+            pages.cascade_unpublish:
+              type: toggle
+              label: PLUGIN_ADMIN.CASCADE_UNPUBLISH_DEFAULT
+              help: PLUGIN_ADMIN.CASCADE_UNPUBLISH_DEFAULT_HELP
+              highlight: 0
               options:
                 1: PLUGIN_ADMIN.YES
                 0: PLUGIN_ADMIN.NO
@@ -241,6 +323,18 @@ form:
               label: PLUGIN_ADMIN.IGNORE_HIDDEN
               help: PLUGIN_ADMIN.IGNORE_HIDDEN_HELP
               highlight: 1
+              options:
+                1: PLUGIN_ADMIN.YES
+                0: PLUGIN_ADMIN.NO
+              validate:
+                type: bool
+
+            pages.uuid:
+              type: toggle
+              label: PLUGIN_ADMIN.PAGE_IDS
+              help: PLUGIN_ADMIN.PAGE_IDS_HELP
+              highlight: 0
+              default: 0
               options:
                 1: PLUGIN_ADMIN.YES
                 0: PLUGIN_ADMIN.NO
@@ -329,6 +423,18 @@ form:
               classes: fancy
               validate:
                 type: commalist
+
+            pages.frontmatter.native_yaml:
+              type: toggle
+              label: PLUGIN_ADMIN.FRONTMATTER_NATIVE_YAML
+              help: PLUGIN_ADMIN.FRONTMATTER_NATIVE_YAML_HELP
+              highlight: 0
+              default: false
+              options:
+                1: PLUGIN_ADMIN.YES
+                0: PLUGIN_ADMIN.NO
+              validate:
+                type: bool
 
         languages:
           type: tab
@@ -602,8 +708,8 @@ form:
                 type: bool
             pages.markdown.gfm.task_lists:
               type: toggle
-              label: GFM Task Lists
-              help: 'Render `- [ ]` and `- [x]` list items as checkboxes.'
+              label: PLUGIN_ADMIN.GFM_TASK_LISTS
+              help: PLUGIN_ADMIN.GFM_TASK_LISTS_HELP
               highlight: 1
               options:
                 1: PLUGIN_ADMIN.YES
@@ -612,8 +718,8 @@ form:
                 type: bool
             pages.markdown.gfm.marks:
               type: toggle
-              label: GFM Highlight / Sub / Superscript
-              help: 'Enable ==highlight==, ~subscript~, and ^superscript^ inline syntax.'
+              label: PLUGIN_ADMIN.GFM_MARKS
+              help: PLUGIN_ADMIN.GFM_MARKS_HELP
               highlight: 1
               options:
                 1: PLUGIN_ADMIN.YES
@@ -622,8 +728,8 @@ form:
                 type: bool
             pages.markdown.gfm.tagfilter:
               type: toggle
-              label: GFM Tag Filter
-              help: 'Escape disallowed raw HTML tags (script, iframe, style, and similar) in output.'
+              label: PLUGIN_ADMIN.GFM_TAGFILTER
+              help: PLUGIN_ADMIN.GFM_TAGFILTER_HELP
               highlight: 1
               options:
                 1: PLUGIN_ADMIN.YES
@@ -632,8 +738,8 @@ form:
                 type: bool
             pages.markdown.gfm.autolinks:
               type: toggle
-              label: GFM Autolinks
-              help: 'Autolink bare www. URLs and email addresses (bare http(s):// links use Automatic HTML Links above).'
+              label: PLUGIN_ADMIN.GFM_AUTOLINKS
+              help: PLUGIN_ADMIN.GFM_AUTOLINKS_HELP
               highlight: 1
               options:
                 1: PLUGIN_ADMIN.YES
@@ -642,8 +748,8 @@ form:
                 type: bool
             pages.markdown.tables.colspan:
               type: toggle
-              label: Table Cell Colspan
-              help: 'Non-standard: an empty table cell merges into the cell on its left (colspan).'
+              label: PLUGIN_ADMIN.TABLE_COLSPAN
+              help: PLUGIN_ADMIN.TABLE_COLSPAN_HELP
               highlight: 0
               options:
                 1: PLUGIN_ADMIN.YES
@@ -652,8 +758,8 @@ form:
                 type: bool
             pages.markdown.tables.headerless:
               type: toggle
-              label: Header-less Tables
-              help: 'Non-standard: a table may start with the divider row, with no header row above it.'
+              label: PLUGIN_ADMIN.TABLE_HEADERLESS
+              help: PLUGIN_ADMIN.TABLE_HEADERLESS_HELP
               highlight: 0
               options:
                 1: PLUGIN_ADMIN.YES
@@ -662,8 +768,8 @@ form:
                 type: bool
             pages.markdown.tables.captions:
               type: toggle
-              label: Table Captions
-              help: 'Non-standard: a `[Caption]` line immediately after a table becomes a `<caption>` element.'
+              label: PLUGIN_ADMIN.TABLE_CAPTIONS
+              help: PLUGIN_ADMIN.TABLE_CAPTIONS_HELP
               highlight: 0
               options:
                 1: PLUGIN_ADMIN.YES
@@ -672,8 +778,8 @@ form:
                 type: bool
             pages.markdown.tables.attributes:
               type: toggle
-              label: Table Attributes
-              help: 'Non-standard: a `{.class #id}` (or `{:.class}`) line immediately after a table sets the class and id on the table element.'
+              label: PLUGIN_ADMIN.TABLE_ATTRIBUTES
+              help: PLUGIN_ADMIN.TABLE_ATTRIBUTES_HELP
               highlight: 0
               options:
                 1: PLUGIN_ADMIN.YES
@@ -682,8 +788,8 @@ form:
                 type: bool
             pages.markdown.tables.multiline:
               type: toggle
-              label: Multi-line Table Cells
-              help: 'Non-standard: a table row ending in a backslash continues onto the next line, joining cells with a line break.'
+              label: PLUGIN_ADMIN.TABLE_MULTILINE
+              help: PLUGIN_ADMIN.TABLE_MULTILINE_HELP
               highlight: 0
               options:
                 1: PLUGIN_ADMIN.YES
@@ -743,15 +849,15 @@ form:
                 min: 0
 
             pages.lazy_index:
-              type: toggle
-              label: 'Lazy page index (experimental)'
-              help: 'Load pages, routes and taxonomy on demand from a per-page SQLite index instead of one large cache blob. Falls back to the classic cache automatically when no database engine is available.'
-              highlight: 0
+              type: select
+              size: small
+              label: PLUGIN_ADMIN.PAGES_LAZY_INDEX
+              help: PLUGIN_ADMIN.PAGES_LAZY_INDEX_HELP
+              default: auto
               options:
-                1: PLUGIN_ADMIN.YES
                 0: PLUGIN_ADMIN.NO
-              validate:
-                type: bool
+                1: PLUGIN_ADMIN.YES
+                auto: PLUGIN_ADMIN.AUTO
 
             cache.driver:
               type: select
@@ -1064,6 +1170,16 @@ form:
               validate:
                 type: array
 
+            assets.pipeline_remote_timeout:
+              type: number
+              size: x-small
+              append: GRAV.NICETIME.SECOND_PLURAL
+              label: PLUGIN_ADMIN.PIPELINE_REMOTE_TIMEOUT
+              help: PLUGIN_ADMIN.PIPELINE_REMOTE_TIMEOUT_HELP
+              validate:
+                type: number
+                min: 1
+
 
             css_assets_section:
               type: section
@@ -1304,6 +1420,50 @@ form:
               help: PLUGIN_ADMIN.SYSLOG_TAG_HELP
               placeholder: "grav"
 
+            log.rotate.enabled:
+              type: toggle
+              label: PLUGIN_ADMIN.LOG_ROTATE
+              help: PLUGIN_ADMIN.LOG_ROTATE_HELP
+              highlight: 1
+              default: 1
+              options:
+                1: PLUGIN_ADMIN.YES
+                0: PLUGIN_ADMIN.NO
+              validate:
+                type: bool
+
+            log.rotate.max_size:
+              type: text
+              size: x-small
+              label: PLUGIN_ADMIN.LOG_ROTATE_MAX_SIZE
+              help: PLUGIN_ADMIN.LOG_ROTATE_MAX_SIZE_HELP
+              placeholder: "10M"
+              validate:
+                pattern: '\s*\d+(\.\d+)?\s*[KkMmGg]?[Bb]?\s*'
+
+            log.rotate.max_files:
+              type: number
+              size: x-small
+              label: PLUGIN_ADMIN.LOG_ROTATE_MAX_FILES
+              help: PLUGIN_ADMIN.LOG_ROTATE_MAX_FILES_HELP
+              placeholder: 5
+              validate:
+                type: int
+                min: 1
+                max: 100
+
+            log.rotate.compress:
+              type: toggle
+              label: PLUGIN_ADMIN.LOG_ROTATE_COMPRESS
+              help: PLUGIN_ADMIN.LOG_ROTATE_COMPRESS_HELP
+              highlight: 1
+              default: 1
+              options:
+                1: PLUGIN_ADMIN.YES
+                0: PLUGIN_ADMIN.NO
+              validate:
+                type: bool
+
         debugger:
           type: tab
           title: PLUGIN_ADMIN.DEBUGGER
@@ -1339,6 +1499,24 @@ form:
               type: toggle
               label: PLUGIN_ADMIN.DEBUGGER_CENSORED
               help: PLUGIN_ADMIN.DEBUGGER_CENSORED_HELP
+              highlight: 0
+              options:
+                1: PLUGIN_ADMIN.YES
+                0: PLUGIN_ADMIN.NO
+              validate:
+                type: bool
+
+            debugger.token:
+              type: text
+              size: medium
+              label: PLUGIN_ADMIN.DEBUGGER_TOKEN
+              help: PLUGIN_ADMIN.DEBUGGER_TOKEN_HELP
+              autocomplete: 'off'
+
+            debugger.flex_render_hints:
+              type: toggle
+              label: PLUGIN_ADMIN.DEBUGGER_FLEX_RENDER_HINTS
+              help: PLUGIN_ADMIN.DEBUGGER_FLEX_RENDER_HINTS_HELP
               highlight: 0
               options:
                 1: PLUGIN_ADMIN.YES
@@ -1386,6 +1564,17 @@ form:
                 min: 1
                 max: 100
 
+            images.progressive_jpeg:
+              type: toggle
+              label: PLUGIN_ADMIN.IMAGES_PROGRESSIVE_JPEG
+              help: PLUGIN_ADMIN.IMAGES_PROGRESSIVE_JPEG_HELP
+              highlight: 1
+              options:
+                1: PLUGIN_ADMIN.YES
+                0: PLUGIN_ADMIN.NO
+              validate:
+                type: bool
+
             images.cache_all:
               type: toggle
               label: PLUGIN_ADMIN.CACHE_ALL
@@ -1402,7 +1591,7 @@ form:
               size: small
               label: PLUGIN_ADMIN.CACHE_PERMS
               help: PLUGIN_ADMIN.CACHE_PERMS_HELP
-              highlight: '0755'
+              highlight: '0775'
               options:
                 '0755': '0755'
                 '0775': '0775'
@@ -1572,6 +1761,61 @@ form:
                 3: 3X
                 4: 4X
 
+            section_images_watermark:
+              type: section
+              title: PLUGIN_ADMIN.IMAGES_WATERMARK_TITLE
+              underline: true
+
+            images.watermark.watermark_all:
+              type: toggle
+              label: PLUGIN_ADMIN.IMAGES_WATERMARK_ALL
+              help: PLUGIN_ADMIN.IMAGES_WATERMARK_ALL_HELP
+              highlight: 0
+              options:
+                1: PLUGIN_ADMIN.YES
+                0: PLUGIN_ADMIN.NO
+              validate:
+                type: bool
+
+            images.watermark.image:
+              type: text
+              label: PLUGIN_ADMIN.IMAGES_WATERMARK_IMAGE
+              help: PLUGIN_ADMIN.IMAGES_WATERMARK_IMAGE_HELP
+              placeholder: 'system://images/watermark.png'
+
+            images.watermark.position_y:
+              type: select
+              label: PLUGIN_ADMIN.IMAGES_WATERMARK_POSITION_Y
+              help: PLUGIN_ADMIN.IMAGES_WATERMARK_POSITION_Y_HELP
+              size: small
+              highlight: center
+              options:
+                top: PLUGIN_ADMIN.IMAGES_WATERMARK_TOP
+                center: PLUGIN_ADMIN.IMAGES_WATERMARK_CENTER
+                bottom: PLUGIN_ADMIN.IMAGES_WATERMARK_BOTTOM
+
+            images.watermark.position_x:
+              type: select
+              label: PLUGIN_ADMIN.IMAGES_WATERMARK_POSITION_X
+              help: PLUGIN_ADMIN.IMAGES_WATERMARK_POSITION_X_HELP
+              size: small
+              highlight: center
+              options:
+                left: PLUGIN_ADMIN.IMAGES_WATERMARK_LEFT
+                center: PLUGIN_ADMIN.IMAGES_WATERMARK_CENTER
+                right: PLUGIN_ADMIN.IMAGES_WATERMARK_RIGHT
+
+            images.watermark.scale:
+              type: number
+              label: PLUGIN_ADMIN.IMAGES_WATERMARK_SCALE
+              help: PLUGIN_ADMIN.IMAGES_WATERMARK_SCALE_HELP
+              size: small
+              default: 33
+              validate:
+                type: int
+                min: 1
+                max: 100
+
         session:
           type: tab
           title: PLUGIN_ADMIN.SESSION
@@ -1603,6 +1847,18 @@ form:
                 1: PLUGIN_ADMIN.YES
                 0: PLUGIN_ADMIN.NO
               default: true
+              validate:
+                type: bool
+
+            session.lazy:
+              type: toggle
+              label: PLUGIN_ADMIN.SESSION_LAZY
+              help: PLUGIN_ADMIN.SESSION_LAZY_HELP
+              highlight: 0
+              options:
+                1: PLUGIN_ADMIN.YES
+                0: PLUGIN_ADMIN.NO
+              default: false
               validate:
                 type: bool
 

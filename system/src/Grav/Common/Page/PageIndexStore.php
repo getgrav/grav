@@ -9,6 +9,7 @@
 
 namespace Grav\Common\Page;
 
+use Grav\Common\Config\Env;
 use Throwable;
 
 /**
@@ -19,10 +20,12 @@ use Throwable;
  * a single-file SQL database, and Pages::get() hydrates only the pages a
  * request actually touches - the same shape Flex pages use for their index.
  *
- * The native pdo_sqlite driver is used when available, with the pure-PHP
- * YetiSQL engine as a fallback; when neither exists the caller keeps the
- * classic full-blob behavior. Rebuilds write a temporary file and atomically
- * rename it into place, so concurrent readers never see a partial index.
+ * The native pdo_sqlite driver is used when available. Without it, the
+ * pure-PHP YetiSQL engine is used when its classes are loaded: Grav does not
+ * ship it, the database-yetisql plugin does. When neither exists the caller
+ * keeps the classic full-blob behavior and Pages logs a warning on each
+ * rebuild. Rebuilds write a temporary file and atomically rename it into
+ * place, so concurrent readers never see a partial index.
  */
 final class PageIndexStore
 {
@@ -38,8 +41,17 @@ final class PageIndexStore
     /** @var string 'sqlite' or 'yetisql' */
     private $engine;
 
-    /** @var object|null Prepared point-read statement, created on first read. */
+    /**
+     * Keys per batched read. SQLite builds before 3.32 allow 999 bound
+     * parameters per statement, so stay well below that.
+     */
+    private const BATCH_SIZE = 500;
+
+    /** @var \PDOStatement|null Prepared point-read statement, created on first read (errors throw, so prepare() never returns false). */
     private $readStatement = null;
+
+    /** @var array<string,\PDOStatement> Prepared statements, reused for the life of the connection. */
+    private $statements = [];
 
     /**
      * @param object $pdo
@@ -85,13 +97,24 @@ final class PageIndexStore
     }
 
     /**
+     * The database engine the store would use: 'sqlite', 'yetisql', or null when
+     * neither is available (or GRAV_PAGES_INDEX_ENGINE asks for one that is not).
+     *
+     * @return string|null
+     */
+    public static function engine(): ?string
+    {
+        return self::detectEngine();
+    }
+
+    /**
      * @return string|null
      */
     private static function detectEngine(): ?string
     {
         // Explicit override, mainly for testing the fallback engine and for
         // hosts where the native driver misbehaves.
-        $forced = getenv('GRAV_PAGES_INDEX_ENGINE');
+        $forced = Env::get('GRAV_PAGES_INDEX_ENGINE');
         if ($forced === 'sqlite' || $forced === 'yetisql') {
             if ($forced === 'sqlite' && extension_loaded('pdo_sqlite')) {
                 return 'sqlite';
@@ -192,6 +215,72 @@ final class PageIndexStore
     }
 
     /**
+     * Read the payloads of several pages at once, a batch of keys per query.
+     *
+     * Paths without a stored row are left out of the result.
+     *
+     * @param string[] $paths
+     * @return array<string,string> path => payload
+     */
+    public function readMany(array $paths): array
+    {
+        return $this->readBatched('pages', $paths);
+    }
+
+    /**
+     * Read the children lists of several parent paths at once.
+     *
+     * Parents without a stored entry are left out of the result.
+     *
+     * @param string[] $paths
+     * @return array<string,array> path => children list
+     */
+    public function readChildrenMany(array $paths): array
+    {
+        $result = [];
+        foreach ($this->readBatched('children', $paths) as $path => $payload) {
+            // Same rule as readSerializedRow(): the rows are plain arrays.
+            $value = @unserialize($payload, ['allowed_classes' => false]);
+            if (is_array($value)) {
+                $result[$path] = $value;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param string $table 'pages' or 'children'
+     * @param string[] $paths
+     * @return array<string,string> path => payload
+     */
+    private function readBatched(string $table, array $paths): array
+    {
+        $result = [];
+        $paths = array_values(array_unique(array_map('strval', $paths)));
+
+        try {
+            foreach (array_chunk($paths, self::BATCH_SIZE) as $chunk) {
+                $count = count($chunk);
+                $key = $table . ':' . $count;
+                $stmt = $this->statements[$key] ??= $this->pdo->prepare(
+                    "SELECT path, payload FROM {$table} WHERE path IN (" . implode(',', array_fill(0, $count, '?')) . ')'
+                );
+                $stmt->execute($chunk);
+                foreach ($stmt->fetchAll(\PDO::FETCH_NUM) as [$path, $payload]) {
+                    if (is_string($payload)) {
+                        $result[(string)$path] = $payload;
+                    }
+                }
+            }
+        } catch (Throwable $e) {
+            // Whatever was read stays usable; callers fall back to point reads for the rest.
+        }
+
+        return $result;
+    }
+
+    /**
      * Read all page payloads (used for full hydration, e.g. in admin listings).
      *
      * @return array<string,string> path => payload
@@ -221,7 +310,7 @@ final class PageIndexStore
     public function readRoute(string $route): ?string
     {
         try {
-            $stmt = $this->pdo->prepare('SELECT path FROM routes WHERE route = ?');
+            $stmt = $this->statements['route'] ??= $this->pdo->prepare('SELECT path FROM routes WHERE route = ?');
             $stmt->execute([$route]);
             $path = $stmt->fetchColumn();
 
@@ -282,17 +371,16 @@ final class PageIndexStore
     private function readSerializedRow(string $table, string $path): ?array
     {
         try {
-            $stmt = $this->pdo->prepare("SELECT payload FROM {$table} WHERE path = ?");
+            $stmt = $this->statements[$table] ??= $this->pdo->prepare("SELECT payload FROM {$table} WHERE path = ?");
             $stmt->execute([$path]);
             $payload = $stmt->fetchColumn();
             if (!is_string($payload)) {
                 return null;
             }
 
-            // Rows in this table are plain arrays by construction. Refuse object
-            // instantiation outright so a tampered store file cannot be turned into
-            // a gadget-chain entry point; every other store Grav unserializes is
-            // gated the same way (FileCache HMAC, session flash v2 envelope).
+            // The index is a cache file on disk, so its rows carry no integrity
+            // guarantee. Refuse to instantiate classes while decoding — every row
+            // this store writes is a plain array anyway.
             $value = @unserialize($payload, ['allowed_classes' => false]);
 
             return is_array($value) ? $value : null;
@@ -362,7 +450,7 @@ final class PageIndexStore
      */
     public function rebuild(string $cacheId, array $sections): bool
     {
-        $tmp = $this->file . '.tmp.' . getmypid();
+        $tmp = $this->file . '.tmp.' . bin2hex(random_bytes(6));
 
         try {
             $pdo = self::connect($this->engine, $tmp);
@@ -438,6 +526,7 @@ final class PageIndexStore
             }
             $this->pdo = $connection;
             $this->readStatement = null;
+            $this->statements = [];
 
             return true;
         } catch (Throwable $e) {

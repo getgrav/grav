@@ -18,8 +18,10 @@ use Grav\Common\Media\Traits\ImageLoadingTrait;
 use Grav\Common\Media\Traits\ImageDecodingTrait;
 use Grav\Common\Media\Traits\ImageFetchPriorityTrait;
 use Grav\Common\Media\Traits\ImageMediaTrait;
+use Grav\Common\Uri;
 use Grav\Common\Utils;
 use Gregwar\Image\Image;
+use RocketTheme\Toolbox\Event\Event;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
 use function func_get_args;
 use function in_array;
@@ -64,7 +66,8 @@ class ImageMedium extends Medium implements ImageMediaInterface, ImageManipulate
         $this->set('thumbnails.media', $path);
 
         if (!($this->offsetExists('width') && $this->offsetExists('height') && $this->offsetExists('mime'))) {
-            $image_info = getimagesize($path);
+            // Only the file name says this is an image; short or damaged content raises a notice or a warning.
+            $image_info = @getimagesize($path);
             if ($image_info) {
                 $this->def('width', (int) $image_info[0]);
                 $this->def('height', (int) $image_info[1]);
@@ -96,7 +99,7 @@ class ImageMedium extends Medium implements ImageMediaInterface, ImageManipulate
     #[\ReturnTypeWillChange]
     public function __destruct()
     {
-        unset($this->image);
+        $this->image = null;
     }
 
     /**
@@ -121,6 +124,10 @@ class ImageMedium extends Medium implements ImageMediaInterface, ImageManipulate
     {
         parent::reset();
 
+        // A reset medium is the original again. The default filters applied
+        // below may queue changes of their own.
+        $this->transformed = false;
+
         if ($this->image) {
             $this->image();
             $this->medium_querystring = [];
@@ -130,14 +137,23 @@ class ImageMedium extends Medium implements ImageMediaInterface, ImageManipulate
 
         $this->format = 'guess';
         $this->quality = $this->default_quality;
+        $this->queued_size = null;
 
         $this->debug_watermarked = false;
+        $this->watermarked = null;
 
         $config = $this->getGrav()['config'];
         // Set CLS configuration
         $this->auto_sizes = $config->get('system.images.cls.auto_sizes', false);
         $this->aspect_ratio = $config->get('system.images.cls.aspect_ratio', false);
         $this->retina_scale = $config->get('system.images.cls.retina_scale', 1);
+
+        // Lets a plugin queue actions on every image once it is back to the original,
+        // for example from the image's own metadata.
+        $grav = $this->getGrav();
+        if ($grav['events']->hasListeners('onImageMediumReset')) {
+            $grav->fireEvent('onImageMediumReset', new Event(['medium' => $this]));
+        }
 
         return $this;
     }
@@ -179,11 +195,34 @@ class ImageMedium extends Medium implements ImageMediaInterface, ImageManipulate
      * Return URL to image.
      *
      * @param bool $reset
+     * @param bool $include_host Prepend the scheme and host, as `page.url(true)` does
      * @return string
      */
-    public function url($reset = true)
+    public function url($reset = true, $include_host = false)
     {
         $grav = $this->getGrav();
+
+        // Serving the unmodified original: nothing is queued that changes its
+        // pixels, format or quality. Honor a `url` override here, and only here,
+        // so the original can be routed through a proxy while resized / cropped
+        // derivatives keep serving straight from `images/`. Mirrors
+        // MediaFileTrait::url().
+        //
+        // This asks what is queued rather than whether an image object is open.
+        // reset() reopens the image once any action has run on the medium, so
+        // testing for the object dropped the override for every later use of
+        // the same file in the request. getgrav/grav#4298.
+        $url = $this->transformed ? null : $this->get('url');
+        if ($url) {
+            // The original on disk, for auto_sizes to measure.
+            $this->saved_image_path = $this->get('filepath');
+
+            if ($reset) {
+                $this->reset();
+            }
+
+            return $this->withHost((string)$url, $include_host);
+        }
 
         /** @var UniformResourceLocator $locator */
         $locator = $grav['locator'];
@@ -196,22 +235,6 @@ class ImageMedium extends Medium implements ImageMediaInterface, ImageManipulate
             $output = (string)($locator->findResource($output, false) ?: $locator->findResource($output, false, true));
         }
 
-        // Serving the unmodified original (no image operations queued — the same
-        // condition under which saveImage() returns the source file). Honor a
-        // `url` override here, and only here, so the original can be routed
-        // through a proxy while resized / cropped derivatives keep serving
-        // straight from `images/`. Mirrors MediaFileTrait::url().
-        if (empty($this->image)) {
-            $url = $this->get('url');
-            if ($url) {
-                if ($reset) {
-                    $this->reset();
-                }
-
-                return $url;
-            }
-        }
-
         if (Utils::startsWith($output, $image_path)) {
             $image_dir = $locator->findResource('cache://images', false);
             $output = '/' . $image_dir . preg_replace('|^' . preg_quote($image_path, '|') . '|', '', $output);
@@ -221,7 +244,7 @@ class ImageMedium extends Medium implements ImageMediaInterface, ImageManipulate
             $this->reset();
         }
 
-        return trim($grav['base_url'] . '/' . $this->urlQuerystring($output), '\\');
+        return $this->withHost(trim($grav['base_url'] . '/' . $this->urlQuerystring(Uri::encodePath($output)), '\\'), $include_host);
     }
 
     /**
@@ -240,13 +263,43 @@ class ImageMedium extends Medium implements ImageMediaInterface, ImageManipulate
             return '';
         }
 
+        // Each width is read from the file the URL points at. The stored width
+        // is the one the medium was made with: a resize on this image reaches
+        // the alternatives at their share of it after their width was set, and
+        // never changes this image's own. getgrav/grav#4438.
         $srcset = [];
-        foreach ($this->alternatives as $ratio => $medium) {
-            $srcset[] = $medium->url($reset) . ' ' . $medium->get('width') . 'w';
+        foreach ($this->alternatives as $medium) {
+            $url = $medium->url($reset);
+            $srcset[$medium instanceof self ? $medium->savedWidth() : (int) $medium->get('width')] = $url;
         }
-        $srcset[] = str_replace(' ', '%20', $this->url($reset)) . ' ' . $this->get('width') . 'w';
+        // One candidate per width, and this image takes it from an alternative
+        // that came out the same size: it is the `src` already downloaded.
+        $url = $this->url($reset);
+        $srcset[$this->savedWidth()] = $url;
+        ksort($srcset, SORT_NUMERIC);
 
-        return implode(', ', $srcset);
+        $entries = [];
+        foreach ($srcset as $width => $url) {
+            $entries[] = $url . ' ' . $width . 'w';
+        }
+
+        return implode(', ', $entries);
+    }
+
+    /**
+     * The width of the file url() last saved, or the stored width when it cannot be read.
+     *
+     * @return int
+     */
+    private function savedWidth(): int
+    {
+        $file = (string) $this->saved_image_path;
+        if ($file !== '' && !is_file($file)) {
+            $file = GRAV_ROOT . '/' . ltrim($file, '/');
+        }
+        $info = $file !== '' ? @getimagesize($file) : false;
+
+        return $info ? (int) $info[0] : (int) $this->get('width');
     }
 
     /**
@@ -267,8 +320,7 @@ class ImageMedium extends Medium implements ImageMediaInterface, ImageManipulate
         }
 
         if ($this->saved_image_path && $this->auto_sizes) {
-            if (!array_key_exists('height', $this->attributes) && !array_key_exists('width', $this->attributes)) {
-                $info = getimagesize($this->saved_image_path);
+            if (!array_key_exists('height', $this->attributes) && !array_key_exists('width', $this->attributes) && ($info = @getimagesize($this->saved_image_path))) {
                 $width = (int)$info[0];
                 $height = (int)$info[1];
 
@@ -371,75 +423,37 @@ class ImageMedium extends Medium implements ImageMediaInterface, ImageManipulate
         $locator = $grav['locator'];
         $config = $grav['config'];
 
-        $args = func_get_args();
-
-        $file = $args[0] ?? '1'; // using '1' because of markdown. doing ![](image.jpg?watermark) returns $args[0]='1';
-        if ($file === '1') {
+        // `?watermark`, `?watermark=1` and a call with no image all use the
+        // operator-configured watermark.
+        $file = (string) ($image ?? '');
+        if ($file === '' || $file === '1') {
             // No editor-supplied value: use the operator-configured (trusted) watermark.
             $file = $config->get('system.images.watermark.image');
+            $watermark = $file ? $locator->findResource($file) : false;
         } else {
-            // Editor-authored watermark path from page content. Constrain it to the
-            // media sandbox: the resource locator's file:// branch only collapses
-            // `..` lexically (no realpath/containment), so an unconstrained value
-            // such as `?watermark=../secret.png` resolves to an arbitrary on-disk
-            // file and composites it into a publicly-cached, anonymously-served
-            // derivative (GHSA-w3f4-8pj2-599w). Reject parent-directory traversal
-            // and absolute paths; stream URIs (user://, image://, system://, …)
-            // stay allowed because the locator's stream branch re-globs onto a
-            // registered, contained root.
-            if (strpos((string) $file, '..') !== false || preg_match('`^(/|[a-z]:[\\\\/])`i', (string) $file)) {
-                return $this;
-            }
+            // Editor-authored watermark from page content, composited into a
+            // publicly cached derivative. Take it from a media folder, the same as
+            // a stream image in markdown: a plain path resolves against the
+            // install root, and a stream such as `user://` or `tmp://` reaches
+            // accounts, configuration and site data. Anything else is ignored.
+            $watermark = GlobalMedia::locate($file) ?? false;
         }
 
-        $watermark = $locator->findResource($file);
         if ($watermark === false) {
             return $this;
         }
         $watermark = ImageFile::open($watermark);
 
-        // Scaling operations
-        $scale     = ($scale ?? $config->get('system.images.watermark.scale', 100)) / 100;
-        $wwidth    = (int) ($this->get('width')  * $scale);
-        $wheight   = (int) ($this->get('height') * $scale);
-        $watermark->resize($wwidth, $wheight);
+        $scale = ($scale === null || $scale === '') ? $config->get('system.images.watermark.scale', 100) : $scale;
+        // "bottom-right", or one half of it with the other taken from config.
+        $position = explode('-', (string) $position, 2);
+        $position = ($position[0] ?: $config->get('system.images.watermark.position_y', 'center'))
+            . '-' . ($position[1] ?? $config->get('system.images.watermark.position_x', 'center'));
 
-        // Position operations
-        $position = !empty($args[1]) ? explode('-',  (string) $args[1]) : ['center', 'center']; // todo change to config
-        $positionY = $position[0] ?? $config->get('system.images.watermark.position_y', 'center');
-        $positionX = $position[1] ?? $config->get('system.images.watermark.position_x', 'center');
-
-        switch ($positionY)
-        {
-            case 'top':
-                $positionY = 0;
-                break;
-
-            case 'bottom':
-                $positionY = (int)$this->get('height')-$wheight;
-                break;
-
-            case 'center':
-                $positionY = ((int)$this->get('height')/2) - ($wheight/2);
-                break;
-        }
-
-        switch ($positionX)
-        {
-            case 'left':
-                $positionX = 0;
-                break;
-
-            case 'right':
-                $positionX = (int) ($this->get('width')-$wwidth);
-                break;
-
-            case 'center':
-                $positionX = (int) (($this->get('width')/2) - ($wwidth/2));
-                break;
-        }
-
-        $this->__call('merge', [$watermark,$positionX, $positionY]);
+        // Sized and placed when the image is processed, against the image as it
+        // is by then, so a resize or crop before it is taken into account.
+        // getgrav/grav#4322.
+        $this->queueWatermark([$watermark, $position, (float) $scale / 100]);
 
         return $this;
     }
@@ -464,9 +478,32 @@ class ImageMedium extends Medium implements ImageMediaInterface, ImageManipulate
     public function addFrame(int $border = 10, string $color = '0x000000')
     {
       if($border > 0 && preg_match('/^0x[a-f0-9]{6}$/i', $color)) { // $border must be an integer and bigger than 0; $color must be formatted as an HEX value (0x??????).
-        $image = ImageFile::open($this->path());
+        // `watermark_all` stamps the framed image once, when it is saved below,
+        // not the image inside the frame as well. The image is opened first
+        // because opening it reads `watermark_all` again.
+        $stampFrame = false;
+        if ($this->getGrav()['config']->get('system.images.watermark.watermark_all', false)) {
+            $this->cache();
+            $stampFrame = !$this->watermarked;
+            $this->watermark = false;
+        }
+        $path = $this->path();
+        $image = ImageFile::open($path);
+        $this->watermark = $stampFrame;
       }
       else {
+        return $this;
+      }
+
+      // The image is decoded here and a filled canvas built around it, which
+      // saveImage() cannot measure in advance: an image that would not fit in
+      // memory_limit is left without a frame.
+      $left = $image->memoryLeft();
+      $size = $left !== null ? ImageFile::decodedSize($path) : null;
+      $needed = $size ? ImageFile::decodeBytes($path) + 4 * ($size[0] + 2 * $border) * ($size[1] + 2 * $border) : null;
+      if ($needed !== null && $needed > $left) {
+        $this->getGrav()['log']->warning(sprintf('Refusing to frame image that does not fit in memory_limit: %s', $path));
+
         return $this;
       }
 
@@ -506,20 +543,31 @@ class ImageMedium extends Medium implements ImageMediaInterface, ImageManipulate
             $this->image();
         }
 
+        $this->transformed = true;
+
         try {
             $this->image->{$method}(...$args);
 
             /** @var ImageMediaInterface $medium */
-            foreach ($this->alternatives as $medium) {
+            foreach ($this->alternatives as $key => $medium) {
                 $args_copy = $args;
 
                 // regular image: resize 400x400 -> 200x200
                 // --> @2x: resize 800x800->400x400
                 if (isset(static::$magic_resize_actions[$method])) {
                     foreach (static::$magic_resize_actions[$method] as $param) {
-                        if (isset($args_copy[$param])) {
+                        // Only pixels scale with the ratio. A percentage is relative to
+                        // each image already, and anything else is left for the image
+                        // library to refuse, as it does for this image.
+                        if (isset($args_copy[$param]) && is_numeric($args_copy[$param])) {
                             $args_copy[$param] *= $medium->get('ratio');
                         }
+                    }
+
+                    // Check the canvas after scaling the arguments for this alternative.
+                    if (!$this->alternativeResizeFits($medium, $method, $args, $args_copy)) {
+                        unset($this->alternatives[$key]);
+                        continue;
                     }
                 }
 
@@ -530,5 +578,60 @@ class ImageMedium extends Medium implements ImageMediaInterface, ImageManipulate
         }
 
         return $this;
+    }
+
+    /**
+     * Check the canvas and track dimensions through alternative resize actions.
+     *
+     * @param ImageMediaInterface $medium The alternative
+     * @param string $method One of $magic_resize_actions
+     * @param array $args The arguments as given for this image
+     * @param array $scaled The arguments for the alternative: the numeric ones multiplied by its ratio
+     * @return bool
+     */
+    protected function alternativeResizeFits(ImageMediaInterface $medium, string $method, array $args, array $scaled): bool
+    {
+        foreach (array_slice(static::$magic_resize_actions[$method], -2) as $param) {
+            // A percentage is measured by urlResizeCanvas() as it is written.
+            if (!isset($scaled[$param]) || !is_numeric($scaled[$param])) {
+                continue;
+            }
+            if (is_numeric($args[$param]) && $args[$param] >= 1 && $scaled[$param] < 1) {
+                return false;
+            }
+            // Whole pixels, as urlResizeCanvas() reads them.
+            $scaled[$param] = (string) (int) ceil((float) $scaled[$param]);
+        }
+
+        $max_pixels = (int) $this->getGrav()['config']->get('system.images.max_pixels', 25000000);
+        if ($max_pixels <= 0 || !$medium instanceof self) {
+            return true;
+        }
+
+        [$width, $height] = $medium->queued_size ?? [(int) $medium->get('width'), (int) $medium->get('height')];
+        $canvas = static::urlResizeCanvas($method, $scaled, $width, $height);
+        if ($canvas === null) {
+            return false;
+        }
+
+        [$pixels, $w, $h] = $canvas;
+        if ($method === 'cropResize' || ($method === 'resize' && empty($scaled[3]) && empty($scaled[4]))) {
+            // Neither enlarges: the result stays within the image as it is.
+            $w = min($w, $width);
+            $h = min($h, $height);
+            $pixels = $w * $h;
+        }
+        if ($pixels > $max_pixels) {
+            $this->getGrav()['log']->warning(sprintf(
+                'Refusing to %s image alternative above system.images.max_pixels: %s (%d pixels at ratio %s of %s)',
+                $method, $medium->get('filepath'), $pixels, $medium->get('ratio'), $this->get('filepath')
+            ));
+
+            return false;
+        }
+
+        $medium->queued_size = [(int) $w, (int) $h];
+
+        return true;
     }
 }

@@ -36,11 +36,19 @@ final class DeferredExtension extends AbstractExtension
         return [new DeferredNodeVisitor()];
     }
 
+    /**
+     * @return array{}
+     */
+    public function getSandboxSignatureEntries(): array
+    {
+        return [];
+    }
+
     public function defer(Template $template, string $blockName) : void
     {
         $templateName = $template->getTemplateName();
         $this->blocks[$templateName][] = $blockName;
-        $index = \count($this->blocks[$templateName]) - 1;
+        $index = \array_key_last($this->blocks[$templateName]);
 
         \ob_start(function (string $buffer) use ($index, $templateName) {
             unset($this->blocks[$templateName][$index]);

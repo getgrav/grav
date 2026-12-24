@@ -79,7 +79,22 @@ uploads_dangerous_extensions:
   # sanitizer cannot read, being gzipped, so it is denied outright.
   - xhtml
   - xht
+  - xhtm
   - svgz
+  # XML formats a browser renders with their own markup (XHTML, SVG or MathML
+  # namespaces, XSLT stylesheets, feeds) are treated the same way. Sites that
+  # need XML attachments can remove `xml` here.
+  - xml
+  - xsl
+  - xslt
+  - atom
+  - rss
+  - rdf
+  - mml
+  # Apache type maps. Debian and Ubuntu ship `AddHandler type-map var`, which
+  # applies wherever `.var` appears among a name's extensions, and a type map
+  # sets its own Content-Type.
+  - var
   # Same reasoning as the php/php2-5 entries: a server whose PHP handler is
   # mapped over these suffixes executes them.
   - php7
@@ -109,13 +124,16 @@ sanitize_svg: true
 #   1. twig_content.process_enabled — the master gate. If false, page-content
 #      Twig is not parsed at all. `process: { twig: true }` in frontmatter
 #      and `system.pages.frontmatter.process_twig` in system.yaml are both
-#      ignored. Default false on fresh 2.0 installs — sites that need Twig
-#      in content must opt in. This gate also provides the per-page default
-#      for `process.twig`: flipping it on is sufficient for Twig in content
-#      to render across the site (per-page frontmatter still overrides).
+#      ignored. Ships enabled since 2.0.19 — set it to false to close Twig
+#      in content site-wide. This gate also provides the per-page default
+#      for `process.twig`, so with it on, Twig in content renders across the
+#      site with no frontmatter at all (per-page frontmatter still overrides).
 #   2. twig_sandbox.enabled — when the gate is open, restricts what page-
 #      content Twig can do (allowlisted tags / filters / functions / methods
-#      / properties below). Violations soft-fail with a placeholder + a
+#      / properties below). A theme or plugin template that content pulls
+#      in (include, embed, extends, use, import) is held to the same lists
+#      for that render, except the trusted_partials below. Violations
+#      soft-fail with a placeholder + a
 #      logs/security.log entry. Disabling the sandbox removes the only layer
 #      of SSTI protection on editor-authored content — any site member with
 #      page-edit access (or anyone who compromises the file system) can
@@ -130,7 +148,9 @@ sanitize_svg: true
 #
 # twig_content.config_access: when false (default), the `config` Twig
 # variable is empty inside sandboxed renders. When true, `config` is the
-# SandboxConfig facade with config_denied_paths redaction applied.
+# SandboxConfig facade with config_denied_paths redaction applied. The same
+# setting governs `config-*@` directives in page-authored forms: when false
+# they can only read `system.*`, `site.*` and `theme.*` (redacted as above).
 twig_content:
   process_enabled: true
   editor_enabled: false
@@ -166,10 +186,26 @@ twig_sandbox:
   denied_functions: []
   denied_methods: []
   denied_properties: []
+  # Templates that `{% include %}` in page content renders the way the theme
+  # would, outside the sandbox, ADDED to the built-in defaults (the Form
+  # plugin's forms/form.html.twig and its forms/data.* and forms/default/data.*
+  # templates, see
+  # SandboxDefaults::trustedPartials). A listed partial gets Grav's own
+  # variables (page, form, config, ...) and globals (grav); content can only
+  # add plain values (text, numbers, lists) under names Grav does not set,
+  # never objects. forms/data.save.txt.twig writes literal text for the
+  # Form save action, so its output is escaped in page content and emails.
+  # Matched by exact name, and only for `include`: embed/extends/use/import
+  # of the same file stay sandboxed. Only list a partial that prints its
+  # parameters escaped and doesn't use them to look things up, e.g.
+  #   trusted_partials: ['partials/alert.html.twig']
+  trusted_partials: []
   # Extra dot-notation config prefixes to redact from sandboxed renders, ADDED
   # to the built-in defaults (plugins, streams, security, backups, scheduler,
   # system.cache.redis.password — see SandboxDefaults::configDeniedPaths).
   # e.g. a plugin that stores secrets under `site.integrations.*`.
+  # `theme.*` and `themes.<active theme>.*` are the same settings: a path listed
+  # under either name is redacted under both.
   # (GHSA-j274-39qw-32c9, GHSA-p597-crqc-m349)
   config_denied_paths: []
 # Constraints applied to the Twig `read_file()` function. The function is
@@ -209,6 +245,26 @@ read_file:
   # Maximum file size in bytes. Files larger than this return false rather
   # than being slurped into memory. Set to 0 to disable the size cap.
   max_size: 1048576
+# Folders that page content may take media from by stream URI: a markdown image
+# such as `![](theme://images/logo.png)`, `media['user://media/photo.jpg']`, the
+# image in a `watermark` action and `media_directory()`. Each entry is a stream
+# URI, and a file counts when its real path lies inside one of that stream's
+# folders, so `user://pages/...` and `user://media/...` work through `page://` and
+# `media://`. `user://` itself is deliberately absent: it also holds accounts,
+# configuration and site data (form submissions and the like), none of which a
+# page editor is granted access to. The same goes for `tmp://`, `cache://`,
+# `log://` and `backup://`.
+media:
+  allowed_roots:
+    - page://
+    - image://
+    - media://
+    - theme://
+    - themes://
+    - plugins://
+    - asset://
+    - system://images
+    - system://assets
 # NOTE: `salt:` was removed in v2.0.0-beta.2 (GHSA-3f29-pqwf-v4j4). The equivalent
 # HMAC key is now stored in `user/config/security-private.php`, outside the Config
 # tree, so sandboxed Twig cannot read it via `grav.config.get(...)`. On upgrade,

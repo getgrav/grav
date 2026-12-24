@@ -10,6 +10,7 @@
 namespace Grav\Common;
 
 use Exception;
+use Generator;
 use Grav\Common\Config\Config;
 use Grav\Common\Data\Validation;
 use Grav\Common\Filesystem\Folder;
@@ -23,6 +24,7 @@ use RocketTheme\Toolbox\Event\Event;
 use RocketTheme\Toolbox\File\YamlFile;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
 use RuntimeException;
+use SplMinHeap;
 use Twig\Sandbox\SecurityPolicyInterface;
 use function chr;
 use function count;
@@ -111,6 +113,37 @@ class Security
     }
 
     /**
+     * Tell whether a file stored under the given name is going to be served as SVG.
+     *
+     * Every dot-separated extension counts, not just the last one, as in
+     * Utils::checkFilename(): Apache's mod_mime types a file by the extensions it
+     * knows and skips the ones it does not, so `drawing.svg.foo` goes out as
+     * image/svg+xml. Behind another extension only a file which starts with markup
+     * counts, so that a rendered `logo.svg.png` is left alone: a browser cannot
+     * parse anything else as XML.
+     *
+     * @param string $filename Name of the file, may include a path.
+     * @param string $file Path to the file contents.
+     * @return bool
+     */
+    public static function isSvgFile(string $filename, string $file): bool
+    {
+        $extensions = array_map('mb_strtolower', array_slice(explode('.', Utils::basename($filename)), 1));
+        if (!in_array('svg', $extensions, true)) {
+            return false;
+        }
+        if (end($extensions) === 'svg') {
+            return true;
+        }
+
+        // Skip a byte order mark, whitespace and the zero bytes of UTF-16.
+        $head = is_file($file) ? (string)file_get_contents($file, false, null, 0, 1024) : '';
+        $head = ltrim($head, "\xEF\xBB\xBF\xFE\xFF\0 \t\r\n");
+
+        return $head === '' || $head[0] === '<';
+    }
+
+    /**
      * Sanitize SVG for XSS code
      *
      * @param string $file
@@ -122,17 +155,25 @@ class Security
             $sanitizer = new DOMSanitizer(DOMSanitizer::SVG);
             $sanitizer->addDisallowedAttributes(['href', 'xlink:href']);
             $original_svg = file_get_contents($file);
-            $clean_svg = $sanitizer->sanitize($original_svg);
+
+            // Keep the stored file empty until sanitization completes.
+            file_put_contents($file, '');
+
+            try {
+                $clean_svg = $sanitizer->sanitize($original_svg);
+            } catch (\Throwable) {
+                $clean_svg = false;
+            }
 
             // Quarantine bad SVG files and throw exception
             if ($clean_svg !== false ) {
                 file_put_contents($file, $clean_svg);
             } else {
+                unlink($file);
                 $quarantine_file = Utils::basename($file);
                 $quarantine_dir = 'log://quarantine';
                 Folder::mkdir($quarantine_dir);
                 file_put_contents("$quarantine_dir/$quarantine_file", $original_svg);
-                unlink($file);
                 throw new Exception('SVG could not be sanitized, it has been moved to the logs/quarantine folder');
             }
         }
@@ -281,21 +322,25 @@ class Security
         // does when it decodes the same bytes, so the detector goes on to inspect
         // the markup the parser will actually build, and no new false positives
         // appear for legitimately mis-encoded content.
-        if (!preg_match('//u', $string)) {
-            $previous = mb_substitute_character();
-            mb_substitute_character(0xFFFD);
-            $string = mb_convert_encoding($string, 'UTF-8', 'UTF-8');
-            mb_substitute_character($previous);
-        }
+        $string = self::toValidUtf8($string);
 
         // Keep a copy of the original string before cleaning up
         $orig = $string;
 
-        // URL decode
-        $string = urldecode($string);
+        // URL decode. `%ff` decodes to a raw byte that is not valid UTF-8, which
+        // would blank the string at the next /u call, so normalize again here:
+        // the up-front pass only covers bytes that were in the input.
+        $string = self::toValidUtf8(urldecode($string));
 
-        // Convert Hexadecimals
-        $string = (string)preg_replace_callback('!(&#|\\\)[xX]([0-9a-fA-F]+);?!u', static fn($m) => chr(hexdec((string) $m[2])), $string);
+        // Convert Hexadecimals. A hex reference names a code point, not a byte:
+        // chr() turned `&#xff;` into a lone 0xFF byte, which blanked the decoded
+        // copy the same way and hid the scheme it had just decoded.
+        $string = (string)preg_replace_callback('!(&#|\\\)[xX]([0-9a-fA-F]+);?!u', static function ($m) {
+            $hex = ltrim((string) $m[2], '0');
+            $char = strlen($hex) <= 6 ? mb_chr((int) hexdec($hex === '' ? '0' : $hex), 'UTF-8') : false;
+
+            return $char === false ? "\u{FFFD}" : $char;
+        }, $string);
 
         // Clean up entities
         $string = preg_replace('!(&#[0-9]+);?!u', '$1;', $string);
@@ -303,9 +348,49 @@ class Security
         // Decode entities
         $string = html_entity_decode((string) $string, ENT_NOQUOTES | ENT_HTML5, 'UTF-8');
 
+        // Removing *every* whitespace character is far too blunt for the
+        // protocol rule: it manufactures scheme-looking sequences out of
+        // ordinary prose. A paragraph ending in a colon glues onto the next
+        // one, so a Hungarian sentence like "...legismertebb mondata:" became
+        // `mondata:Ez...` and tripped the `data:` protocol (premium#619), and
+        // the same strip defeats the `\S` guard that is supposed to require a
+        // URI body — "metadata: value" collapses to "metadata:value".
+        //
+        // A URL parser only ever discards tab, LF and CR from inside a URL
+        // (WHATWG URL, "URL code points" cleanup), so those are the only
+        // characters that can hide a scheme, e.g. `java&#10;script:alert(1)`.
+        // A space cannot: `java script:` is not a scheme to any browser.
+        // Strip exactly what the parser strips and nothing more. Built before
+        // the general whitespace pass below, which would have already turned
+        // those characters into spaces.
+        $url_stripped = preg_replace('![\x00\x09\x0A\x0D]!u', '', (string) $string);
+
         // Strip whitespace characters
         $string = preg_replace('!\s!u', ' ', $string);
         $stripped = preg_replace('!\s!u', '', (string) $string);
+
+        $protocol_alt = implode('|', array_map('preg_quote', $invalid_protocols, ['#']));
+
+        // Same protocol rule, run against $url_stripped, with a stricter left
+        // boundary: whitespace and a full stop are rejected as well as word
+        // characters. Removing tab/LF/CR joins a line-ending colon to the next
+        // line, so prose like "See the data:\nbelow" would otherwise read as
+        // `data:below`. Nothing is lost: a scheme that survives that strip is
+        // sitting in a URL position, so what precedes it is a real delimiter
+        // (`"`, `'`, `=`, `(`, `<`, `,`) or the start of the string — never a
+        // space or the end of a sentence.
+        $protocol_url_regex = '#(?<![a-z0-9\s.+-])(' . $protocol_alt . ')(:|\&\#58)\S.*?#iUu';
+
+        // The `\S` guard above keeps prose like "metadata: value" out, but a
+        // browser happily runs `href="javascript: alert(1)"`: the space is part
+        // of the script body, not the scheme. Inside an attribute value (right
+        // after `=`, optionally quoted) there is no prose to protect, so accept
+        // whitespace after the colon there.
+        //
+        // The whitespace after the quote only exists when the quote does, and both
+        // runs are possessive: written as `\s*["'`]?\s*` they competed for the same
+        // spaces and `=` followed by N spaces took quadratic time.
+        $protocol_attr_regex = '#=\s*+(?:[\"\'`]\s*+)?(' . $protocol_alt . ')(:|\&\#58)\s+\S#iu';
 
         // Set the patterns we'll test against
         $patterns = [
@@ -346,7 +431,28 @@ class Security
             // and returning null. Anchoring the quoted-value alternatives to
             // `=\s*"..."` consumes such a quote as an ordinary char instead, so
             // the scan still reaches the handler. (GHSA-vfmf-q6x9-cw96)
-            'on_events' => '#<(?:=\s*"[^"]*"|=\s*\'[^\']*\'|[^>])*?(?:[\s\x00-\x20\"\'\/]|=\s*"[^"]*"|=\s*\'[^\']*\')on\s*[a-z]+\s*=#iu',
+            //
+            // Two narrowings keep that scan cheap without changing what it can
+            // match (grav#4291). A quoted value is only taken as one unit when it
+            // contains a `>`, the one thing single characters cannot step over;
+            // offering every `='...'` both ways gave the engine two paths through
+            // each one, so a heredoc of INI/dconf lines in a code block (`<<` opens
+            // a "tag" that runs to the next `>`) went exponential, hit
+            // PREG_BACKTRACK_LIMIT_ERROR, and the fail-closed check blocked the
+            // save. And a single character step now stops at `<` too: a match that
+            // stepped over a `<` also exists starting at that `<`, so nothing is
+            // lost, and each `<` in a long code sample no longer rescans the rest
+            // of the page.
+            //
+            // A double-quoted and a single-quoted value can still cover the same
+            // `>` (`="='>"'`), and either reading may lead to the handler, so as a
+            // regex prefix the scan took 2^n paths through n such pairs. The scan
+            // is done by matchesInTagBody() instead, in one pass; the pattern here
+            // is only the name behind its separator (`\K`). A quoted value ends in
+            // a quote, which is a separator. The runs are possessive because the
+            // pattern now also sees text outside tags, where a long run after an
+            // ` on` would otherwise hit the backtrack limit and count as a hit.
+            'on_events' => '#[\s\x00-\x20\"\'\/]\Kon\s*+[a-z]++\s*+=#iu',
 
             // xmlns namespace declarations. Split out from on_events (which it
             // historically shared a regex with) so the render-time output scan
@@ -355,10 +461,23 @@ class Security
             // for post-render HTML blanks pages that merely display an icon. It
             // stays on by default for raw-input sanitization (it follows the
             // on_events toggle below). Same quote-aware tag-body scan as on_events.
-            'xmlns' => '#<(?:=\s*"[^"]*"|=\s*\'[^\']*\'|[^>])*?(?:[\s\x00-\x20\"\'\/]|=\s*"[^"]*"|=\s*\'[^\']*\')xmlns\s*=#iu',
+            'xmlns' => '#[\s\x00-\x20\"\'\/]\Kxmlns\s*+=#iu',
 
             // Match javascript:, livescript:, vbscript:, mocha:, feed: and data: protocols
-            'invalid_protocols' => '#(' . implode('|', array_map('preg_quote', $invalid_protocols, ['#'])) . ')(:|\&\#58)\S.*?#iUu',
+            //
+            // The leading lookbehind is what keeps ordinary words out of this.
+            // A scheme is only a scheme at the start of a URL, so the character
+            // in front of it is always a delimiter — a quote, `=`, `(`, `,`, a
+            // space, a tag boundary — never a letter or digit. Without the
+            // lookbehind every word ending in a protocol name matched: the
+            // Hungarian "mondata:" and the English "metadata:" both carry
+            // `data:`, and "newsfeed:" carries `feed:` (premium#619). Prefixing
+            // a letter also breaks the payload for real — `xjavascript:alert(1)`
+            // is an unknown scheme and does nothing in an href — so nothing is
+            // lost by requiring the boundary. The same holds for `+`, `.` and
+            // `-`, which are scheme characters too: `user-data://` is Grav's
+            // stream, not a `data:` URI.
+            'invalid_protocols' => '#(?<![a-z0-9+.-])(' . $protocol_alt . ')(:|\&\#58)\S.*?#iUu',
 
             // Match -moz-bindings
             'moz_binding' => '#-moz-binding[a-z\x00-\x20]*:#u',
@@ -377,11 +496,18 @@ class Security
                 // positives with tags like <caption>, <button>, <section> that end with 'on'
                 // or contain 'on'
                 if ($name === 'on_events' || $name === 'xmlns') {
-                    if (static::patternMatches($regex, (string) $string) || static::patternMatches($regex, $orig)) {
+                    if (self::matchesInTagBody($regex, (string) $string) || self::matchesInTagBody($regex, $orig)) {
+                        return $name;
+                    }
+                } elseif ($name === 'invalid_protocols') {
+                    // Uses the URL-parser-faithful strip instead of the
+                    // all-whitespace one, which invented `data:`/`feed:` hits in
+                    // plain prose. See $url_stripped and $protocol_url_regex.
+                    if (self::patternMatches($regex, (string) $string) || self::patternMatches($protocol_url_regex, (string) $url_stripped) || self::patternMatches($protocol_attr_regex, (string) $url_stripped) || self::patternMatches($regex, $orig)) {
                         return $name;
                     }
                 } else {
-                    if (static::patternMatches($regex, (string) $string) || static::patternMatches($regex, (string) $stripped) || static::patternMatches($regex, $orig)) {
+                    if (self::patternMatches($regex, (string) $string) || self::patternMatches($regex, (string) $stripped) || self::patternMatches($regex, $orig)) {
                         return $name;
                     }
                 }
@@ -399,16 +525,17 @@ class Security
      * as the first is how the detector was made to pass a live payload, so every
      * pattern goes through here rather than being called inline.
      *
-     * The failure left after detectXss() normalizes encoding is
+     * The failure left after detectXss() normalizes encoding was
      * PREG_JIT_STACKLIMIT_ERROR: the quote-aware tag-body scan added for
-     * GHSA-269c-h76q-8cxw exhausts the JIT stack on a single tag body of roughly
+     * GHSA-269c-h76q-8cxw exhausted the JIT stack on a single tag body of roughly
      * 10KB or more, so `<img aaa...aaa onerror=alert(1)>` came back false and
      * read as "no XSS found" — with no invalid byte involved, so the JSON API's
      * incidental UTF-8 rejection does not catch it either. The interpreter
      * handles the same subject correctly, so retry once with the JIT off. PCRE
      * caches compiled patterns by their full string, hence the inert `(?:)`
      * prefix to force a recompile under the new setting (it must not contain the
-     * delimiter).
+     * delimiter). That scan is matchesInTagBody() now, which fails closed on its
+     * own; the retry stays for any other pattern that meets the same limit.
      *
      * Anything still unanswerable (backtrack or recursion limits) counts as a
      * hit. This detector is a tripwire and is allowed false positives; it is not
@@ -432,6 +559,118 @@ class Security
         }
 
         return true;
+    }
+
+    /**
+     * Run the on_events or xmlns pattern, which only counts in the body of a
+     * tag: after a `<`, with nothing in between but characters other than `<`
+     * and `>` and quoted attribute values that contain a `>` (the comments on
+     * the on_events pattern say why those, and only those).
+     *
+     * This was the regex prefix `<(?:=\s*"[^">]*>[^"]*"|=\s*'[^'>]*>[^']*'|[^<>])*?`,
+     * which is ambiguous where a double-quoted and a single-quoted value overlap
+     * around the same `>`; either reading can be the one that leads to the
+     * handler, so neither can be dropped. Here all readings are followed
+     * together in one pass from left to right that visits each place once.
+     *
+     * @param string $regex   The attribute; its matches start with an ASCII character.
+     * @param string $subject Valid UTF-8.
+     * @return bool True as well when the engine gave up: not answered is not the same as clean, see patternMatches().
+     */
+    private static function matchesInTagBody(string $regex, string $subject): bool
+    {
+        if (!str_contains($subject, '<')) {
+            return false;
+        }
+
+        // Where the attribute is, in a tag or not. Mostly nowhere, and then the
+        // quoted values are never looked for.
+        $attributes = self::matchOffsets($regex, $subject);
+        // The quoted values that are stepped over as one unit.
+        $quoted = self::matchOffsets('#=\s*"[^">]*>[^"]*"|=\s*\'[^\'>]*>[^\']*\'#u', $subject);
+
+        $inside = false;                  // is the offset being asked about in a tag body?
+        $last = -1;                       // the last `<` or `>` before that offset
+        $next = strcspn($subject, '<>');  // the first one at or after it
+        $ends = new SplMinHeap();         // where the quoted values that began in a tag body end
+
+        // Must be asked with offsets in ascending order.
+        $inTagBody = static function (int $offset) use ($subject, $ends, &$inside, &$last, &$next): bool {
+            // A `<` opens a tag body, a bare `>` closes it.
+            while ($next < $offset) {
+                $last = $next;
+                $inside = $subject[$last] === '<';
+                $next += 1 + strcspn($subject, '<>', $next + 1);
+            }
+            // A quoted value that has ended reopens it, unless a `<` or `>` came after.
+            while (!$ends->isEmpty() && $ends->top() <= $offset) {
+                $inside = $ends->extract() > $last || $inside;
+            }
+
+            return $inside;
+        };
+
+        try {
+            foreach ($attributes as $offset => $unused) {
+                for (; $quoted->valid() && $quoted->key() < $offset; $quoted->next()) {
+                    if ($inTagBody($quoted->key())) {
+                        $ends->insert($quoted->current());
+                    }
+                }
+                if ($inTagBody($offset)) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Every match of a /u pattern, overlapping ones included, in ascending
+     * order: the offset it starts at => the offset it ends at.
+     *
+     * One at a time, because a crafted value can have a match every few bytes
+     * and preg_match_all() builds an array for each of them. The matches have
+     * to start with an ASCII character, so that the byte after the start of
+     * one is a place a /u pattern can be run from.
+     *
+     * @return Generator<int,int>
+     * @throws RuntimeException When the engine could not finish.
+     */
+    private static function matchOffsets(string $regex, string $subject): Generator
+    {
+        $from = 0;
+        while (($found = preg_match($regex, $subject, $match, PREG_OFFSET_CAPTURE, $from)) === 1) {
+            [$text, $offset] = $match[0];
+            yield $offset => $offset + strlen($text);
+            $from = $offset + 1;
+        }
+        if ($found === false) {
+            throw new RuntimeException(preg_last_error_msg());
+        }
+    }
+
+    /**
+     * Replace invalid UTF-8 with U+FFFD, as a browser does when it decodes the
+     * same bytes. Every detector pattern is /u, and PCRE will not run a /u
+     * pattern (or a /u preg_replace) on invalid UTF-8, so this has to hold after
+     * every decode step that can produce raw bytes, not only on the input.
+     */
+    private static function toValidUtf8(string $string): string
+    {
+        if (preg_match('//u', $string)) {
+            return $string;
+        }
+
+        $previous = mb_substitute_character();
+        mb_substitute_character(0xFFFD);
+        $string = mb_convert_encoding($string, 'UTF-8', 'UTF-8');
+        mb_substitute_character($previous);
+
+        return $string;
     }
 
     /**
@@ -464,15 +703,6 @@ class Security
         /** @var Config $config */
         $config = Grav::instance()['config'];
 
-        // Only content that Twig will actually process at render time can carry a
-        // render-time-assembled payload; anything else the raw-source validator
-        // already covers. Mirrors the render-time decision exactly, including the
-        // modular branch, so this check can never end up stricter than the render
-        // it is meant to protect. (GHSA-fg8g-663r-f366)
-        if (!static::willProcessContentTwig($page)) {
-            return null;
-        }
-
         // Mirror checkSafety's trust boundary: a user who may store literal
         // dangerous markup (superadmin, per security.xss_whitelist) is not blocked
         // from storing the assembled equivalent.
@@ -493,7 +723,16 @@ class Security
             // Body only. A module's trusted modular template is theme-authored,
             // not editor input, so rendering it here would let an inline event
             // handler in a theme's own markup fail an otherwise clean save.
-            $rendered = $twig->processPage($page, $rawContent, false);
+            //
+            // Render as a module, whatever the page is today. A module runs its
+            // body Twig no matter what its header says, and whether a page is a
+            // module is not settled at save time: moving or copying it to a `_`
+            // folder, or a `slug: _name` header, turns the same stored body into
+            // one. Scanning only when Twig runs today let a body saved with Twig
+            // off become live markup after an ordinary move.
+            $probe = clone $page;
+            $probe->modularTwig(true);
+            $rendered = $twig->processPage($probe, $rawContent, false);
         } catch (\Throwable) {
             return null;
         }
@@ -505,8 +744,10 @@ class Security
      * Will Grav process editor-authored Twig in this page's content at render time?
      *
      * Single source of truth for that decision, shared by the two render paths
-     * (Page::content(), PageContentTrait::processContent()) and by the save-time
-     * guard in detectXssInEditorContent(). Modules render their body Twig
+     * (Page::content(), PageContentTrait::processContent()). The save-time guard
+     * in detectXssInEditorContent() deliberately does not use it: a page can
+     * become a module after it is saved, so that guard always scans as if the
+     * body runs as Twig. Modules render their body Twig
      * unconditionally — a modular template is theme-controlled and renders its
      * children with Twig — so they ignore the security.twig_content.process_enabled
      * gate. Keeping the boolean in one place stops the save-time check drifting
@@ -664,14 +905,17 @@ class Security
         // diagnostic, but the policy also carries the denials so they are enforced
         // by type at call time — a denial can then never be silently dropped by a
         // mis-cased class name or re-granted through an allowed parent class or
-        // interface the object also satisfies.
+        // interface the object also satisfies. The built-in denials
+        // (SandboxDefaults::deniedMethods) ride along for the same reason: they
+        // close members on a type that an allowlisted supertype row, such as the
+        // Data row kept above with config_access on, would otherwise grant.
         self::$twigSandboxPolicy = new GravSecurityPolicy(
             $tags,
             $filters,
             $methods,
             $properties,
             $functions,
-            deniedMethods: self::normalizeMethodsMap($deniedMethods, true),
+            deniedMethods: self::normalizeMethodsMap(array_merge(SandboxDefaults::deniedMethods(), $deniedMethods), true),
             deniedProperties: self::normalizeMethodsMap($deniedProperties, false)
         );
         self::$twigSandboxPolicyKey = $cacheKey;
@@ -737,6 +981,34 @@ class Security
     }
 
     /**
+     * Templates page content may include as trusted partials: the built-in
+     * defaults plus the site's additive `security.twig_sandbox.trusted_partials`.
+     * Names are matched exactly against the name content includes.
+     *
+     * @return list<string>
+     */
+    public static function twigTrustedPartials(?Config $config = null): array
+    {
+        if ($config === null) {
+            try {
+                $config = Grav::instance()['config'];
+            } catch (Exception) {
+                $config = null;
+            }
+        }
+
+        $user = (array) ($config?->get('security.twig_sandbox.trusted_partials', []) ?? []);
+        $out = [];
+        foreach (array_merge(SandboxDefaults::trustedPartials(), $user) as $name) {
+            if (is_string($name) && $name !== '' && !in_array($name, $out, true)) {
+                $out[] = $name;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * Effective config-redaction prefixes = built-in defaults ∪ the user's
      * additive `security.twig_sandbox.config_denied_paths`. Like the allowlists,
      * the defaults live in code so user config can only ADD paths to redact,
@@ -780,14 +1052,25 @@ class Security
      * old effective set with zero behaviour change: anything that was blocked
      * before stays blocked, anything allowed before stays allowed.
      *
+     * A list written for the additive model is not a replacement list, and must
+     * not be read as one: denying every default it omits would block most of
+     * the sandbox. That happens whenever this runs after the move, which it does
+     * on a site's first upgrade when its versions.yaml predates it (a fresh
+     * install recorded a stale GRAV_SCHEMA, and a site migrated from 1.7 carries
+     * its 1.7 schema). A replacement list was the defaults with some removed, so
+     * it is made of defaults; an additive list is made of additions. A list whose
+     * entries are mostly not defaults is therefore skipped. Pass false for
+     * $skipAdditionLists to get the plan the older, unguarded planner made.
+     *
      * Pure and side-effect free so the installer step stays thin and this is
      * unit-testable. Returns only the `denied_*` keys that need entries; a site
      * that never customised the allowlists yields an empty array (no-op).
      *
      * @param array<string,mixed> $userSandbox The user's `security.twig_sandbox` subtree.
+     * @param bool $skipAdditionLists Leave lists made mostly of non-defaults alone.
      * @return array<string, array<int,mixed>> denied_<type> => additions.
      */
-    public static function planSandboxDefaultsMigration(array $userSandbox): array
+    public static function planSandboxDefaultsMigration(array $userSandbox, bool $skipAdditionLists = true): array
     {
         $out = [];
         $defaults = SandboxDefaults::all();
@@ -797,6 +1080,9 @@ class Security
                 continue; // list untouched → additive default already reproduces it
             }
             $userSet = self::lowerSet($userSandbox["allowed_{$type}"]);
+            if ($skipAdditionLists && self::isAdditionsList(array_keys($userSet), array_keys(self::lowerSet($defaults[$type])))) {
+                continue;
+            }
             $missing = [];
             foreach ($defaults[$type] as $member) {
                 if (!isset($userSet[strtolower($member)])) {
@@ -814,6 +1100,9 @@ class Security
             }
             $defMap = self::normalizeMethodsMap($defaults[$type], $lowercase);
             $userMap = self::normalizeMethodsMap($userSandbox["allowed_{$type}"], $lowercase);
+            if ($skipAdditionLists && self::isAdditionsList(self::flattenMethodsMap($userMap), self::flattenMethodsMap($defMap))) {
+                continue;
+            }
             $rows = [];
             foreach ($defMap as $class => $defMembers) {
                 $missing = array_values(array_diff($defMembers, $userMap[$class] ?? []));
@@ -823,6 +1112,35 @@ class Security
             }
             if ($rows) {
                 $out["denied_{$type}"] = $rows;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Whether more of a list's entries are additions than defaults.
+     *
+     * @param string[] $members
+     * @param string[] $defaults
+     */
+    private static function isAdditionsList(array $members, array $defaults): bool
+    {
+        $known = count(array_intersect($members, $defaults));
+
+        return count($members) - $known > $known;
+    }
+
+    /**
+     * @param array<string,string[]> $map class => members
+     * @return string[] `class::member` entries
+     */
+    private static function flattenMethodsMap(array $map): array
+    {
+        $out = [];
+        foreach ($map as $class => $members) {
+            foreach ($members as $member) {
+                $out[] = $class . '::' . $member;
             }
         }
 
@@ -1593,7 +1911,7 @@ class Security
             }
         }
 
-        if (!$page || !method_exists($page, 'value')) {
+        if (!is_object($page) || !method_exists($page, 'value')) {
             return null;
         }
 
@@ -1840,6 +2158,7 @@ class Security
             'tag'      => "To allow this tag, add '{$token}' to security.twig_sandbox.allowed_tags — OR disable the sandbox via security.twig_sandbox.enabled: false.",
             'filter'   => "To allow this filter, add '{$token}' to security.twig_sandbox.allowed_filters — OR disable the sandbox via security.twig_sandbox.enabled: false.",
             'function' => "To allow this function, add '{$token}' to security.twig_sandbox.allowed_functions — OR disable the sandbox via security.twig_sandbox.enabled: false.",
+            'test'     => "To allow this test, add '{$token}' to security.twig_sandbox.allowed_functions (the test follows the function of the same name) — OR disable the sandbox via security.twig_sandbox.enabled: false.",
             'method'   => "To allow this method, add '{$token}' under security.twig_sandbox.allowed_methods['{$className}'] — OR disable the sandbox via security.twig_sandbox.enabled: false.",
             'property' => "To allow this property, add '{$token}' under security.twig_sandbox.allowed_properties['{$className}'] — OR disable the sandbox via security.twig_sandbox.enabled: false.",
             default    => 'Review the blocked Twig construct in logs/security.log.',
@@ -1967,7 +2286,8 @@ class Security
 
     /**
      * Per-site HMAC key used for CSRF nonce signing, admin rate-limit key hashing,
-     * and (when configured) session-name derivation. Backed by a local PHP file
+     * binding sessions to the site which created them, and (when configured)
+     * session-name derivation. Backed by a local PHP file
      * outside the Config tree, so sandboxed Twig cannot reach it via
      * `grav.config.get('security.salt')` or `Config::toArray()` (GHSA-3f29-pqwf-v4j4).
      *
@@ -1979,8 +2299,7 @@ class Security
      *
      * To rotate the key manually, delete `user/config/security-private.php`; the
      * next request generates a fresh 64-char random value. Rotation invalidates
-     * in-flight CSRF nonces and — if `system.session.uniqueness` is set to
-     * `security` — existing sessions.
+     * in-flight CSRF nonces and existing sessions.
      */
     public static function getNonceKey(): string
     {
@@ -1992,14 +2311,39 @@ class Security
         /** @var UniformResourceLocator $locator */
         $locator = $grav['locator'];
         $configFolder = $locator->findResource('config://', true) ?: $locator->findResource('config://', true, true);
-        $privateFile = "{$configFolder}/security-private.php";
+        // One key per site, in base user/config. `config://` resolves to the
+        // environment overlay first, so keeping it there gave every new
+        // user/env/<host>/ folder a fresh key and broke every nonce and
+        // session signed with the old one.
+        $userConfig = $locator->findResource('user://config', true);
+        $baseFolder = $userConfig ?: $configFolder;
+        $privateFile = "{$baseFolder}/security-private.php";
+        // With no user/config folder yet, only a real Grav install creates one.
+        // Code that loads Grav's classes from somewhere else (a plugin's test
+        // suite, say) has GRAV_ROOT at whatever folder it ran from, and used to
+        // leave a user/config/security-private.php there for `git add -A` to
+        // pick up; it gets a key for this process only instead.
+        $persist = $userConfig !== false || self::isGravInstall(GRAV_ROOT, GRAV_SYSTEM_PATH);
 
-        if (is_file($privateFile)) {
-            $value = @include $privateFile;
-            if (is_string($value) && $value !== '') {
+        $value = self::readNonceKeyFile($privateFile);
+        if ($value !== null) {
+            return self::$nonceKey = $value;
+        }
+
+        // Earlier versions wrote the key into the environment overlay when one
+        // existed. Move that copy to base so what it signed stays valid.
+        foreach ((array) $locator->findResources('config://', true) as $folder) {
+            if (realpath((string) $folder) === realpath((string) $baseFolder)) {
+                continue;
+            }
+            $copy = "{$folder}/security-private.php";
+            $value = self::readNonceKeyFile($copy);
+            if ($value !== null) {
+                self::writeNonceKey($privateFile, $value);
+                @unlink($copy);
+
                 return self::$nonceKey = $value;
             }
-            // Corrupt/empty file — fall through to regenerate.
         }
 
         // One-time migration out of Config for sites upgrading from <= v2.0.0-beta.2.
@@ -2007,7 +2351,9 @@ class Security
         $config = $grav['config'];
         $legacy = $config->get('security.salt');
         if (is_string($legacy) && $legacy !== '') {
-            self::writeNonceKey($privateFile, $legacy);
+            if ($persist) {
+                self::writeNonceKey($privateFile, $legacy);
+            }
             $config->set('security.salt', null);
 
             $securityYaml = "{$configFolder}/security.yaml";
@@ -2026,9 +2372,33 @@ class Security
         }
 
         $generated = bin2hex(random_bytes(32));
-        self::writeNonceKey($privateFile, $generated);
+        if ($persist) {
+            self::writeNonceKey($privateFile, $generated);
+        }
 
         return self::$nonceKey = $generated;
+    }
+
+    /**
+     * Whether $root is a Grav install: its system folder (GRAV_SYSTEM_PATH,
+     * relative to the root unless absolute) holds Grav's defines.php.
+     */
+    private static function isGravInstall(string $root, string $systemPath): bool
+    {
+        $system = preg_match('#^(/|\\\\|[A-Za-z]:)#', $systemPath) ? $systemPath : rtrim($root, '/\\') . '/' . $systemPath;
+
+        return is_file($system . '/defines.php');
+    }
+
+    private static function readNonceKeyFile(string $path): ?string
+    {
+        if (!is_file($path)) {
+            return null;
+        }
+        $value = @include $path;
+
+        // A corrupt or empty file counts as missing and is regenerated.
+        return is_string($value) && $value !== '' ? $value : null;
     }
 
     private static function writeNonceKey(string $path, string $value): void
@@ -2041,9 +2411,17 @@ class Security
             Folder::create($dir);
         }
 
-        // Atomic write: stage to a temp file, fsync via rename.
+        // Atomic write: stage to a temp file, fsync via rename. The temp file is
+        // created under a 0077 umask so it is never readable by other users, not
+        // even between the write and the chmod() below.
         $tmp = $path . '.tmp';
-        if (@file_put_contents($tmp, $contents, LOCK_EX) === false) {
+        $umask = umask(0077);
+        try {
+            $written = @file_put_contents($tmp, $contents, LOCK_EX);
+        } finally {
+            umask($umask);
+        }
+        if ($written === false) {
             throw new RuntimeException('Failed to write nonce key file');
         }
         @chmod($tmp, 0600);

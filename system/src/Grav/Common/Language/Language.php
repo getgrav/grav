@@ -50,6 +50,9 @@ class Language
     /** @var bool */
     protected $lang_in_url = false;
 
+    /** @var array<string, array> */
+    protected $translated_languages_cache = [];
+
     /**
      * Constructor
      *
@@ -87,6 +90,7 @@ class Language
         $this->default = $default ?? reset($this->languages);
 
         $this->resetFallbackPageExtensions();
+        $this->translated_languages_cache = [];
 
         if (empty($this->languages)) {
             // If no languages are set, turn of multi-language support.
@@ -245,11 +249,10 @@ class Language
      */
     public function setActiveFromUri($uri)
     {
-        // Pass delimiter '/' to getAvailable() to properly escape language codes for regex
-        $regex = '/(^\/(' . $this->getAvailable('/') . '))(?:\/|\?|$)/i';
-
         // if languages set
         if ($this->enabled()) {
+            // Pass delimiter '/' to getAvailable() to properly escape language codes for regex
+            $regex = '/(^\/(' . $this->getAvailable('/') . '))(?:\/|\?|$)/i';
             // Check for explicit language override via ?lang= query parameter.
             // This allows switching to any language (including the default language
             // when include_default_lang is false and the URL has no language prefix).
@@ -264,6 +267,13 @@ class Language
                         && $this->config->get('system.languages.session_store_active', true)
                     ) {
                         $this->grav['session']->active_language = $this->active;
+                    }
+
+                    // ?lang= wins over a language prefix in the URL, but the prefix still has
+                    // to come off the route: /en-gb/features?lang=en-us is /features, not a
+                    // page called "en-gb/features" (which 404s).
+                    if (preg_match($regex, $uri, $matches)) {
+                        $uri = preg_replace("/\\" . $matches[1] . '/', '', $uri, 1);
                     }
 
                     return $uri;
@@ -439,6 +449,7 @@ class Language
         $this->fallback_languages = [];
         $this->fallback_extensions = [];
         $this->page_extensions = [];
+        $this->translated_languages_cache = [];
     }
 
     /**
@@ -614,7 +625,7 @@ class Language
             return $key;
         }
 
-        $translation = Grav::instance()['languages']->get($lang . '.' . $key, null);
+        $translation = $this->grav['languages']->get($lang . '.' . $key, null);
         if (!$array_support && is_array($translation)) {
             return (string)array_shift($translation);
         }
@@ -688,7 +699,13 @@ class Language
      */
     protected function getTranslatedLanguages(): array
     {
-        if ($this->config->get('system.languages.translations_fallback', true)) {
+        $fallback = (bool)$this->config->get('system.languages.translations_fallback', true);
+        $cacheKey = ($this->active ?: '') . '|' . ($this->default ?: '') . '|' . (int)$fallback;
+        if (isset($this->translated_languages_cache[$cacheKey])) {
+            return $this->translated_languages_cache[$cacheKey];
+        }
+
+        if ($fallback) {
             $languages = $this->getFallbackLanguages();
         } else {
             $languages = [$this->getLanguage()];
@@ -696,7 +713,7 @@ class Language
 
         $languages[] = 'en';
 
-        return array_values(array_unique($languages));
+        return $this->translated_languages_cache[$cacheKey] = array_values(array_unique($languages));
     }
 
     /**

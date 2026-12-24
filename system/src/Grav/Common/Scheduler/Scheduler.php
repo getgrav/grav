@@ -19,9 +19,11 @@ use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
 use Symfony\Component\Process\PhpExecutableFinder;
 use Symfony\Component\Process\Process;
 use RocketTheme\Toolbox\File\YamlFile;
-use Symfony\Component\Yaml\Yaml;
+use Monolog\Level;
 use Monolog\Logger;
-use Monolog\Handler\StreamHandler;
+use Monolog\Handler\FingersCrossedHandler;
+use Grav\Common\Log\LogRotator;
+use Grav\Common\Log\RotatingStreamHandler;
 use function is_callable;
 use function is_string;
 
@@ -31,6 +33,15 @@ use function is_string;
  */
 class Scheduler
 {
+    /** Run only the jobs whose schedule matches the moment of the run. This is what cron does. */
+    public const RUN_DUE = 'due';
+
+    /** Run the due jobs plus any that have missed the last slot their schedule gave them. */
+    public const RUN_OVERDUE = 'overdue';
+
+    /** Run every enabled job, whatever its schedule says. */
+    public const RUN_ALL = 'all';
+
     /** @var Job[] The queued jobs. */
     private $jobs = [];
 
@@ -54,6 +65,9 @@ class Scheduler
 
     /** @var string */
     private $status_path;
+
+    /** @var string|null Folder of the lock that keeps catch-up runs from overlapping */
+    private $run_lock_path;
     
     // Modern features (backward compatible - disabled by default)
     /** @var JobQueue|null */
@@ -76,6 +90,12 @@ class Scheduler
     
     /** @var string */
     protected $queuePath;
+
+    /** @var string What started the current run: 'cron' for an automated trigger, 'manual' for a person. */
+    protected $runTrigger = 'cron';
+
+    /** @var bool Whether the system jobs have been registered. */
+    protected $initialized = false;
     
     /** @var string */
     protected $historyPath;
@@ -100,7 +120,16 @@ class Scheduler
         if (!file_exists($this->status_path)) {
             Folder::create($this->status_path);
         }
-        
+
+        // Not in user/data with the rest of the state: the lock is held for the whole run, and on
+        // Windows a held lock is mandatory, so the backup a run makes could not read the file and
+        // failed every time (#4455). tmp/ is left out of backups. Beside tmp://scheduler rather
+        // than in it, where a job with the id "run" keeps its own run.lock.
+        $this->run_lock_path = $locator->findResource('tmp://', true, true) ?: null;
+        if ($this->run_lock_path && !file_exists($this->run_lock_path)) {
+            Folder::create($this->run_lock_path);
+        }
+
         // Initialize modern features (always enabled now)
         $this->modernConfig = $grav['config']->get('scheduler.modern', []);
         // Always initialize modern features - they're now part of core
@@ -123,6 +152,15 @@ class Scheduler
         $saved_jobs = (array) Grav::instance()['config']->get('scheduler.custom_jobs', []);
 
         foreach ($saved_jobs as $id => $j) {
+            // A row added in the admin and saved without being filled in is stored with no
+            // command (`custom_jobs: {1: {output_mode: append}}`). Queuing it handed Process an
+            // empty program name, which took the whole run down on the CLI, and on the web the
+            // missing key alone broke the webhook, the health check and the admin job list.
+            // There is nothing to run, so leave it out (grav-plugin-scheduler-webhook#10).
+            if (!is_array($j) || !is_string($j['command'] ?? null) || trim($j['command']) === '') {
+                continue;
+            }
+
             $args = $j['args'] ?? [];
             $id = Grav::instance()['inflector']->hyphenize($id);
             
@@ -173,17 +211,27 @@ class Scheduler
      */
     public function initializeJobs(): void
     {
-        if (count($this->jobs) === 0) {
-            $grav = Grav::instance();
-
-            // Make sure the backups listener is registered before the event fires.
-            if (isset($grav['backups'])) {
-                $grav['backups']->init();
-            }
-
-            // Trigger event to load system jobs (cache-purge, cache-clear, backups, etc.)
-            $grav->fireEvent('onSchedulerInitialized', new \RocketTheme\Toolbox\Event\Event(['scheduler' => $this]));
+        // Tracked with its own flag rather than by asking whether any job is queued yet. A site
+        // with a custom job of its own already had one queued by loadSavedJobs() before this
+        // ran, so the old test concluded the system jobs were registered when none of them
+        // were, and getJob() could not find cache-purge, the backup, or anything a plugin adds.
+        if ($this->initialized) {
+            return;
         }
+
+        $this->initialized = true;
+
+        $grav = Grav::instance();
+
+        // Make sure the backups listener is registered before the event fires.
+        if (isset($grav['backups'])) {
+            $grav['backups']->init();
+        }
+
+        LogRotator::registerJob($this);
+
+        // Trigger event to load system jobs (cache-purge, cache-clear, backups, etc.)
+        $grav->fireEvent('onSchedulerInitialized', new \RocketTheme\Toolbox\Event\Event(['scheduler' => $this]));
     }
 
     /**
@@ -199,7 +247,9 @@ class Scheduler
         $background = [];
         $foreground = [];
         foreach ($this->jobs as $job) {
-            if ($all || $job->getEnabled()) {
+            // A job whose when() condition is false is off for now: leave it out of the run, or
+            // it is recorded as a failed run every time it comes due.
+            if ($all || ($job->getEnabled() && $job->passesWhen())) {
                 if ($job->runInBackground()) {
                     $background[] = $job;
                 } else {
@@ -285,9 +335,68 @@ class Scheduler
      * Run the scheduler.
      *
      * @param DateTime|null $runTime Optional, run at specific moment
-     * @param bool $force force run even if not due
+     * @param bool $force Force every enabled job to run. Kept for backwards compatibility; same as $mode = self::RUN_ALL
+     * @param string $mode One of self::RUN_DUE, self::RUN_OVERDUE or self::RUN_ALL
      */
-    public function run(?DateTime $runTime = null, $force = false)
+    public function run(?DateTime $runTime = null, $force = false, string $mode = self::RUN_DUE)
+    {
+        // run($time, true) has always meant "run everything", so keep honouring it.
+        if ($force) {
+            $mode = self::RUN_ALL;
+        }
+
+        // A catch-up run picks a job up until its state is saved, which only happens once the job
+        // has finished. Two catch-up runs that overlap (a webhook pinged every minute while a long
+        // backup is still going) would both start it, so only one runs at a time.
+        $lock = $mode === self::RUN_OVERDUE ? $this->acquireRunLock() : null;
+        if (false === $lock) {
+            $this->jobs_run = [];
+            $this->logger?->debug('Scheduler run skipped: another catch-up run is still in progress');
+
+            return;
+        }
+
+        try {
+            $this->runJobs($runTime, $mode);
+        } finally {
+            if ($lock) {
+                flock($lock, LOCK_UN);
+                fclose($lock);
+            }
+        }
+    }
+
+    /**
+     * Take the lock that keeps catch-up runs from overlapping.
+     *
+     * @return resource|false|null The held lock, false when another run holds it, null when no lock file can be opened
+     */
+    private function acquireRunLock()
+    {
+        if (!$this->run_lock_path) {
+            return null;
+        }
+
+        $handle = @fopen($this->run_lock_path . '/scheduler-run.lock', 'c');
+        if (!$handle) {
+            return null;
+        }
+
+        if (!flock($handle, LOCK_EX | LOCK_NB)) {
+            fclose($handle);
+
+            return false;
+        }
+
+        return $handle;
+    }
+
+    /**
+     * @param DateTime|null $runTime
+     * @param string $mode
+     * @return void
+     */
+    private function runJobs(?DateTime $runTime, string $mode): void
     {
         $this->initializeJobs();
 
@@ -301,10 +410,13 @@ class Scheduler
             $runTime = new DateTime('now');
         }
 
+        $this->jobs_run = [];
+        $states = (array) $this->getJobStates()->content();
+
         // Log scheduler run
         if ($this->logger) {
             $jobCount = count($alljobs);
-            $forceStr = $force ? ' (forced)' : '';
+            $forceStr = $mode === self::RUN_DUE ? '' : " ({$mode})";
             $this->logger->debug("Scheduler run started - {$jobCount} jobs available{$forceStr}", [
                 'time' => $runTime->format('Y-m-d H:i:s')
             ]);
@@ -315,7 +427,7 @@ class Scheduler
             // Queue jobs for processing
             $queuedCount = 0;
             foreach ($alljobs as $job) {
-                if ($job->isDue($runTime) || $force) {
+                if ($this->shouldRun($job, $runTime, $mode, $states)) {
                     // Add to queue for concurrent processing
                     $this->jobQueue->push($job);
                     $queuedCount++;
@@ -334,7 +446,7 @@ class Scheduler
         } else {
             // Legacy processing (one at a time)
             foreach ($alljobs as $job) {
-                if ($job->isDue($runTime) || $force) {
+                if ($this->shouldRun($job, $runTime, $mode, $states)) {
                     $job->run();
                     $this->jobs_run[] = $job;
                 }
@@ -359,7 +471,11 @@ class Scheduler
             $successCount = 0;
             $failureCount = 0;
             $failedJobNames = [];
-            $executedJobs = array_merge($this->executed_jobs, $this->jobs_run);
+            // A successful job sits in both lists once its state is saved, so count each job once
+            $executedJobs = [];
+            foreach (array_merge($this->executed_jobs, $this->jobs_run) as $job) {
+                $executedJobs[spl_object_id($job)] = $job;
+            }
             
             foreach ($executedJobs as $job) {
                 if ($job->isSuccessful()) {
@@ -387,11 +503,179 @@ class Scheduler
         // to be the generated crontab line (it prefixes `cd <GRAV_ROOT>;`). A webhook, an
         // API call or `bin/grav scheduler` started from elsewhere used to drop the marker
         // somewhere else, or not at all.
-        $lastCron = Grav::instance()['locator']->findResource('log://lastcron.run', true, true);
-        file_put_contents($lastCron, (new DateTime('now'))->format('Y-m-d H:i:s'), LOCK_EX);
+        //
+        // A run somebody started by hand is deliberately left out: it is not evidence that
+        // anything triggers the scheduler on its own, and counting it would make every site
+        // report a working cron the moment its owner pressed "Run now".
+        if ($this->runTrigger !== 'manual') {
+            $lastCron = Grav::instance()['locator']->findResource('log://lastcron.run', true, true);
+            file_put_contents($lastCron, (new DateTime('now'))->format('Y-m-d H:i:s'), LOCK_EX);
+        }
 
         // Update last run timestamp for health checks
         $this->updateLastRun();
+    }
+
+    /**
+     * Whether this job should run in the current pass.
+     *
+     * @param Job $job
+     * @param DateTime $runTime
+     * @param string $mode One of self::RUN_DUE, self::RUN_OVERDUE or self::RUN_ALL
+     * @param array $states Job states, as stored in status.yaml
+     * @return bool
+     */
+    private function shouldRun(Job $job, DateTime $runTime, string $mode, array $states): bool
+    {
+        // A run started by hand on a host where this job can't start is skipped, not recorded
+        // as failed: the job may run fine from cron, whose PHP often allows proc_open.
+        if ($this->runTrigger === 'manual' && !static::canRun($job)) {
+            return false;
+        }
+
+        if ($mode === self::RUN_ALL) {
+            return true;
+        }
+
+        if ($job->isDue($runTime)) {
+            return true;
+        }
+
+        return $mode === self::RUN_OVERDUE && $this->isOverdue($job, $runTime, $states);
+    }
+
+    /**
+     * Whether a job has missed the last slot its schedule gave it.
+     *
+     * A job is only "due" during the minute its cron expression names, which is fine when
+     * something runs the scheduler every minute and useless when nothing does. This asks the
+     * other question instead: has this job run since the last time it was supposed to? That is
+     * what a catch-up run needs to know, and it is the same test isTriggeredExternally() uses
+     * to decide whether the jobs are keeping up.
+     *
+     * @param Job $job
+     * @param DateTime|null $runTime
+     * @param array|null $states Job states, as stored in status.yaml. Loaded when not supplied
+     * @return bool
+     */
+    public function isOverdue(Job $job, ?DateTime $runTime = null, ?array $states = null): bool
+    {
+        // A job its when() condition keeps off is never late.
+        if (!$job->passesWhen()) {
+            return false;
+        }
+
+        $expression = $job->getCronExpression();
+        if (!$expression) {
+            return false;
+        }
+
+        $runTime ??= new DateTime('now');
+        $states ??= (array) $this->getJobStates()->content();
+
+        try {
+            // Include the current date so a job due this very minute still counts.
+            $due = $expression->getPreviousRunDate($runTime, 0, true)->getTimestamp();
+        } catch (\Exception $e) {
+            return false;
+        }
+
+        $lastRun = $states[$job->getId()]['last-run'] ?? null;
+
+        // Never run at all: every slot its schedule has had so far was missed.
+        return null === $lastRun || $lastRun < $due;
+    }
+
+    /**
+     * Whether a job has been waiting on a missed slot for longer than the grace period.
+     *
+     * Counted from the first slot it missed rather than the latest one, so a job that runs every
+     * minute but was last run an hour ago counts as behind, while a daily job whose slot passed
+     * a few seconds before the trigger arrived does not.
+     *
+     * @param Job $job
+     * @param DateTime $now
+     * @param array $states Job states, as stored in status.yaml
+     * @param int $grace Seconds a missed slot may wait before it counts
+     * @return bool
+     */
+    public function isBehind(Job $job, DateTime $now, array $states, int $grace): bool
+    {
+        if (!$this->isOverdue($job, $now, $states)) {
+            return false;
+        }
+
+        $expression = $job->getCronExpression();
+        $lastRun = $states[$job->getId()]['last-run'] ?? null;
+
+        try {
+            $missed = null === $lastRun
+                ? $expression->getPreviousRunDate($now, 0, true)
+                : $expression->getNextRunDate((new DateTime())->setTimestamp((int) $lastRun));
+        } catch (\Exception $e) {
+            return false;
+        }
+
+        return $now->getTimestamp() - $missed->getTimestamp() > $grace;
+    }
+
+    /**
+     * Run a single job by id, in the foreground, recording its state as a normal run would.
+     *
+     * @param string $jobId
+     * @return Job|null The job that ran, or null when nothing has that id
+     */
+    public function runJob(string $jobId): ?Job
+    {
+        $this->initializeJobs();
+        $this->loadSavedJobs();
+
+        $job = $this->getJob($jobId);
+        if (!$job) {
+            return null;
+        }
+
+        $this->jobs_run = [$job];
+
+        $job->inForeground()->run();
+
+        $this->saveJobStates();
+        $this->updateLastRun();
+
+        return $job;
+    }
+
+    /**
+     * The jobs executed by the last run, in the order they ran.
+     *
+     * @return Job[]
+     */
+    public function getJobsRun()
+    {
+        return $this->jobs_run;
+    }
+
+    /**
+     * What is starting the run: 'cron' for anything automated, 'manual' for a person pressing a
+     * button or typing a command. Manual runs are recorded separately so they cannot be mistaken
+     * for a working trigger.
+     *
+     * @param string $trigger
+     * @return $this
+     */
+    public function setRunTrigger(string $trigger)
+    {
+        $this->runTrigger = $trigger === 'manual' ? 'manual' : 'cron';
+
+        return $this;
+    }
+
+    /**
+     * @return string
+     */
+    public function getRunTrigger(): string
+    {
+        return $this->runTrigger;
     }
 
     /**
@@ -406,6 +690,7 @@ class Scheduler
         // Reset collected data of last run
         $this->executed_jobs = [];
         $this->failed_jobs = [];
+        $this->jobs_run = [];
         $this->output_schedule = [];
 
         return $this;
@@ -435,6 +720,7 @@ class Scheduler
     public function clearJobs()
     {
         $this->jobs = [];
+        $this->initialized = false;
 
         return $this;
     }
@@ -481,6 +767,17 @@ class Scheduler
      * @return string|null
      */
     public function getOverrideEnvironment(): ?string
+    {
+        return static::resolveOverrideEnvironment();
+    }
+
+    /**
+     * The rule behind getOverrideEnvironment(), static so a Job can apply it to the commands it
+     * starts without being handed the scheduler.
+     *
+     * @return string|null
+     */
+    public static function resolveOverrideEnvironment(): ?string
     {
         $environment = Setup::$environment;
         if (!is_string($environment) || in_array($environment, ['', 'cli', 'unknown'], true)) {
@@ -540,11 +837,23 @@ class Scheduler
 
         if ($process->isSuccessful()) {
             $output = $process->getOutput();
-            // Match with or without a trailing --env, so an older crontab line still counts as installed.
-            $command = str_replace('/', '\/', $this->getSchedulerCommand('.*', false));
-            $full_command = '/^(?!#).* .* .* .* .* ' . $command . '/m';
 
-            return  preg_match($full_command, $output) ? 1 : 0;
+            // Recognise any crontab line that actually runs the scheduler, not only the
+            // exact string getCronCommand() emits. A hand-written entry -- or one written
+            // by a Docker image or a control panel -- is commonly spelled `&&` rather than
+            // `;`, spaced differently, or given an absolute path to bin/grav with no `cd`
+            // at all, and every one of those works fine while the old exact match reported
+            // "cron is not set up". Anchored on the repository root plus `bin/grav
+            // scheduler` so another site's entry in the same crontab still does not count.
+            $root = preg_quote(rtrim(GRAV_ROOT, '/'), '/');
+            $full_command = '/^(?!#).*\s' . $root . '(?:\/|\\\\ |;|\s|&).*bin\/grav\s+scheduler\b/m';
+
+            if (preg_match($full_command, $output)) {
+                return 1;
+            }
+
+            // Also accept an absolute `<root>/bin/grav scheduler` with no `cd` prefix.
+            return preg_match('/^(?!#).*\s' . $root . '\/bin\/grav\s+scheduler\b/m', $output) ? 1 : 0;
         }
 
         $error = $process->getErrorOutput();
@@ -574,16 +883,46 @@ class Scheduler
 
         foreach ($this->jobs_run as $job) {
             if ($job->isSuccessful()) {
-                $new_states[$job->getId()] = ['state' => 'success', 'last-run' => $now];
+                $new_states[$job->getId()] = ['state' => 'success', 'last-run' => $now, 'trigger' => $this->runTrigger];
                 $this->pushExecutedJob($job);
             } else {
-                $new_states[$job->getId()] = ['state' => 'failure', 'last-run' => $now, 'error' => $job->getOutput()];
+                $new_states[$job->getId()] = ['state' => 'failure', 'last-run' => $now, 'trigger' => $this->runTrigger, 'error' => $job->getOutput()];
                 $this->pushFailedJob($job);
             }
         }
 
-        $saved_states = $this->getJobStates();
-        $saved_states->save(array_merge($saved_states->content(), $new_states));
+        $this->mergeJobStates($new_states);
+    }
+
+    /**
+     * Write job states into status.yaml, keeping the entries of every other job.
+     *
+     * A run reads status.yaml when it starts and saves when it ends. When one run takes longer
+     * than a minute, the next cron run starts before it saves, and merging into the copy read at
+     * the start dropped whatever the longer run had saved in between: an hourly job that ran at
+     * :00 was recorded as never having run. The file is re-read under a lock, so each run only
+     * replaces the entries of the jobs it ran.
+     *
+     * @param array<string,array> $states Job states keyed by job id
+     * @return void
+     */
+    private function mergeJobStates(array $states): void
+    {
+        $lock = @fopen($this->status_path . '/status.lock', 'c');
+        if ($lock) {
+            flock($lock, LOCK_EX);
+        }
+
+        try {
+            $file = $this->getJobStates();
+            $file->load();
+            $file->save(array_merge((array) $file->content(), $states));
+        } finally {
+            if ($lock) {
+                flock($lock, LOCK_UN);
+                fclose($lock);
+            }
+        }
     }
 
     /**
@@ -597,6 +936,19 @@ class Scheduler
     public static function isProcessAvailable(): bool
     {
         return function_exists('proc_open');
+    }
+
+    /**
+     * Whether this job can run in the current PHP process. A job that calls a PHP function,
+     * such as a backup or a cache purge, runs inside the request and always can. A command
+     * job needs proc_open.
+     *
+     * @param Job $job
+     * @return bool
+     */
+    public static function canRun(Job $job): bool
+    {
+        return is_callable($job->getCommand()) || static::isProcessAvailable();
     }
 
     /**
@@ -661,7 +1013,11 @@ class Scheduler
                 continue;
             }
 
-            $lastRun = $states[$job->getId()]['last-run'] ?? null;
+            $state = $states[$job->getId()] ?? [];
+
+            // A job somebody ran by hand proves nothing about whether the scheduler is being
+            // triggered on its own, so it counts as never having run here.
+            $lastRun = ($state['trigger'] ?? 'cron') === 'manual' ? null : ($state['last-run'] ?? null);
             if (null === $lastRun) {
                 return false;
             }
@@ -711,7 +1067,7 @@ class Scheduler
                 }
             }
 
-            return $_SERVER['USER'] ?? (get_current_user() ?: 'unknown');
+            return $_SERVER['USER'] ?? ((function_exists('get_current_user') ? get_current_user() : '') ?: 'unknown');
         }
 
         $process = new Process(['whoami']);
@@ -785,9 +1141,12 @@ class Scheduler
     {
         $this->logger = new Logger('scheduler');
         
-        // Single scheduler log file - all levels
+        // Single scheduler log file. Debug lines are held back until something at INFO or
+        // above is logged, so a run where nothing was due writes nothing, while a run that
+        // did work still gets its debug context. Cron fires every minute, so the file
+        // rotates by size like grav.log (#4355).
         $logFile = $locator->findResource('log://scheduler.log', true, true);
-        $this->logger->pushHandler(new StreamHandler($logFile, Logger::DEBUG));
+        $this->logger->pushHandler(new FingersCrossedHandler(new RotatingStreamHandler($logFile, Level::Debug), Level::Info, 0, true, false));
     }
     
     /**
@@ -857,9 +1216,15 @@ class Scheduler
      */
     private function queueJob(Job $job)
     {
-        $this->jobs[] = $job;
+        // Registering the same id twice -- two callers firing onSchedulerInitialized, say --
+        // must not give the job two entries and two runs. First registration wins.
+        foreach ($this->jobs as $existing) {
+            if ($existing->getId() === $job->getId()) {
+                return;
+            }
+        }
 
-        // Store jobs
+        $this->jobs[] = $job;
     }
 
     /**
@@ -1120,32 +1485,18 @@ class Scheduler
      */
     protected function saveJobState(Job $job): void
     {
-        $grav = Grav::instance();
-        $locator = $grav['locator'];
-        $statusFile = $locator->findResource('user-data://scheduler/status.yaml', true, true);
-        
-        $status = [];
-        if (file_exists($statusFile)) {
-            $status = Yaml::parseFile($statusFile) ?: [];
-        }
-        
-        // Update job status
-        $status[$job->getId()] = [
+        $state = [
             'state' => $job->isSuccessful() ? 'success' : 'failure',
             'last-run' => time(),
+            'trigger' => $this->runTrigger,
         ];
-        
+
         // Add error if job failed
         if (!$job->isSuccessful()) {
-            $output = $job->getOutput();
-            if ($output) {
-                $status[$job->getId()]['error'] = $output;
-            } else {
-                $status[$job->getId()]['error'] = null;
-            }
+            $state['error'] = $job->getOutput() ?: null;
         }
-        
-        file_put_contents($statusFile, Yaml::dump($status));
+
+        $this->mergeJobStates([$job->getId() => $state]);
     }
     
     /**
@@ -1171,6 +1522,18 @@ class Scheduler
         
         if (!empty($history)) {
             $filename = $this->historyPath . '/' . date('Y-m-d') . '.json';
+            // The first run of a day starts a new file, so that is when files older than
+            // `history.retention_days` are dropped (#4344).
+            if (!file_exists($filename)) {
+                $retention = (int) ($this->modernConfig['history']['retention_days'] ?? 30);
+                if ($retention > 0) {
+                    try {
+                        (new JobHistory($this->historyPath, $retention))->cleanOldHistory();
+                    } catch (\Throwable $e) {
+                        // Pruning is housekeeping; never let it cost the run its history.
+                    }
+                }
+            }
             $existing = file_exists($filename) ? json_decode(file_get_contents($filename), true) : [];
             $existing = array_merge($existing, $history);
             file_put_contents($filename, json_encode($existing, JSON_PRETTY_PRINT));
@@ -1184,12 +1547,39 @@ class Scheduler
      */
     protected function updateLastRun(): void
     {
+        // A run started by hand gets its own marker. It is worth showing -- "you last ran this
+        // yourself two minutes ago" is useful -- but it must not be mistaken for the scheduler
+        // being triggered automatically, and it must not overwrite the environment the real
+        // trigger last ran under.
+        if ($this->runTrigger === 'manual') {
+            file_put_contents($this->status_path . '/last_manual_run.txt', date('Y-m-d H:i:s'));
+
+            return;
+        }
+
         $lastRunFile = $this->status_path . '/last_run.txt';
         file_put_contents($lastRunFile, date('Y-m-d H:i:s'));
 
         // Remember which environment this run loaded its configuration from, so the admin can
         // tell when the cron runs under a different one than the site itself (#4248).
         file_put_contents($this->status_path . '/last_run_environment.txt', (string) Setup::$environment);
+    }
+
+    /**
+     * Timestamp of the last run somebody started by hand, from the admin or the command line.
+     *
+     * @return int|null
+     */
+    public function getLastManualRun(): ?int
+    {
+        $file = $this->status_path . '/last_manual_run.txt';
+        if (!is_file($file)) {
+            return null;
+        }
+
+        $stamp = strtotime(trim((string) file_get_contents($file)));
+
+        return $stamp ?: null;
     }
     
     /**
@@ -1212,10 +1602,16 @@ class Scheduler
         $enabledJobs = array_merge($background, $foreground);
         
         $now = new DateTime('now');
+        $states = (array) $this->getJobStates()->content();
+        $grace = (int) ($this->modernConfig['trigger_grace'] ?? 300);
         $dueJobs = 0;
-        
+
+        // Whether a job is due this very minute says nothing about health: a site pinged hourly
+        // reported "healthy" with jobs that never ran, and "warning" five minutes after every
+        // ping for a job set to run each minute. What matters is whether a job has missed a slot
+        // and is still waiting on it.
         foreach ($enabledJobs as $job) {
-            if ($job->isDue($now)) {
+            if ($this->isBehind($job, $now, $states, $grace)) {
                 $dueJobs++;
             }
         }
@@ -1239,13 +1635,9 @@ class Scheduler
             $health['last_run_age'] = $now->getTimestamp() - $lastRunTime->getTimestamp();
         }
         
-        // Determine status based on whether jobs are due
         if ($dueJobs > 0) {
-            // Jobs are due but haven't been run
-            if ($health['last_run_age'] === null || $health['last_run_age'] > 300) { // No run or older than 5 minutes
-                $health['status'] = 'warning';
-                $health['message'] = $dueJobs . ' job(s) are due to run';
-            }
+            $health['status'] = 'warning';
+            $health['message'] = $dueJobs . ' job(s) missed their scheduled run';
         } else {
             // No jobs are due - this is healthy
             $health['status'] = 'healthy';
@@ -1265,11 +1657,16 @@ class Scheduler
     /**
      * Process webhook trigger
      * 
+     * A webhook is rarely pinged on the exact minute, and often only every 5, 15 or 60 minutes,
+     * so it catches up on missed slots by default rather than running only the jobs due this
+     * minute. Pass self::RUN_DUE for the old behaviour.
+     *
      * @param string|null $token
      * @param string|null $jobId
+     * @param string $mode One of self::RUN_DUE, self::RUN_OVERDUE or self::RUN_ALL
      * @return array
      */
-    public function processWebhookTrigger($token = null, $jobId = null): array
+    public function processWebhookTrigger($token = null, $jobId = null, string $mode = self::RUN_OVERDUE): array
     {
         if (!$this->webhookEnabled) {
             return ['success' => false, 'message' => 'Webhook triggers are not enabled'];
@@ -1295,13 +1692,8 @@ class Scheduler
 
         if ($jobId) {
             // Force run specific job
-            $job = $this->getJob($jobId);
+            $job = $this->runJob($jobId);
             if ($job) {
-                $job->inForeground()->run();
-                $this->jobs_run[] = $job;
-                $this->saveJobStates();
-                $this->updateLastRun();
-                
                 return [
                     'success' => $job->isSuccessful(),
                     'message' => $job->isSuccessful() ? 'Job force-executed successfully' : 'Job execution failed',
@@ -1313,13 +1705,33 @@ class Scheduler
                 return ['success' => false, 'message' => 'Job not found: ' . $jobId];
             }
         } else {
-            // Run all due jobs
-            $this->run();
-            
+            $messages = [
+                self::RUN_DUE => 'Scheduler executed (due jobs only)',
+                self::RUN_OVERDUE => 'Scheduler executed (due and missed jobs)',
+                self::RUN_ALL => 'Scheduler executed (all jobs)',
+            ];
+            if (!isset($messages[$mode])) {
+                return ['success' => false, 'message' => "Unknown run mode '{$mode}'. Use 'due', 'overdue' or 'all'."];
+            }
+
+            $this->run(null, false, $mode);
+
+            // Report a failed job, as a forced run above and the admin's Run button do. A plain
+            // success: true hid a backup that failed every time behind an HTTP 200 (#4455).
+            $failed = [];
+            foreach ($this->jobs_run as $job) {
+                if (!$job->isSuccessful()) {
+                    $failed[] = $job->getId();
+                }
+            }
+
             return [
-                'success' => true,
-                'message' => 'Scheduler executed (due jobs only)',
+                'success' => !$failed,
+                'message' => $failed ? $messages[$mode] . ', ' . count($failed) . ' failed: ' . implode(', ', $failed) : $messages[$mode],
+                'mode' => $mode,
                 'jobs_run' => count($this->jobs_run),
+                'jobs_failed' => count($failed),
+                'failed_jobs' => $failed,
                 'timestamp' => date('c'),
             ];
         }
