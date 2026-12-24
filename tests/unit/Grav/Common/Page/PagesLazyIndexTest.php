@@ -358,6 +358,58 @@ class PagesLazyIndexTest extends \PHPUnit\Framework\TestCase
         );
     }
 
+    /**
+     * @dataProvider rejectedRowProvider
+     */
+    public function testRejectedPageRowRebuildsTheIndex(\Closure $change, \Closure $access): void
+    {
+        $this->request(true);
+
+        $files = array_diff(glob($this->scanDir() . '/index-*.sqlite') ?: [], $this->scanFilesBefore);
+        self::assertCount(1, $files);
+        $pdo = new \PDO('sqlite:' . reset($files));
+        $select = $pdo->prepare('SELECT payload FROM pages WHERE path = ?');
+        $path = $this->pagesDir . '/02.blog/post-05';
+        $select->execute([$path]);
+        $row = $select->fetchColumn();
+        $select->closeCursor();
+        self::assertStringStartsWith('v1|', $row);
+
+        $changed = $change($row);
+        self::assertNotSame($row, $changed);
+        if ($changed === null) {
+            $pdo->prepare('DELETE FROM pages WHERE path = ?')->execute([$path]);
+        } else {
+            $pdo->prepare('UPDATE pages SET payload = ? WHERE path = ?')->execute([$changed, $path]);
+        }
+        $pdo = $select = null;
+
+        $pages = $this->request(true);
+        self::assertSame('lazy', $pages->getIndexStats()['mode']);
+        self::assertSame('Post 05', $access($pages, $path)->title());
+    }
+
+    public static function rejectedRowProvider(): array
+    {
+        $modify = static fn(string $row) => str_replace('Post 05', 'Post 99', $row);
+        $unsign = static fn(string $row) => substr($modify($row), 68);
+        $point = static fn(Pages $pages, string $path) => $pages->get($path);
+        $batch = static function (Pages $pages, string $path) {
+            $pages->prefetch([$path]);
+
+            return $pages->get($path);
+        };
+        $all = static fn(Pages $pages, string $path) => $pages->instances()[$path];
+
+        return [
+            'modified, one page' => [$modify, $point],
+            'modified, batch' => [$modify, $batch],
+            'modified, all pages' => [$modify, $all],
+            'unsigned' => [$unsign, $point],
+            'missing' => [static fn(string $row) => null, $point],
+        ];
+    }
+
     public function testActivePageChecksDoNotLoadTheRouteMap(): void
     {
         $this->request(true);
