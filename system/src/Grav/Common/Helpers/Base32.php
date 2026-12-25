@@ -86,13 +86,25 @@ class Base32
      */
     public static function decode($base32)
     {
-        $bytes = [];
         $base32Len = strlen($base32);
         $base32LookupLen = count(self::$base32Lookup);
 
-        for ($i = $base32Len * 5 / 8 - 1; $i >= 0; --$i) {
-            $bytes[] = 0;
+        // Size the output from the characters that carry data only. Padding ("="),
+        // whitespace and other skipped characters would otherwise add NUL bytes.
+        $digits = 0;
+        for ($i = 0; $i < $base32Len; $i++) {
+            $lookup = ord($base32[$i]) - ord('0');
+            if ($lookup >= 0 && $lookup < $base32LookupLen && self::$base32Lookup[$lookup] !== 0xFF) {
+                $digits++;
+            }
         }
+
+        $byteCount = intdiv($digits * 5, 8);
+        if ($byteCount === 0) {
+            return '';
+        }
+
+        $bytes = array_fill(0, $byteCount, 0);
 
         for ($i = 0, $index = 0, $offset = 0; $i < $base32Len; $i++) {
             $lookup = ord($base32[$i]) - ord('0');
