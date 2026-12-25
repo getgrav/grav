@@ -24,6 +24,7 @@ use Grav\Common\Grav;
 use Grav\Common\Language\Language;
 use Grav\Common\Page\Interfaces\PageCollectionInterface;
 use Grav\Common\Page\Interfaces\PageInterface;
+use Grav\Common\Security;
 use Grav\Common\Taxonomy;
 use Grav\Common\Uri;
 use Grav\Common\Utils;
@@ -478,8 +479,8 @@ class Pages
             if ($instance === true && !array_key_exists($path, $this->instances)) {
                 $payloads ??= $this->index_store->readAll();
 
-                $page = isset($payloads[$path]) ? @unserialize($payloads[$path]) : null;
-                if ($page instanceof PageInterface) {
+                $page = $this->unserializeIndexedPage($payloads[$path] ?? null);
+                if ($page) {
                     $this->instances[$path] = $page;
                 }
                 // Missing rows fall through to get(), which rebuilds the index.
@@ -516,8 +517,8 @@ class Pages
         }
 
         foreach ($this->index_store->readMany($missing) as $path => $payload) {
-            $page = @unserialize($payload);
-            if ($page instanceof PageInterface) {
+            $page = $this->unserializeIndexedPage($payload);
+            if ($page) {
                 $this->instances[$path] = $page;
             }
         }
@@ -1222,8 +1223,8 @@ class Pages
     protected function loadIndexedPage(string $path): ?PageInterface
     {
         $payload = $this->index_store ? $this->index_store->read($path) : null;
-        $instance = is_string($payload) ? @unserialize($payload) : null;
-        if ($instance instanceof PageInterface) {
+        $instance = $this->unserializeIndexedPage($payload);
+        if ($instance) {
             return $instance;
         }
 
@@ -1234,6 +1235,11 @@ class Pages
             $debugger = $this->grav['debugger'];
             $debugger->addMessage(sprintf('Lazily indexed page %s is missing or broken, rebuilding pages..', $path), 'debug');
 
+            // Start from empty maps, as init() does: recurse() refuses a path the cached index already holds.
+            $this->instances = [];
+            $this->index = [];
+            $this->children = [];
+            $this->routes = [];
             $this->resetPages($this->getPagesPaths());
             $this->index_store_rebuilding = false;
 
@@ -2656,15 +2662,43 @@ class Pages
     /**
      * Serialize the in-memory page index for the per-page index store.
      *
+     * The store is a file in cache/ and its rows are unserialized into objects, so each
+     * payload is signed: v1|<hmac>|<serialized>.
+     *
      * @return \Generator<string,string>
      */
     protected function serializeIndex(): \Generator
     {
+        $key = Security::getNonceKey();
         foreach ($this->index as $path => $page) {
             if ($page instanceof PageInterface) {
-                yield $path => serialize($page);
+                $serialized = serialize($page);
+                yield $path => 'v1|' . hash_hmac('sha256', $serialized, $key) . '|' . $serialized;
             }
         }
+    }
+
+    /**
+     * Turn a signed payload from the per-page index store back into a page.
+     *
+     * @param string|null $payload
+     * @return PageInterface|null Null when the row is missing, unsigned or modified.
+     */
+    private function unserializeIndexedPage(?string $payload): ?PageInterface
+    {
+        // "v1|", 64 hex characters of HMAC, "|", then the serialized page.
+        if ($payload === null || !str_starts_with($payload, 'v1|') || ($payload[67] ?? '') !== '|') {
+            return null;
+        }
+
+        $serialized = substr($payload, 68);
+        if (!hash_equals(hash_hmac('sha256', $serialized, Security::getNonceKey()), substr($payload, 3, 64))) {
+            return null;
+        }
+
+        $page = @unserialize($serialized);
+
+        return $page instanceof PageInterface ? $page : null;
     }
 
     /**
