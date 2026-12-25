@@ -1,3 +1,9 @@
+# v2.2.49
+## 12/25/2026
+
+1. [](#bugfix)
+    * [security] Updated the bundled DOM sanitizer to 1.0.23, which no longer rewrites its output after the checks (text after an inert `data:` image URL could become attributes of an inline SVG's tag), and applies its CSS checks to presentation attributes such as `mask`, so `image-set()` and `url(http:host)` there can no longer load an external resource ([GHSA-gjmj-7h64-w464](https://github.com/rhukster/dom-sanitizer/security/advisories/GHSA-gjmj-7h64-w464), [GHSA-w3pf-w5h8-wg3f](https://github.com/rhukster/dom-sanitizer/security/advisories/GHSA-w3pf-w5h8-wg3f))
+
 # v2.2.48
 ## 12/21/2026
 

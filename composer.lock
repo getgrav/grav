@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "91c4570dd1637b5f82fad3da69e78cad",
+    "content-hash": "056eef7359bbaf0f86a5fc40d4f850ad",
     "packages": [
         {
             "name": "antoligy/dom-string-iterators",
@@ -2192,16 +2192,16 @@
         },
         {
             "name": "rhukster/dom-sanitizer",
-            "version": "1.0.22",
+            "version": "1.0.23",
             "source": {
                 "type": "git",
                 "url": "https://github.com/rhukster/dom-sanitizer.git",
-                "reference": "56e7f26f0932da7cb946d9d751c88200ff3e6eb0"
+                "reference": "06a96cbb1068391b94dbd63980413d69092bf0d2"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/rhukster/dom-sanitizer/zipball/56e7f26f0932da7cb946d9d751c88200ff3e6eb0",
-                "reference": "56e7f26f0932da7cb946d9d751c88200ff3e6eb0",
+                "url": "https://api.github.com/repos/rhukster/dom-sanitizer/zipball/06a96cbb1068391b94dbd63980413d69092bf0d2",
+                "reference": "06a96cbb1068391b94dbd63980413d69092bf0d2",
                 "shasum": ""
             },
             "require": {
@@ -2231,10 +2231,10 @@
             "description": "A simple but effective DOM/SVG/MathML Sanitizer for PHP 7.4+",
             "support": {
                 "issues": "https://github.com/rhukster/dom-sanitizer/issues",
-                "source": "https://github.com/rhukster/dom-sanitizer/tree/1.0.22"
+                "source": "https://github.com/rhukster/dom-sanitizer/tree/1.0.23"
             },
-            "time": "2026-12-21T17:22:44+00:00",
-            "published-time": "2026-12-21T17:30:05+00:00"
+            "time": "2026-12-25T14:03:47+00:00",
+            "published-time": "2026-12-25T14:08:46+00:00"
         },
         {
             "name": "rockettheme/toolbox",
