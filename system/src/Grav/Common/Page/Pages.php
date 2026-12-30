@@ -1235,6 +1235,10 @@ class Pages
             $debugger = $this->grav['debugger'];
             $debugger->addMessage(sprintf('Lazily indexed page %s is missing or broken, rebuilding pages..', $path), 'debug');
 
+            // Pages added with addPage() during this request are objects in the index; no scan finds them.
+            $added = array_filter($this->index, static fn($page) => $page instanceof PageInterface);
+            $routes = $this->routes;
+
             // Start from empty maps, as init() does: recurse() refuses a path the cached index already holds.
             $this->instances = [];
             $this->index = [];
@@ -1242,6 +1246,19 @@ class Pages
             $this->routes = [];
             $this->resetPages($this->getPagesPaths());
             $this->index_store_rebuilding = false;
+
+            $added = array_diff_key($added, $this->index);
+            foreach ($added as $added_path => $page) {
+                $this->index[$added_path] = $page;
+                $this->instances[$added_path] = $page;
+                $parent = $page->parent();
+                if ($parent) {
+                    $this->children[$parent->path() ?? ''][$added_path] = ['slug' => $page->slug()];
+                }
+            }
+            if ($added) {
+                $this->routes = array_replace($this->routes, array_intersect($routes, array_map('strval', array_keys($added))));
+            }
 
             $instance = $this->index[$path] ?? null;
             if ($instance instanceof PageInterface) {

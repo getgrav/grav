@@ -6,8 +6,10 @@ use Grav\Common\Grav;
 use Grav\Common\Language\Language;
 use Grav\Common\Page\Collection;
 use Grav\Common\Page\Interfaces\PageInterface;
+use Grav\Common\Page\Page;
 use Grav\Common\Page\PageIndexStore;
 use Grav\Common\Page\Pages;
+use Grav\Common\Security;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
 
 /**
@@ -426,9 +428,7 @@ class PagesLazyIndexTest extends \PHPUnit\Framework\TestCase
     {
         $this->request(true);
 
-        $files = array_diff(glob($this->scanDir() . '/index-*.sqlite') ?: [], $this->scanFilesBefore);
-        self::assertCount(1, $files);
-        $pdo = new \PDO('sqlite:' . reset($files));
+        $pdo = new \PDO('sqlite:' . $this->storeFile());
         $select = $pdo->prepare('SELECT payload FROM pages WHERE path = ?');
         $path = $this->pagesDir . '/02.blog/post-05';
         $select->execute([$path]);
@@ -469,6 +469,66 @@ class PagesLazyIndexTest extends \PHPUnit\Framework\TestCase
             'unsigned' => [$unsign, $point],
             'missing' => [static fn(string $row) => null, $point],
         ];
+    }
+
+    public function testRebuildKeepsPagesAddedDuringTheRequest(): void
+    {
+        $this->request(true);
+        $pages = $this->request(true);
+
+        $page = new Page();
+        $page->path($this->root . '/virtual');
+        $page->slug('virtual');
+        $pages->addPage($page, '/virtual');
+        self::assertSame($page, $pages->find('/virtual'));
+
+        $pdo = new \PDO('sqlite:' . $this->storeFile());
+        $pdo->exec("DELETE FROM pages WHERE path LIKE '%/post-05'");
+        $pdo = null;
+
+        self::assertSame('Post 05', $pages->get($this->pagesDir . '/02.blog/post-05')->title());
+        self::assertSame($page, $pages->find('/virtual'));
+        self::assertNotNull($pages->find('/blog'));
+
+        // It belongs to that request only, not to the index the rebuild saved.
+        $pages = $this->request(true);
+        self::assertSame('lazy', $pages->getIndexStats()['mode']);
+        self::assertNull($pages->find('/virtual'));
+    }
+
+    public function testChangedNonceKeyRebuildsTheIndexBeforeItIsUsed(): void
+    {
+        $this->request(true);
+        $file = $this->storeFile();
+        $built = fileinode($file);
+
+        $key = new \ReflectionProperty(Security::class, 'nonceKey');
+        $previous = $key->getValue();
+        $key->setValue(null, str_repeat('b', 64));
+        try {
+            $pages = $this->request(true);
+            clearstatcache();
+            $rebuilt = fileinode($file);
+            self::assertNotSame($built, $rebuilt);
+            self::assertSame('Post 05', $pages->get($this->pagesDir . '/02.blog/post-05')->title());
+
+            // Only once: the next request reads what that one stored.
+            $pages = $this->request(true);
+            self::assertSame(0, $pages->getIndexStats()['hydrated']);
+            self::assertSame('Post 05', $pages->get($this->pagesDir . '/02.blog/post-05')->title());
+            clearstatcache();
+            self::assertSame($rebuilt, fileinode($file));
+        } finally {
+            $key->setValue(null, $previous);
+        }
+    }
+
+    private function storeFile(): string
+    {
+        $files = array_diff(glob($this->scanDir() . '/index-*.sqlite') ?: [], $this->scanFilesBefore);
+        self::assertCount(1, $files);
+
+        return reset($files);
     }
 
     public function testActivePageChecksDoNotLoadTheRouteMap(): void
