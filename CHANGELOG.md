@@ -4,6 +4,7 @@
 1. [](#bugfix)
     * [security] Updated the bundled DOM sanitizer to 1.0.24, which no longer rewrites its output after the checks (text after an inert `data:` image URL could become attributes of an inline SVG's tag), and applies its CSS checks to presentation attributes such as `mask`, so `image-set()` and `url(http:host)` there can no longer load an external resource ([GHSA-gjmj-7h64-w464](https://github.com/rhukster/dom-sanitizer/security/advisories/GHSA-gjmj-7h64-w464), [GHSA-w3pf-w5h8-wg3f](https://github.com/rhukster/dom-sanitizer/security/advisories/GHSA-w3pf-w5h8-wg3f))
     * [security] The same DOM sanitizer update removes SVG elements whose namespace declarations are not written escaped, which on servers with an older libxml2 could run script when an uploaded SVG was inlined in a page, for example with `svg_image()` ([GHSA-v56f-mw87-w87w](https://github.com/rhukster/dom-sanitizer/security/advisories/GHSA-v56f-mw87-w87w))
+    * [security] Updated all bundled Composer libraries to their latest compatible releases, including Symfony 7.4.28, `guzzlehttp/psr7` 2.13.9 and `league/html-to-markdown` 5.2.11 for their security fixes. The ones that touch Grav are slow parsing of crafted YAML, slow Markdown conversion of deeply nested pages, and proxy credentials that `system.http.method: fopen` could send to the remote server
 
 # v2.2.48
 ## 12/21/2026
