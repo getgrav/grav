@@ -187,6 +187,103 @@ class GfmFeaturesTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
+     * A marker inside of a URL or an address (`_`, `=`, `&`, `:`, `~`, ...) doesn't cut the link.
+     *
+     * @dataProvider providerAutolinkWithMarkers
+     */
+    public function testAutolinkKeepsMarkers(string $markdown, string $html): void
+    {
+        self::assertSame('<p>' . $html . '</p>', $this->parser()->text($markdown));
+    }
+
+    public static function providerAutolinkWithMarkers(): array
+    {
+        return [
+            'address with an underscore' => [
+                'Mail first_last@example.com today',
+                'Mail <a href="mailto:first_last@example.com">first_last@example.com</a> today',
+            ],
+            'address with an escaped underscore' => [
+                'first\_last@example.com',
+                '<a href="mailto:first_last@example.com">first_last@example.com</a>',
+            ],
+            'address in strong text' => [
+                '**first_last@example.com**',
+                '<strong><a href="mailto:first_last@example.com">first_last@example.com</a></strong>',
+            ],
+            'address between underscores' => [
+                '_first_last@example.com_',
+                '_<a href="mailto:first_last@example.com">first_last@example.com</a>_',
+            ],
+            'address at the end of a sentence' => [
+                'a.b-c_d@a.b.',
+                '<a href="mailto:a.b-c_d@a.b">a.b-c_d@a.b</a>.',
+            ],
+            'no address with a hyphen at the end' => ['a.b-c_d@a.b-', 'a.b-c_d@a.b-'],
+            'two addresses in one word' => [
+                'a_b@example.com,c_d@example.com',
+                '<a href="mailto:a_b@example.com">a_b@example.com</a>,<a href="mailto:c_d@example.com">c_d@example.com</a>',
+            ],
+            'punctuation and a paren after a URL' => [
+                '(see www.example.com/a_b!)',
+                '(see <a href="http://www.example.com/a_b">www.example.com/a_b</a>!)',
+            ],
+            'underscores in a path' => [
+                '(see www.example.com/a_b_c.html)',
+                '(see <a href="http://www.example.com/a_b_c.html">www.example.com/a_b_c.html</a>)',
+            ],
+            'port and home directory' => [
+                'www.example.com:8080/~joe/',
+                '<a href="http://www.example.com:8080/~joe/">www.example.com:8080/~joe/</a>',
+            ],
+            'query string' => [
+                'www.example.com/?a=1&b=2&amp;c=3.',
+                '<a href="http://www.example.com/?a=1&amp;b=2&amp;c=3">www.example.com/?a=1&amp;b=2&amp;c=3</a>.',
+            ],
+            'entity after a URL' => [
+                'www.example.com/&nbsp;| www.example.com/a_b&hellip;',
+                '<a href="http://www.example.com/">www.example.com/</a>&nbsp;| <a href="http://www.example.com/a_b">www.example.com/a_b</a>&hellip;',
+            ],
+            'quoted URL' => [
+                '"www.example.com/a_b"',
+                '&quot;<a href="http://www.example.com/a_b">www.example.com/a_b</a>&quot;',
+            ],
+            'emphasis next to a URL' => [
+                'www.example.com/a_b *c* ==d==',
+                '<a href="http://www.example.com/a_b">www.example.com/a_b</a> <em>c</em> <mark>d</mark>',
+            ],
+            'handle' => ['@first_last@example.social', '@first_last@example.social'],
+            'code' => ['`first_last@example.com`', '<code>first_last@example.com</code>'],
+        ];
+    }
+
+    /**
+     * The text of a raw HTML link is not linked again, just like the one of a Markdown link.
+     *
+     * @dataProvider providerRawLink
+     */
+    public function testRawLinkNotDoubleLinked(string $markdown, ?string $html = null): void
+    {
+        self::assertSame('<p>' . ($html ?? $markdown) . '</p>', $this->parser()->text($markdown));
+    }
+
+    public static function providerRawLink(): array
+    {
+        $mail = '<a href="mailto:info@example.com">info@example.com</a>';
+
+        return [
+            'address' => ['Mail <a class="button" href="mailto:info@example.com">info@example.com</a>'],
+            'URL' => ['<a href="https://www.example.com/shop" target="_blank">www.example.com</a>'],
+            'Markdown in the text' => [
+                '<a href="/contact">**info@example.com** or a_b@example.com</a>',
+                '<a href="/contact"><strong>info@example.com</strong> or a_b@example.com</a>',
+            ],
+            'address after the link' => ['<a href="/contact">Contact</a> info@example.com', '<a href="/contact">Contact</a> ' . $mail],
+            'anchor without a target' => ['<a name="top"></a>info@example.com', '<a name="top"></a>' . $mail],
+        ];
+    }
+
+    /**
      * Autolinks can be disabled via config.
      */
     public function testAutolinksCanBeDisabled(): void
