@@ -252,6 +252,32 @@ class GfmFeaturesTest extends \PHPUnit\Framework\TestCase
                 'www.example.com/a_b *c* ==d==',
                 '<a href="http://www.example.com/a_b">www.example.com/a_b</a> <em>c</em> <mark>d</mark>',
             ],
+            'escaped underscores in a path' => [
+                'www.example.com/\_\_init\_\_.py',
+                '<a href="http://www.example.com/__init__.py">www.example.com/__init__.py</a>',
+            ],
+            'escaped asterisks around a URL' => [
+                '\*www.example.com/a\*',
+                '*<a href="http://www.example.com/a">www.example.com/a</a>*',
+            ],
+            'escaped brackets around a URL' => [
+                '\[www.example.com/a\]',
+                '[<a href="http://www.example.com/a">www.example.com/a</a>]',
+            ],
+            'escaped parens around a URL' => [
+                '\(www.example.com/a_b\)',
+                '(<a href="http://www.example.com/a_b">www.example.com/a_b</a>)',
+            ],
+            'escaped full stop after a URL' => [
+                'www.example.com/a\. Next',
+                '<a href="http://www.example.com/a">www.example.com/a</a>. Next',
+            ],
+            'emphasis after a slash' => [
+                'Mail/_info@example.com_',
+                'Mail/<em><a href="mailto:info@example.com">info@example.com</a></em>',
+            ],
+            'path with an address' => ['path/first_last@example.com', 'path/first_last@example.com'],
+            'handle with an underscore in front' => ['@_first_last@example.social', '@_first_last@example.social'],
             'handle' => ['@first_last@example.social', '@first_last@example.social'],
             'code' => ['`first_last@example.com`', '<code>first_last@example.com</code>'],
         ];

@@ -57,12 +57,13 @@ trait ParsedownGravTrait
      *
      * A URL ends at an entity, as `&nbsp;` or `&gt;` after it isn't a part of it. Only `&amp;` between
      * two parameters is.
-     * A backslash escape belongs to it: many editors write `first\_last@example.com`.
+     * A backslash escape belongs to it: many editors write `first\_last@example.com`. The ones for a
+     * bracket or a backslash don't, so `\[www.example.com/a\]` is a URL in brackets.
      *
      * @var string
      */
     protected $autolink_regex = '~(?<![\w@./])(?:'
-        . 'www\.[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#](?:[^\s<>"`\[\\\\&]++|&amp;(?=[\w%])|&(?!\#?\w+;)|\\\\[!-/:-@\[-`{-\~])*)?'
+        . 'www\.[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#](?:[^\s<>"`\[\\\\&]++|&amp;(?=[\w%])|&(?!\#?\w+;)|\\\\[!#-/:;=?@^_{-\~])*)?'
         . '|(?:[\w.+-]++|\\\\_)++@[\w-]+(?:\.[a-z0-9][\w-]*)+(?<![_-])(?!-|(?:\.|_*)[a-z0-9])'
         . ')~i';
     /** @var bool True while rendering inside a link label, so the extended autolink stands down (see line()). */
@@ -617,7 +618,7 @@ trait ParsedownGravTrait
             if ($offset >= $before) {
                 // `(www.example.com/a_b!)`: the punctuation in front of a trimmed paren goes as well.
                 [$link] = $this->trimAutolinkTrailing($token);
-                $link = rtrim($link, '?!.,:*_~');
+                $link = rtrim($link, '?!.,:*_~\\');
 
                 return [
                     'position' => $marker - $before + $position,
@@ -628,8 +629,9 @@ trait ParsedownGravTrait
         }
 
         // `@first_last@example.social` is a handle, not an address. It stays text up to the second `@`,
-        // or unmarkedText() would get `last@example.social` on its own and link it.
-        if (preg_match('~[@/][\w.+-]*$~D', substr($word, 0, $before))
+        // or unmarkedText() would get `last@example.social` on its own and link it. The same goes for
+        // `path/first_last@example.com`, but not for `/_first@example.com_`, which is emphasis.
+        if (preg_match('~(?:@[\w.+-]*|/[\w.+-]+)$~D', substr($word, 0, $before))
             && preg_match('~^_[\w.+-]*@~', substr($word, $before), $matches)) {
             return ['extent' => strlen($matches[0]), 'markup' => $matches[0]];
         }
@@ -798,11 +800,18 @@ trait ParsedownGravTrait
     {
         // Find the cut point first and cut once: peeling one character per pass
         // re-copies (and re-counts) the whole token, quadratic on a long run.
-        $linked = rtrim($token, '?!.,:*_~');
+        // A backslash at the end belongs to a cut character, as in `\*www.example.com/a\*`.
+        $linked = rtrim($token, '?!.,:*_~\\');
         $unbalanced = substr_count($linked, ')') - substr_count($linked, '(');
         if ($unbalanced > 0) {
-            $closing = strlen($linked) - strlen(rtrim($linked, ')'));
-            $linked = substr($linked, 0, strlen($linked) - min($unbalanced, $closing));
+            $end = strlen($linked);
+            while ($unbalanced-- > 0 && $end > 0 && $linked[$end - 1] === ')') {
+                $end--;
+                if ($end > 0 && $linked[$end - 1] === '\\') {
+                    $end--;
+                }
+            }
+            $linked = substr($linked, 0, $end);
         }
 
         return [$linked, substr($token, strlen($linked))];
