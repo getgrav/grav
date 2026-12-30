@@ -199,11 +199,12 @@ class Cron
 
         // week
         if ($type === self::TYPE_WEEK) {
-            $dow = $this->getCronDaysOfWeek();
+            // Sunday can be written as both 0 and 7: name it once when both are there
+            $days = in_array(0, $this->dow, true) ? array_values(array_diff($this->dow, [7])) : $this->dow;
+            $dow = $this->arrayToCron($days);
             foreach ($texts['weekdays'] as $i => $wd) {
                 $dow = str_replace((string) ($i + 1), $wd, $dow);
             }
-            // Sunday can be written as both 0 and 7
             $dow = str_replace('0', $texts['weekdays'][6], $dow);
             $elements[] = sprintf($texts['text_dow'], $dow);
         }
@@ -410,7 +411,11 @@ class Cron
      */
     public function setDaysOfWeek($dow)
     {
-        $this->dow = $this->cronToArray(str_ireplace(self::WEEKDAY_NAMES, array_keys(self::WEEKDAY_NAMES), $dow), 0, 7);
+        $dow = str_ireplace(self::WEEKDAY_NAMES, array_keys(self::WEEKDAY_NAMES), $dow);
+        // A range can start on Sunday as 7 (7-2, SUN-TUE) or end on it as 0 (5-0)
+        $dow = preg_replace(['/\b7-(?=[0-6]\b)/', '/\b([1-6])-0\b/'], ['0-', '$1-7'], $dow);
+
+        $this->dow = $this->cronToArray($dow, 0, 7);
 
         return $this;
     }
@@ -545,7 +550,7 @@ class Cron
         } elseif ($string !== '*') {
             while ($string !== '') {
                 // test "*/n" expression
-                if (preg_match('/^\*\/([0-9]+),?/', $string, $m)) {
+                if (preg_match('/^\*\/([0-9]+),?/', $string, $m) && (int)$m[1] > 0) {
                     for ($i = max(0, $min); $i <= min(59, $max); $i += $m[1]) {
                         $array[] = (int)$i;
                     }
@@ -553,7 +558,7 @@ class Cron
                     continue;
                 }
                 // test "a-b/n" expression
-                if (preg_match('/^([0-9]+)-([0-9]+)\/([0-9]+),?/', $string, $m)) {
+                if (preg_match('/^([0-9]+)-([0-9]+)\/([0-9]+),?/', $string, $m) && (int)$m[3] > 0) {
                     for ($i = max($m[1], $min); $i <= min($m[2], $max); $i += $m[3]) {
                         $array[] = (int)$i;
                     }
