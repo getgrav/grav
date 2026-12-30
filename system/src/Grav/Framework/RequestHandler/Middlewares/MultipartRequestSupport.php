@@ -47,22 +47,19 @@ class MultipartRequestSupport implements MiddlewareInterface
             return $handler->handle($request->withParsedBody([])->withUploadedFiles([]));
         }
 
-        $parts = explode("--{$boundary}", $request->getBody()->getContents());
+        $contents = $this->readBody($request);
+        if ($contents === null) {
+            return $this->tooLarge(sprintf('The multipart body is larger than the %s allowed.', ini_get('post_max_size')));
+        }
+
+        $parts = explode("--{$boundary}", $contents);
+        unset($contents);
         $parts = array_slice($parts, 1, count($parts) - 2);
 
         // Field and file names become array keys, so refuse more parts than PHP accepts in a POST.
         $max = $this->getMaxParts();
         if (count($parts) > $max) {
-            $body = json_encode([
-                'status' => 413,
-                'title' => 'Payload Too Large',
-                'detail' => sprintf('The multipart body has more than the %d parts allowed.', $max),
-            ]);
-
-            return new Response(413, [
-                'Content-Type' => 'application/problem+json',
-                'Cache-Control' => 'no-store, max-age=0',
-            ], (string) $body);
+            return $this->tooLarge(sprintf('The multipart body has more than the %d parts allowed.', $max));
         }
 
         $params = [];
@@ -72,6 +69,51 @@ class MultipartRequestSupport implements MiddlewareInterface
         }
 
         return $handler->handle($request->withParsedBody($params)->withUploadedFiles($files));
+    }
+
+    /**
+     * Read the request body, up to the size PHP accepts in a POST (`post_max_size`, which PHP itself applies to POST only).
+     *
+     * @param ServerRequestInterface $request
+     * @return string|null Null if the body is larger.
+     */
+    protected function readBody(ServerRequestInterface $request): ?string
+    {
+        $body = $request->getBody();
+        $max = ini_parse_quantity((string) ini_get('post_max_size'));
+        if ($max <= 0) {
+            return $body->getContents();
+        }
+
+        // Refused without reading the body from the client.
+        if ((int) $request->getHeaderLine('Content-Length') > $max) {
+            return null;
+        }
+
+        // The length may be missing, as in a chunked request.
+        $contents = '';
+        while (!$body->eof()) {
+            $contents .= $body->read(1048576);
+            if (strlen($contents) > $max) {
+                return null;
+            }
+        }
+
+        return $contents;
+    }
+
+    /**
+     * @param string $detail
+     * @return ResponseInterface
+     */
+    protected function tooLarge(string $detail): ResponseInterface
+    {
+        $body = json_encode(['status' => 413, 'title' => 'Payload Too Large', 'detail' => $detail]);
+
+        return new Response(413, [
+            'Content-Type' => 'application/problem+json',
+            'Cache-Control' => 'no-store, max-age=0',
+        ], (string) $body);
     }
 
     /**

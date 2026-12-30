@@ -3,6 +3,7 @@
 use Grav\Framework\Psr7\Response;
 use Grav\Framework\RequestHandler\Middlewares\MultipartRequestSupport;
 use Nyholm\Psr7\ServerRequest;
+use Nyholm\Psr7\Stream;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
@@ -105,6 +106,36 @@ class MultipartRequestSupportTest extends \PHPUnit\Framework\TestCase
         self::assertNull($request);
         self::assertSame(413, $response->getStatusCode());
         self::assertSame('application/problem+json', $response->getHeaderLine('Content-Type'));
+    }
+
+    public function testBodyLargerThanAPostMayBeIsRefused(): void
+    {
+        $max = ini_parse_quantity((string) ini_get('post_max_size'));
+        if ($max <= 0 || $max > 64 * 1048576) {
+            self::markTestSkipped('Needs a post_max_size of at most 64M.');
+        }
+
+        $head = "--b\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n";
+        $tail = "\r\n--b--\r\n";
+        $value = str_repeat('a', $max - strlen($head . $tail));
+
+        $request = $this->process($head . $value . $tail, 'multipart/form-data; boundary=b', $response);
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame(strlen($value), strlen($request->getParsedBody()['title']));
+
+        // Counted while reading: these requests have no Content-Length.
+        $request = $this->process($head . $value . 'a' . $tail, 'multipart/form-data; boundary=b', $response);
+        self::assertNull($request);
+        self::assertSame(413, $response->getStatusCode());
+        self::assertSame('application/problem+json', $response->getHeaderLine('Content-Type'));
+
+        // A declared length is enough to refuse the body unread.
+        $body = Stream::create($head . 'a' . $tail);
+        $request = new ServerRequest('PUT', '/', ['Content-Type' => 'multipart/form-data; boundary=b', 'Content-Length' => (string) ($max + 1)], $body);
+        $handler = $this->createMock(RequestHandlerInterface::class);
+        $handler->expects(self::never())->method('handle');
+        self::assertSame(413, (new MultipartRequestSupport())->process($request, $handler)->getStatusCode());
+        self::assertSame(0, $body->tell());
     }
 
     public function testBoundaryLengthIsLimitedToRfc2046(): void
