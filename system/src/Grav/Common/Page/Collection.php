@@ -458,7 +458,7 @@ class Collection extends Iterator implements PageCollectionInterface
     }
 
     /**
-     * Filter items by a structural flag (visible, routable, published, module)
+     * Filter items by a structural flag (visible, routable, published, module, page)
      * recorded in the children index at build time.
      *
      * Items carrying the stored flag are filtered without hydrating the page -
@@ -526,6 +526,7 @@ class Collection extends Iterator implements PageCollectionInterface
             'routable' => $page->routable(),
             'published' => $page->published(),
             'module' => $page->isModule(),
+            'page' => $page->isPage(),
             default => false,
         };
     }
@@ -602,10 +603,11 @@ class Collection extends Iterator implements PageCollectionInterface
      */
     public function translated()
     {
-        // Without multi-language support every page is trivially translated, so
-        // there is nothing to filter out and no need to load any page.
+        // Without multi-language support every page is translated, but a folder
+        // without a page file is not a page. The index knows which is which, so
+        // there is no need to load any page.
         if (!Grav::instance()['language']->enabled()) {
-            return $this;
+            return $this->filterByPageFlag('page', true);
         }
 
         $published = [];
@@ -630,12 +632,10 @@ class Collection extends Iterator implements PageCollectionInterface
      */
     public function nonTranslated()
     {
-        // Without multi-language support no page is untranslated, so the result
-        // is always empty and no page needs to be loaded.
+        // Without multi-language support only the folders without a page file
+        // are left, see translated().
         if (!Grav::instance()['language']->enabled()) {
-            $this->items = [];
-
-            return $this;
+            return $this->filterByPageFlag('page', false);
         }
 
         $published = [];
