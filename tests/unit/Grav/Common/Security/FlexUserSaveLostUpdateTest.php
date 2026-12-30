@@ -442,6 +442,66 @@ class FlexUserSaveLostUpdateTest extends \PHPUnit\Framework\TestCase
         self::assertTrue($sessionUser->authorize('api.pages.write'));
     }
 
+    /** A new account records when it was created, so it isn't taken for an earlier one with the same username. */
+    public function testNewAccountRecordsWhenItWasCreated(): void
+    {
+        file_put_contents($this->path, "state: enabled\nfullname: First\naccess:\n  site:\n    login: true\n");
+
+        /** @var UserObject $sessionUser */
+        $sessionUser = unserialize(serialize($this->load()));
+        $sessionUser->authenticated = true;
+        $sessionUser->authorized = true;
+
+        $this->load()->delete();
+        $before = time();
+        $this->create(['access' => ['admin' => ['super' => true]]]);
+        self::assertGreaterThanOrEqual($before, $this->stored()['created'] ?? 0);
+
+        $this->startSessionWith($sessionUser);
+
+        self::assertSame('disabled', $sessionUser->get('state'));
+        self::assertFalse($sessionUser->authorize('admin.super'));
+    }
+
+    /** The successor was stored without the time it was created (written by hand, or by an older version). */
+    public function testSessionIsNotASessionOfASuccessorWithoutCreated(): void
+    {
+        $this->create(['created' => 1700000000]);
+
+        /** @var UserObject $sessionUser */
+        $sessionUser = unserialize(serialize($this->load()));
+        $sessionUser->authenticated = true;
+        $sessionUser->authorized = true;
+
+        $this->load()->delete();
+        file_put_contents($this->path, "state: enabled\nfullname: Second\naccess:\n  admin:\n    super: true\n");
+
+        $this->startSessionWith($sessionUser);
+
+        self::assertSame('disabled', $sessionUser->get('state'));
+        self::assertFalse($sessionUser->authorize('admin.super'));
+    }
+
+    /** An account stored without the time it was created is saved without it, and its sessions stay signed in. */
+    public function testStoredAccountWithoutCreatedIsLeftAlone(): void
+    {
+        file_put_contents($this->path, "state: enabled\nemail: editor@example.com\nfullname: First\naccess:\n  site:\n    login: true\n");
+
+        /** @var UserObject $sessionUser */
+        $sessionUser = unserialize(serialize($this->load()));
+        $sessionUser->authenticated = true;
+        $sessionUser->authorized = true;
+
+        $this->load()->update(['fullname' => 'Edited'])->save();
+        self::assertSame('Edited', $this->stored()['fullname']);
+        self::assertArrayNotHasKey('created', $this->stored());
+
+        $this->startSessionWith($sessionUser);
+
+        self::assertSame('enabled', $sessionUser->get('state'));
+        self::assertTrue($sessionUser->authorize('site.login'));
+    }
+
     /** A passkey removed from the stored account is removed from the session's copy too, so a save can't restore it. */
     public function testSessionStartRefreshesPasskeysFromTheStoredAccount(): void
     {

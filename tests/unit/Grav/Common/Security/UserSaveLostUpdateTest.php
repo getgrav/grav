@@ -241,6 +241,74 @@ class UserSaveLostUpdateTest extends \PHPUnit\Framework\TestCase
         self::assertTrue($sessionUser->authorize('api.pages.write'));
     }
 
+    /** A new account records when it was created, so it isn't taken for an earlier one with the same username. */
+    public function testNewAccountRecordsWhenItWasCreated(): void
+    {
+        file_put_contents($this->path, "state: enabled\nfullname: First\naccess:\n  site:\n    login: true\n");
+        CompiledYamlFile::instance($this->path)->free();
+
+        /** @var User $sessionUser */
+        $sessionUser = unserialize(serialize($this->load()));
+        $sessionUser->file()->free();
+        $sessionUser->authenticated = true;
+        $sessionUser->authorized = true;
+
+        unlink($this->path);
+        CompiledYamlFile::instance($this->path)->free();
+        $before = time();
+        $this->load()->update(self::ACCOUNT)->set('access', ['admin' => ['super' => true]])->save();
+        CompiledYamlFile::instance($this->path)->free();
+        self::assertGreaterThanOrEqual($before, $this->stored()['created'] ?? 0);
+
+        $this->startSessionWith($sessionUser);
+
+        self::assertSame('disabled', $sessionUser->get('state'));
+        self::assertFalse($sessionUser->authorize('admin.super'));
+    }
+
+    /** The successor was stored without the time it was created (written by hand, or by an older version). */
+    public function testSessionIsNotASessionOfASuccessorWithoutCreated(): void
+    {
+        $this->load()->update(self::ACCOUNT + ['created' => 1700000000])->save();
+
+        /** @var User $sessionUser */
+        $sessionUser = unserialize(serialize($this->load()));
+        $sessionUser->file()->free();
+        $sessionUser->authenticated = true;
+        $sessionUser->authorized = true;
+
+        file_put_contents($this->path, "state: enabled\nfullname: Second\naccess:\n  admin:\n    super: true\n");
+        CompiledYamlFile::instance($this->path)->free();
+
+        $this->startSessionWith($sessionUser);
+
+        self::assertSame('disabled', $sessionUser->get('state'));
+        self::assertFalse($sessionUser->authorize('admin.super'));
+    }
+
+    /** An account stored without the time it was created is saved without it, and its sessions stay signed in. */
+    public function testStoredAccountWithoutCreatedIsLeftAlone(): void
+    {
+        file_put_contents($this->path, "state: enabled\nfullname: First\naccess:\n  site:\n    login: true\n");
+        CompiledYamlFile::instance($this->path)->free();
+
+        /** @var User $sessionUser */
+        $sessionUser = unserialize(serialize($this->load()));
+        $sessionUser->file()->free();
+        $sessionUser->authenticated = true;
+        $sessionUser->authorized = true;
+
+        $this->load()->update(['fullname' => 'Edited'])->save();
+        CompiledYamlFile::instance($this->path)->free();
+        self::assertSame('Edited', $this->stored()['fullname']);
+        self::assertArrayNotHasKey('created', $this->stored());
+
+        $this->startSessionWith($sessionUser);
+
+        self::assertSame('enabled', $sessionUser->get('state'));
+        self::assertTrue($sessionUser->authorize('site.login'));
+    }
+
     /** A passkey removed from the stored account is removed from the session's copy too, so a save can't restore it. */
     public function testSessionStartRefreshesPasskeysFromTheStoredAccount(): void
     {
