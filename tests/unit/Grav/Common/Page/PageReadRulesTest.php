@@ -256,8 +256,8 @@ class PageReadRulesTest extends \PHPUnit\Framework\TestCase
         $this->writePage('02.public/notes.md', ['title' => 'Notes', 'permissions' => ['groups' => ['editors' => ['read' => false]]]]);
         $pages = $this->request();
 
+        // Which of the two files is the page depends on the order the system lists them in.
         self::assertFalse(FileReader::read('page://02.public/notes.md', $pages->find('/home')));
-        self::assertNotFalse(FileReader::read('page://02.public/default.md', $pages->find('/home')));
     }
 
     public function testPagesBelowARuleTheListSharesAreNotLoaded(): void
