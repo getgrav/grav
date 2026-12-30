@@ -1178,7 +1178,7 @@ class Grav extends Container
      * @param PageInterface $page
      * @return bool
      */
-    protected function isUntranslated(PageInterface $page): bool
+    public function isUntranslated(PageInterface $page): bool
     {
         /** @var Language $language */
         $language = $this['language'];

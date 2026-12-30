@@ -11,6 +11,7 @@
     * Automatic Markdown links keep the whole address or URL when it has a Markdown character in it, so `first_last@example.com` and `www.example.com/some_page?a=1&b=2` link to the right place, and the text of an HTML `<a href>` link no longer gets a second link inside it. Thanks [@Claniel](https://github.com/Claniel) [#4490](https://github.com/getgrav/grav/pull/4490)
     * Pages stored in the lazy page index are signed and checked before they are loaded, like Grav's file cache, and a missing or changed entry rebuilds the index instead of stopping with "Fatal error when creating page instances". Thanks [@iliaal](https://github.com/iliaal) [#4257](https://github.com/getgrav/grav/pull/4257)
     * The default `robots.txt` lets search engines read files in `user/media`, where Admin2's Media page stores uploads. Updates don't replace `robots.txt`, so on an existing site add `Allow: /user/media/` yourself [#4499](https://github.com/getgrav/grav/issues/4499)
+    * The `[read-file]` shortcode and a form's `display` field no longer include files of another page that is unpublished or has access rules, and content Twig treats a module like the page that holds it. Files next to the page itself, in folders that are not pages, and in theme templates work as before. Needs Shortcode Core 6.2.13 and Form 9.2.18. Thanks [@SlayerSam](https://github.com/SlayerSam)
 
 # v2.2.48
 ## 12/21/2026

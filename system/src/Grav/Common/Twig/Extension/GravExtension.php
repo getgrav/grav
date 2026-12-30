@@ -1941,12 +1941,16 @@ class GravExtension extends AbstractExtension implements GlobalsInterface
      * content should use the shortcode; theme templates can use either form
      * since theme `.html.twig` files aren't sandboxed.
      *
+     * A template that takes the path from a page (a form field's `file`) passes
+     * that page too, and files of other pages follow the same rule as in content.
+     *
      * @param string $filepath
+     * @param PageInterface|null $page The page that names the file, if one does.
      * @return false|string
      */
-    public function readFileFunc($filepath)
+    public function readFileFunc($filepath, $page = null)
     {
-        return \Grav\Common\Helpers\FileReader::read($filepath);
+        return \Grav\Common\Helpers\FileReader::read($filepath, $page instanceof PageInterface ? $page : null);
     }
 
     /**

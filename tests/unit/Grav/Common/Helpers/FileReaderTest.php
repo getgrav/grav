@@ -3,6 +3,7 @@
 use Codeception\Util\Fixtures;
 use Grav\Common\Grav;
 use Grav\Common\Helpers\FileReader;
+use Grav\Common\Page\Interfaces\PageInterface;
 use Grav\Common\Twig\Extension\GravExtension;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
 
@@ -281,5 +282,106 @@ class FileReaderTest extends \PHPUnit\Framework\TestCase
         $ext = new GravExtension();
         self::assertSame("hello, world\n", $ext->readFileFunc('readfiletest://good.md'));
         self::assertFalse($ext->readFileFunc('readfiletest://script.php'));
+    }
+
+    // ---- files named by a page -----------------------------------------
+
+    /**
+     * A page tree in the sandbox: a public page, a page with access rules, a
+     * draft with a module, and a folder of snippets that is not a page.
+     */
+    private function pageTree(): void
+    {
+        $files = [
+            'top.md' => 'top',
+            '_snippets/part.md' => 'snippet',
+            '01.home/default.md' => "---\ntitle: Home\n---\nhome",
+            '02.open/default.md' => "---\ntitle: Open\n---\nopen",
+            '02.open/default.fr.md' => "---\ntitle: Ouvert\npublished: false\n---\nouvert",
+            '02.open/notes.txt' => 'open notes',
+            '03.members/default.md' => "---\ntitle: Members\naccess:\n  site.login: true\n---\nmembers",
+            '03.members/notes.txt' => 'members notes',
+            '03.members/files/list.txt' => 'members list',
+            '03.members/_part/text.md' => "---\ntitle: Part\n---\npart",
+            '03.members/_part/notes.txt' => 'part notes',
+            '04.draft/default.md' => "---\ntitle: Draft\npublished: false\n---\ndraft",
+            '04.draft/notes.txt' => 'draft notes',
+        ];
+        foreach ($files as $name => $content) {
+            $file = $this->sandbox . '/pages/' . $name;
+            @mkdir(dirname($file), 0777, true);
+            file_put_contents($file, $content);
+        }
+
+        $this->grav['config']->set('security.read_file.allowed_streams', ['page']);
+        $this->grav['config']->set('system.home.alias', '/home');
+        $this->grav['config']->set('plugins.login.parent_acl', false);
+        $this->grav['locator']->resetScheme('page');
+        $this->grav['locator']->addPath('page', '', $this->sandbox . '/pages', false);
+        $this->grav['pages']->reset();
+        $this->grav['pages']->init();
+    }
+
+    private function treePage(string $folder): PageInterface
+    {
+        $page = $this->grav['pages']->get($this->sandbox . '/pages/' . $folder);
+        self::assertInstanceOf(PageInterface::class, $page);
+
+        return $page;
+    }
+
+    public function testAPageReadsItsOwnFilesAndThoseAnyoneMaySee(): void
+    {
+        $this->pageTree();
+        $home = $this->treePage('01.home');
+
+        self::assertSame('top', FileReader::read('page://top.md', $home));
+        self::assertSame('snippet', FileReader::read('page://_snippets/part.md', $home));
+        self::assertSame('open notes', FileReader::read('page://02.open/notes.txt', $home));
+        self::assertStringContainsString('open', (string) FileReader::read('page://02.open/default.md', $home));
+
+        // A restricted page, and the modules in it, keep their own files.
+        $members = $this->treePage('03.members');
+        self::assertSame('members notes', FileReader::read('page://03.members/notes.txt', $members));
+        self::assertSame('members list', FileReader::read('page://03.members/files/list.txt', $members));
+        self::assertSame('part notes', FileReader::read('page://03.members/_part/notes.txt', $members));
+        $part = $this->treePage('03.members/_part');
+        self::assertSame('part notes', FileReader::read('page://03.members/_part/notes.txt', $part));
+        self::assertSame('members notes', FileReader::read('page://03.members/notes.txt', $part));
+        self::assertSame('draft notes', FileReader::read('page://04.draft/notes.txt', $this->treePage('04.draft')));
+    }
+
+    /**
+     * @dataProvider otherPageFileProvider
+     */
+    public function testAPageDoesNotReadFilesOfARestrictedPage(string $uri): void
+    {
+        $this->pageTree();
+
+        self::assertFalse(FileReader::read($uri, $this->treePage('01.home')));
+        self::assertFalse((new GravExtension())->readFileFunc($uri, $this->treePage('01.home')));
+    }
+
+    public static function otherPageFileProvider(): array
+    {
+        return [
+            'page with access rules'      => ['page://03.members/default.md'],
+            'its attachment'              => ['page://03.members/notes.txt'],
+            'a subfolder of it'           => ['page://03.members/files/list.txt'],
+            'a module of it'              => ['page://03.members/_part/text.md'],
+            'an attachment of the module' => ['page://03.members/_part/notes.txt'],
+            'another spelling'            => ['page://03.MEMBERS/notes.txt'],
+            'unpublished page'            => ['page://04.draft/default.md'],
+            'its attachment, unpublished' => ['page://04.draft/notes.txt'],
+            'unpublished translation'     => ['page://02.open/default.fr.md'],
+        ];
+    }
+
+    public function testATemplateReadsAnyPageFile(): void
+    {
+        $this->pageTree();
+
+        self::assertSame('members notes', FileReader::read('page://03.members/notes.txt'));
+        self::assertSame('draft notes', (new GravExtension())->readFileFunc('page://04.draft/notes.txt'));
     }
 }
