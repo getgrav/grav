@@ -671,6 +671,16 @@ class UserObject extends FlexObject implements UserInterface, Countable
         $this->unsetProperty('password1');
         $this->unsetProperty('password2');
 
+        // A new account records when it was created, as the API plugin does: a session, a remember-me cookie or an API
+        // token of an earlier account with the same username is told apart by it. Accounts stored without it keep
+        // going without. New means the same here as in UserStorageTrait::saveRow().
+        $meta = $this->getMetaData();
+        $storedKey = (string)($meta['storage_key'] ?? '');
+        $isCopy = !empty($meta['copy']);
+        if ($isCopy || (($storedKey === '' || str_contains($storedKey, '@@')) && !$this->getProperty('created'))) {
+            $this->setProperty('created', time());
+        }
+
         // Backwards compatibility with older plugins.
         $fireEvents = $this->isAdminSite() && $this->getFlexDirectory()->getConfig('object.compat.events', true);
         $grav = $this->getContainer();

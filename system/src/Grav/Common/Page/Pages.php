@@ -24,6 +24,7 @@ use Grav\Common\Grav;
 use Grav\Common\Language\Language;
 use Grav\Common\Page\Interfaces\PageCollectionInterface;
 use Grav\Common\Page\Interfaces\PageInterface;
+use Grav\Common\Security;
 use Grav\Common\Taxonomy;
 use Grav\Common\Uri;
 use Grav\Common\Utils;
@@ -107,6 +108,10 @@ class Pages
     protected $uuids = [];
     /** @var bool Whether the running build records page ids (system.pages.uuid). */
     protected $uuid_index = false;
+    /** @var array<string,string> Pages whose own `permissions` deny reading them, by folder (see PageReadRules) */
+    protected $read_denials = [];
+    /** @var bool|null The same for `root.md`, which the cached index doesn't follow */
+    protected $root_denies_read;
     /** @var string */
     protected $check_method;
     /** @var string */
@@ -407,6 +412,8 @@ class Pages
         $this->children = [];
         $this->routes = [];
         $this->uuids = [];
+        $this->read_denials = [];
+        $this->root_denies_read = null;
         $this->uuid_index = PageIdentity::enabled();
 
         if (!$this->check_method) {
@@ -478,8 +485,8 @@ class Pages
             if ($instance === true && !array_key_exists($path, $this->instances)) {
                 $payloads ??= $this->index_store->readAll();
 
-                $page = isset($payloads[$path]) ? @unserialize($payloads[$path]) : null;
-                if ($page instanceof PageInterface) {
+                $page = $this->unserializeIndexedPage($payloads[$path] ?? null);
+                if ($page) {
                     $this->instances[$path] = $page;
                 }
                 // Missing rows fall through to get(), which rebuilds the index.
@@ -516,8 +523,8 @@ class Pages
         }
 
         foreach ($this->index_store->readMany($missing) as $path => $payload) {
-            $page = @unserialize($payload);
-            if ($page instanceof PageInterface) {
+            $page = $this->unserializeIndexedPage($payload);
+            if ($page) {
                 $this->instances[$path] = $page;
             }
         }
@@ -893,6 +900,10 @@ class Pages
             }
         }
 
+        if ($context['self'] instanceof PageInterface) {
+            $this->removeUnreadable($collection, $context['self']);
+        }
+
         if (isset($params['dateRange'])) {
             $start = $params['dateRange']['start'] ?? null;
             $end = $params['dateRange']['end'] ?? null;
@@ -937,6 +948,73 @@ class Pages
         }
 
         return $collection;
+    }
+
+    /**
+     * Leave out the pages $self may not show, because their `permissions` deny reading them to a
+     * group that can edit $self (see PageReadRules).
+     *
+     * A page is only denied by its own rules or by those of a page above it, so the pages with such a
+     * rule are asked first, and nothing below one that $self may show is loaded to find out.
+     *
+     * @param Collection|PageCollectionInterface $collection
+     */
+    private function removeUnreadable($collection, PageInterface $self): void
+    {
+        if (null !== $this->recurseContext) {
+            // The index is being built. A modular page is only asked for its modules' modified time then.
+            return;
+        }
+
+        $root = $this->root();
+        $this->root_denies_read ??= PageReadRules::hasDenial($root);
+        if (!$this->read_denials && !$this->root_denies_read) {
+            return;
+        }
+
+        $denied = $this->root_denies_read && PageReadRules::isDenied($root, $self);
+        $folders = [self::folderKey((string)$root->path()) => $denied];
+        $suspects = [];
+        foreach (array_keys($collection->toArray()) as $path) {
+            if ($this->isBelowDenial(self::folderKey((string)$path), $self, $folders)) {
+                $suspects[] = (string)$path;
+            }
+        }
+
+        $this->prefetch($suspects);
+        foreach ($suspects as $path) {
+            $page = $this->get($path);
+            if ($page && !PageReadRules::mayShow($page, $self)) {
+                $collection->remove($path);
+            }
+        }
+    }
+
+    /**
+     * Whether the page in $folder, or one above it, has a rule of its own that $self has to follow.
+     *
+     * @param array<string,bool> $folders Answers so far, which start with the pages root.
+     */
+    private function isBelowDenial(string $folder, PageInterface $self, array &$folders): bool
+    {
+        if (isset($folders[$folder])) {
+            return $folders[$folder];
+        }
+
+        $parent = dirname($folder);
+        $denied = $parent !== $folder && $this->isBelowDenial($parent, $self, $folders);
+        if (!$denied && isset($this->read_denials[$folder])) {
+            $page = $this->get($this->read_denials[$folder]);
+            $denied = $page && PageReadRules::isDenied($page, $self);
+        }
+
+        return $folders[$folder] = $denied;
+    }
+
+    /** Page paths mix separators on Windows, so they are compared with one kind. */
+    private static function folderKey(string $path): string
+    {
+        return DIRECTORY_SEPARATOR === '/' ? $path : str_replace(DIRECTORY_SEPARATOR, '/', $path);
     }
 
     /**
@@ -1222,8 +1300,8 @@ class Pages
     protected function loadIndexedPage(string $path): ?PageInterface
     {
         $payload = $this->index_store ? $this->index_store->read($path) : null;
-        $instance = is_string($payload) ? @unserialize($payload) : null;
-        if ($instance instanceof PageInterface) {
+        $instance = $this->unserializeIndexedPage($payload);
+        if ($instance) {
             return $instance;
         }
 
@@ -1234,8 +1312,30 @@ class Pages
             $debugger = $this->grav['debugger'];
             $debugger->addMessage(sprintf('Lazily indexed page %s is missing or broken, rebuilding pages..', $path), 'debug');
 
+            // Pages added with addPage() during this request are objects in the index; no scan finds them.
+            $added = array_filter($this->index, static fn($page) => $page instanceof PageInterface);
+            $routes = $this->routes;
+
+            // Start from empty maps, as init() does: recurse() refuses a path the cached index already holds.
+            $this->instances = [];
+            $this->index = [];
+            $this->children = [];
+            $this->routes = [];
             $this->resetPages($this->getPagesPaths());
             $this->index_store_rebuilding = false;
+
+            $added = array_diff_key($added, $this->index);
+            foreach ($added as $added_path => $page) {
+                $this->index[$added_path] = $page;
+                $this->instances[$added_path] = $page;
+                $parent = $page->parent();
+                if ($parent) {
+                    $this->children[$parent->path() ?? ''][$added_path] = ['slug' => $page->slug()];
+                }
+            }
+            if ($added) {
+                $this->routes = array_replace($this->routes, array_intersect($routes, array_map('strval', array_keys($added))));
+            }
 
             $instance = $this->index[$path] ?? null;
             if ($instance instanceof PageInterface) {
@@ -2175,9 +2275,10 @@ class Pages
         $cached = $cache->get($this->pages_cache_id);
 
         // An index cached while page ids were off has no ids to give.
-        if ($cached && $this->getVersion() === $cached[0] && (!$this->uuid_index || is_array($cached[6] ?? null))) {
+        if ($cached && $this->getVersion() === $cached[0] && (!$this->uuid_index || is_array($cached[6] ?? null)) && is_array($cached[7] ?? null)) {
             [, $this->index, $this->routes, $this->children, $taxonomy_map, $this->sort] = $cached;
             $this->uuids = $this->uuid_index ? $cached[6] : [];
+            $this->read_denials = $cached[7];
 
             /** @var Taxonomy $taxonomy */
             $taxonomy = $this->grav['taxonomy'];
@@ -2281,6 +2382,7 @@ class Pages
 
         $this->routes = [];
         $this->buildRoutes();
+        $this->findReadDenials($this->instances);
 
         // cache if needed
         if (null !== $cache) {
@@ -2297,7 +2399,7 @@ class Pages
             }
 
             // save pages, routes, taxonomy, and sort to cache
-            $cache->set($this->pages_cache_id, [$this->getVersion(), $this->index, $this->routes, $this->children, $taxonomy_map, $this->sort, $this->uuid_index ? $this->uuids : null], $ttl);
+            $cache->set($this->pages_cache_id, [$this->getVersion(), $this->index, $this->routes, $this->children, $taxonomy_map, $this->sort, $this->uuid_index ? $this->uuids : null, $this->read_denials], $ttl);
         }
     }
 
@@ -2401,6 +2503,11 @@ class Pages
             return false;
         }
 
+        // Nor does one cached by an older Grav say which pages deny reading them.
+        if (!is_array($cached[8] ?? null)) {
+            return false;
+        }
+
         // A lazy index stores true-markers instead of Page objects; the pages
         // themselves live in the per-page index store and hydrate on access.
         $lazy = !empty($cached[6]);
@@ -2412,6 +2519,7 @@ class Pages
         $this->index_store = $store;
         [, $this->index, $this->routes, $this->children, $taxonomy_map, $this->sort] = $cached;
         $this->uuids = $this->uuid_index ? $cached[7] : [];
+        $this->read_denials = $cached[8];
 
         /** @var Taxonomy $taxonomy */
         $taxonomy = $this->grav['taxonomy'];
@@ -2494,6 +2602,7 @@ class Pages
         $this->sort_lazy = false;
         $this->sort = [];
         $this->uuids = [];
+        $this->read_denials = [];
 
         /** @var Taxonomy $taxonomy */
         $taxonomy = $this->grav['taxonomy'];
@@ -2539,6 +2648,7 @@ class Pages
 
         $this->buildRoutes();
         $this->enrichChildrenIndex();
+        $this->findReadDenials($this->index);
 
         if ($this->scan_paths !== null) {
             // Cache the pages under the hash of what the scan saw rather than the hash the request
@@ -2602,14 +2712,29 @@ class Pages
 
             // Save pages, routes, taxonomy, sort and UUIDs to the selected cache.
             if ($lazy) {
-                $cached = [$this->getVersion(), $index, [], [], [], [], true, $this->uuid_index ? $this->uuids : null];
+                $cached = [$this->getVersion(), $index, [], [], [], [], true, $this->uuid_index ? $this->uuids : null, $this->read_denials];
             } else {
-                $cached = [$this->getVersion(), $index, $this->routes, $this->children, $taxonomy->taxonomy(), $this->sort, false, $this->uuid_index ? $this->uuids : null];
+                $cached = [$this->getVersion(), $index, $this->routes, $this->children, $taxonomy->taxonomy(), $this->sort, false, $this->uuid_index ? $this->uuids : null, $this->read_denials];
             }
             if ($this->isIndexShared()) {
                 $cache->saveShared($this->pages_cache_id, $cached);
             } else {
                 $cache->save($this->pages_cache_id, $cached);
+            }
+        }
+    }
+
+    /**
+     * Record which pages deny reading them, for the collections of other pages (see removeUnreadable()).
+     *
+     * @param iterable<string,mixed> $pages
+     */
+    private function findReadDenials(iterable $pages): void
+    {
+        $this->read_denials = [];
+        foreach ($pages as $path => $page) {
+            if ($page instanceof PageInterface && !$page->root() && PageReadRules::hasDenial($page)) {
+                $this->read_denials[self::folderKey((string)$path)] = (string)$path;
             }
         }
     }
@@ -2639,6 +2764,7 @@ class Pages
                         'routable' => $child->routable(),
                         'published' => $child->published(),
                         'module' => $child->isModule(),
+                        'page' => $child->isPage(),
                         // Common sort keys, frozen here so ordered collections can
                         // be sorted straight from the index without loading pages.
                         'title' => $child->title(),
@@ -2656,15 +2782,43 @@ class Pages
     /**
      * Serialize the in-memory page index for the per-page index store.
      *
+     * The store is a file in cache/ and its rows are unserialized into objects, so each
+     * payload is signed: v1|<hmac>|<serialized>.
+     *
      * @return \Generator<string,string>
      */
     protected function serializeIndex(): \Generator
     {
+        $key = Security::getNonceKey();
         foreach ($this->index as $path => $page) {
             if ($page instanceof PageInterface) {
-                yield $path => serialize($page);
+                $serialized = serialize($page);
+                yield $path => 'v1|' . hash_hmac('sha256', $serialized, $key) . '|' . $serialized;
             }
         }
+    }
+
+    /**
+     * Turn a signed payload from the per-page index store back into a page.
+     *
+     * @param string|null $payload
+     * @return PageInterface|null Null when the row is missing, unsigned or modified.
+     */
+    private function unserializeIndexedPage(?string $payload): ?PageInterface
+    {
+        // "v1|", 64 hex characters of HMAC, "|", then the serialized page.
+        if ($payload === null || !str_starts_with($payload, 'v1|') || ($payload[67] ?? '') !== '|') {
+            return null;
+        }
+
+        $serialized = substr($payload, 68);
+        if (!hash_equals(hash_hmac('sha256', $serialized, Security::getNonceKey()), substr($payload, 3, 64))) {
+            return null;
+        }
+
+        $page = @unserialize($serialized);
+
+        return $page instanceof PageInterface ? $page : null;
     }
 
     /**

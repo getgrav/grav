@@ -201,6 +201,43 @@ class PageCreateParentAclTest extends \PHPUnit\Framework\TestCase
         self::assertFileExists(GRAV_ROOT . "/{$this->folder}/team/mine/default.md");
     }
 
+    public function testMovedPageStaysUnderAnInheritedDeleteDeny(): void
+    {
+        $keep = "permissions:\n  groups:\n    defaults: crul-d\n";
+        $directory = $this->directory([
+            'team' => $keep, 'team/contract' => '', 'team/archive' => '', 'team/own' => $keep,
+            'open' => self::OPEN, 'open/pinned' => "permissions:\n  groups:\n    defaults: -d\n", 'board' => $keep,
+        ]);
+        self::assertFalse($directory->getObject('team/contract')->isAuthorized('delete'));
+
+        // Outside of the section the page would no longer inherit the rule.
+        $page = $directory->getObject('team/contract');
+        $page->update(['route' => '/open', 'folder' => 'contract', 'name' => 'default']);
+        $this->assertForbidden(static function () use ($page) { $page->check(); });
+
+        // Inside of it, or under a parent with the same rule, nothing changes. A rule of the page itself moves along.
+        foreach (['team/contract' => '/team/archive', 'team/own' => '/board', 'open/pinned' => '/'] as $key => $route) {
+            $this->login(['site' => ['login' => true], 'admin' => ['pages' => ['create' => true]]]);
+            $page = $directory->getObject($key);
+            $page->update(['route' => $route, 'folder' => basename($key), 'name' => 'default']);
+            $page->check();
+            $page->save();
+
+            self::assertFileExists(GRAV_ROOT . "/{$this->folder}/" . ltrim("{$route}/", '/') . basename($key) . '/default.md');
+        }
+    }
+
+    public function testDeleteDenyForAuthorsIsAboutThePageThatMoves(): void
+    {
+        $directory = $this->directory([
+            'team' => "permissions:\n  groups:\n    defaults: crul\n    authors: -d\n",
+            'team/contract' => "permissions:\n  authors: [editor]\n", 'open' => self::OPEN,
+        ]);
+        $page = $directory->getObject('team/contract');
+        $page->update(['route' => '/open', 'folder' => 'contract', 'name' => 'default']);
+        $this->assertForbidden(static function () use ($page) { $page->check(); });
+    }
+
     public function testNewPageCannotReplaceAnotherPage(): void
     {
         $directory = $this->directory(['handbook' => self::OPEN, 'handbook/policy' => self::DENY]);

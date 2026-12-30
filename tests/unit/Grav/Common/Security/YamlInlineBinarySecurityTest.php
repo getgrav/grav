@@ -11,9 +11,9 @@ use Grav\Framework\File\Formatter\YamlFormatter;
  * Class YamlInlineBinarySecurityTest
  *
  * Covers: a string with control characters or invalid UTF-8 below the inline level of the YAML
- * dumper. Symfony writes it as `!!binary <base64>`, and inside a `[...]` list the decoded text is
- * parsed as YAML again, so `["\x01: 1, <<: x"]` came back as a mapping with a merge key and the
- * parser failed with a TypeError on every read of the file. The writers refuse such a list item
+ * dumper. Symfony writes it as `!!binary <base64>`, and older releases parsed the decoded text inside a
+ * `[...]` list as YAML again, so `["\x01: 1, <<: x"]` came back as a mapping with a merge
+ * key and the parser failed with a TypeError on every read of the file. The writers refuse such a list item
  * (and key, which is not read back either) instead, and a file which makes the parser fail with
  * an Error is reported like any other unreadable file.
  */
@@ -170,6 +170,20 @@ class YamlInlineBinarySecurityTest extends \PHPUnit\Framework\TestCase
         self::assertSame($list, (new YamlFormatter(['native' => false]))->decode($yaml));
     }
 
+    public function testBinaryListItemIsReadAsText(): void
+    {
+        // Current Symfony YAML releases no longer parse the decoded string as YAML, so the item is the string itself
+        // and its text can't become a mapping or a merge key.
+        file_put_contents($this->tmp . '.md', "---\na: [!!binary ATogMSwgPDw6IHg=]\n---\n\nContent");
+
+        $file = CompiledMarkdownFile::instance($this->tmp . '.md');
+        try {
+            self::assertSame(['a' => ["\x01: 1, <<: x"]], $file->header());
+        } finally {
+            $file->free();
+        }
+    }
+
     /**
      * @dataProvider providerUnreadableFrontmatter
      */
@@ -206,7 +220,6 @@ class YamlInlineBinarySecurityTest extends \PHPUnit\Framework\TestCase
     public static function providerUnreadableFrontmatter(): array
     {
         return [
-            'binary string in a list' => ['a: [!!binary ATogMSwgPDw6IHg=]'],
             'merge key with a scalar' => ['a: { <<: x }'],
         ];
     }

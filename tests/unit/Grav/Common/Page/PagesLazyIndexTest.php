@@ -3,10 +3,13 @@
 use Codeception\Util\Fixtures;
 use Grav\Common\Cache;
 use Grav\Common\Grav;
+use Grav\Common\Language\Language;
 use Grav\Common\Page\Collection;
 use Grav\Common\Page\Interfaces\PageInterface;
+use Grav\Common\Page\Page;
 use Grav\Common\Page\PageIndexStore;
 use Grav\Common\Page\Pages;
+use Grav\Common\Security;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
 
 /**
@@ -177,6 +180,66 @@ class PagesLazyIndexTest extends \PHPUnit\Framework\TestCase
         // sort used the flags and dates stored in the children index.
         self::assertLessThanOrEqual(2, $pages->getIndexStats()['hydrated']);
         self::assertSame(array_slice($expected, 0, 3), $this->titles($collection));
+    }
+
+    /**
+     * A folder without a page file is not a page, so a page's collection leaves it out whether or not
+     * the site has languages configured (getgrav/grav#4479).
+     *
+     * @dataProvider providerFoldersWithoutAPageFile
+     */
+    public function testCollectionLeavesOutFoldersWithoutAPageFile(array $languages, bool $lazy): void
+    {
+        $this->writePage('02.blog/archive/2025/old-post/item.md', ['title' => 'Old post', 'date' => '2025-06-01']);
+        $language = $this->grav['language'];
+        $this->grav['config']->set('system.languages.supported', $languages);
+        unset($this->grav['language']);
+        $this->grav['language'] = new Language($this->grav);
+
+        try {
+            self::assertSame($languages !== [], $this->grav['language']->enabled());
+            $this->request($lazy);
+            $pages = $this->request($lazy);
+            self::assertSame($lazy ? 'lazy' : 'blob', $pages->getIndexStats()['mode']);
+            $blog = $pages->find('/blog');
+
+            $all = $blog->collection(['items' => '@self.descendants']);
+            if ($lazy && !$languages) {
+                // Only the root and /blog itself: the children index knows which entries are folders.
+                self::assertLessThanOrEqual(2, $pages->getIndexStats()['hydrated']);
+            }
+
+            $posts = $this->titles($blog->collection(['items' => '@self.descendants', 'filter' => ['type' => 'item']]));
+            self::assertCount(13, $posts);
+            self::assertContains('Old post', $posts);
+
+            // Gallery is the only page below /blog that is not a post.
+            self::assertEqualsCanonicalizing([...$posts, 'Gallery'], $this->titles($all));
+
+            $children = $blog->collection(['items' => '@self.children']);
+            self::assertCount(12, $children);
+            self::assertArrayNotHasKey($this->pagesDir . '/02.blog/archive', $children->toArray());
+
+            $folders = $blog->collection(['items' => '@self.descendants', 'filter' => ['translated' => false]]);
+            self::assertSame(['archive', '2025'], array_column($folders->toArray(), 'slug'));
+        } finally {
+            $this->grav['config']->set('system.languages.supported', []);
+            unset($this->grav['language']);
+            $this->grav['language'] = $language;
+        }
+    }
+
+    /**
+     * @return array<string,array{string[],bool}>
+     */
+    public static function providerFoldersWithoutAPageFile(): array
+    {
+        return [
+            'no languages' => [[], false],
+            'no languages, lazy index' => [[], true],
+            'one language' => [['en'], false],
+            'one language, lazy index' => [['en'], true],
+        ];
     }
 
     public function testDescendantItemsKeepTheirSlug(): void
@@ -356,6 +419,116 @@ class PagesLazyIndexTest extends \PHPUnit\Framework\TestCase
             ['/p/0' => ['/p/0/c' => ['slug' => 'c0']], '/p/1' => []],
             $store->readChildrenMany(['/p/0', '/p/1', '/missing'])
         );
+    }
+
+    /**
+     * @dataProvider rejectedRowProvider
+     */
+    public function testRejectedPageRowRebuildsTheIndex(\Closure $change, \Closure $access): void
+    {
+        $this->request(true);
+
+        $pdo = new \PDO('sqlite:' . $this->storeFile());
+        $select = $pdo->prepare('SELECT payload FROM pages WHERE path = ?');
+        $path = $this->pagesDir . '/02.blog/post-05';
+        $select->execute([$path]);
+        $row = $select->fetchColumn();
+        $select->closeCursor();
+        self::assertStringStartsWith('v1|', $row);
+
+        $changed = $change($row);
+        self::assertNotSame($row, $changed);
+        if ($changed === null) {
+            $pdo->prepare('DELETE FROM pages WHERE path = ?')->execute([$path]);
+        } else {
+            $pdo->prepare('UPDATE pages SET payload = ? WHERE path = ?')->execute([$changed, $path]);
+        }
+        $pdo = $select = null;
+
+        $pages = $this->request(true);
+        self::assertSame('lazy', $pages->getIndexStats()['mode']);
+        self::assertSame('Post 05', $access($pages, $path)->title());
+    }
+
+    public static function rejectedRowProvider(): array
+    {
+        $modify = static fn(string $row) => str_replace('Post 05', 'Post 99', $row);
+        $unsign = static fn(string $row) => substr($modify($row), 68);
+        $point = static fn(Pages $pages, string $path) => $pages->get($path);
+        $batch = static function (Pages $pages, string $path) {
+            $pages->prefetch([$path]);
+
+            return $pages->get($path);
+        };
+        $all = static fn(Pages $pages, string $path) => $pages->instances()[$path];
+
+        return [
+            'modified, one page' => [$modify, $point],
+            'modified, batch' => [$modify, $batch],
+            'modified, all pages' => [$modify, $all],
+            'unsigned' => [$unsign, $point],
+            'missing' => [static fn(string $row) => null, $point],
+        ];
+    }
+
+    public function testRebuildKeepsPagesAddedDuringTheRequest(): void
+    {
+        $this->request(true);
+        $pages = $this->request(true);
+
+        $page = new Page();
+        $page->path($this->root . '/virtual');
+        $page->slug('virtual');
+        $pages->addPage($page, '/virtual');
+        self::assertSame($page, $pages->find('/virtual'));
+
+        $pdo = new \PDO('sqlite:' . $this->storeFile());
+        $pdo->exec("DELETE FROM pages WHERE path LIKE '%/post-05'");
+        $pdo = null;
+
+        self::assertSame('Post 05', $pages->get($this->pagesDir . '/02.blog/post-05')->title());
+        self::assertSame($page, $pages->find('/virtual'));
+        self::assertNotNull($pages->find('/blog'));
+
+        // It belongs to that request only, not to the index the rebuild saved.
+        $pages = $this->request(true);
+        self::assertSame('lazy', $pages->getIndexStats()['mode']);
+        self::assertNull($pages->find('/virtual'));
+    }
+
+    public function testChangedNonceKeyRebuildsTheIndexBeforeItIsUsed(): void
+    {
+        $this->request(true);
+        $file = $this->storeFile();
+        $built = fileinode($file);
+
+        $key = new \ReflectionProperty(Security::class, 'nonceKey');
+        $previous = $key->getValue();
+        $key->setValue(null, str_repeat('b', 64));
+        try {
+            $pages = $this->request(true);
+            clearstatcache();
+            $rebuilt = fileinode($file);
+            self::assertNotSame($built, $rebuilt);
+            self::assertSame('Post 05', $pages->get($this->pagesDir . '/02.blog/post-05')->title());
+
+            // Only once: the next request reads what that one stored.
+            $pages = $this->request(true);
+            self::assertSame(0, $pages->getIndexStats()['hydrated']);
+            self::assertSame('Post 05', $pages->get($this->pagesDir . '/02.blog/post-05')->title());
+            clearstatcache();
+            self::assertSame($rebuilt, fileinode($file));
+        } finally {
+            $key->setValue(null, $previous);
+        }
+    }
+
+    private function storeFile(): string
+    {
+        $files = array_diff(glob($this->scanDir() . '/index-*.sqlite') ?: [], $this->scanFilesBefore);
+        self::assertCount(1, $files);
+
+        return reset($files);
     }
 
     public function testActivePageChecksDoNotLoadTheRouteMap(): void

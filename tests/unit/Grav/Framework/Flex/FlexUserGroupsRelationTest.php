@@ -207,8 +207,8 @@ YAML;
         $alice = $accounts->getObject('alice');
         $alice->set('fullname', 'Alice A.');
         $alice->save();
-        // A new account.
-        $accounts->createObject(['email' => 'gina@example.com', 'fullname' => 'Gina', 'state' => 'enabled', 'groups' => ['editors']], 'gina')->save();
+        // A new account. Without `created` it gets the time of the save, which can differ between two rounds.
+        $accounts->createObject(['email' => 'gina@example.com', 'fullname' => 'Gina', 'state' => 'enabled', 'groups' => ['editors'], 'created' => 1700000000], 'gina')->save();
 
         return $this->files();
     }

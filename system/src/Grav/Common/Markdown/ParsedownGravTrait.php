@@ -52,6 +52,20 @@ trait ParsedownGravTrait
     protected $gfm_tagfilter = true;
     /** @var bool Autolink bare `www.` URLs and email addresses (GFM extended autolinks). */
     protected $gfm_autolinks = true;
+    /**
+     * A `www.` URL or an email address for the GFM extended autolinks.
+     *
+     * A URL ends at an entity, as `&nbsp;` or `&gt;` after it isn't a part of it. Only `&amp;` between
+     * two parameters is.
+     * A backslash escape belongs to it: many editors write `first\_last@example.com`. The ones for a
+     * bracket or a backslash don't, so `\[www.example.com/a\]` is a URL in brackets.
+     *
+     * @var string
+     */
+    protected $autolink_regex = '~(?<![\w@./])(?:'
+        . 'www\.[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#](?:[^\s<>"`\[\\\\&]++|&amp;(?=[\w%])|&(?!\#?\w+;)|\\\\[!#-/:;=?@^_{-\~])*)?'
+        . '|(?:[\w.+-]++|\\\\_)++@[\w-]+(?:\.[a-z0-9][\w-]*)+(?<![_-])(?!-|(?:\.|_*)[a-z0-9])'
+        . ')~i';
     /** @var bool True while rendering inside a link label, so the extended autolink stands down (see line()). */
     protected $inside_link = false;
     /** @var bool Non-GFM table extension: an empty cell merges into the cell on its left (colspan). */
@@ -120,6 +134,15 @@ trait ParsedownGravTrait
             $this->addInlineType('=', 'Highlight');
             $this->addInlineType('~', 'Subscript');
             $this->addInlineType('^', 'Superscript');
+        }
+
+        if ($this->gfm_autolinks) {
+            // Every marker that can be a part of a URL or an email address, before the marker's own types.
+            foreach (['_', '*', '~', '=', '^', '&', ':', '!', '\\'] as $marker) {
+                if (isset($this->InlineTypes[$marker])) {
+                    $this->addInlineType($marker, 'ExtendedAutolink', 0);
+                }
+            }
         }
 
         $this->excerpts->fireInitializedEvent($this);
@@ -526,6 +549,97 @@ trait ParsedownGravTrait
     }
 
     /**
+     * The text of a raw `<a href="...">` is a link label, like the one of a Markdown link: the
+     * autolinks stand down in it, as a link inside of a link ends the outer one.
+     *
+     * @param array $excerpt
+     * @return array|null
+     */
+    protected function inlineMarkup($excerpt): ?array
+    {
+        $inline = parent::inlineMarkup($excerpt);
+        if ($inline === null || !$this->gfm_autolinks
+            || !preg_match('/^<a\s(?:.*\s)?href\s*=/is', (string) $inline['markup'])) {
+            return $inline;
+        }
+
+        $label = substr((string) $excerpt['text'], $inline['extent']);
+        $label = substr($label, 0, stripos($label, '</a>') ?: 0);
+        // An odd number of backticks: that `</a>` is a part of a code span.
+        if (substr_count($label, '`') % 2 === 0) {
+            $inline['markup'] .= $this->line($label, ['Url']);
+            $inline['extent'] += strlen($label);
+        }
+
+        return $inline;
+    }
+
+    /**
+     * GFM extended autolinks around a marker, as in `first_last@example.com` or
+     * `www.example.com/?a=1&b=2`.
+     *
+     * Parsedown cuts the text at every marker, so unmarkedText() only sees the pieces of such a
+     * link. This runs before the other inlines of the marker and takes the whole link, the part in
+     * front of the marker included.
+     *
+     * @param array $excerpt
+     * @return array|null
+     */
+    protected function inlineExtendedAutolink($excerpt)
+    {
+        if ($this->inside_link) {
+            return null;
+        }
+
+        // The word around the marker. One this long is no link, and it may hold thousands of markers.
+        $limit = 2048;
+        $text = (string) $excerpt['text'];
+        $marker = strlen((string) $excerpt['context']) - strlen($text);
+        $head = substr((string) $excerpt['context'], max(0, $marker - $limit), min($marker, $limit));
+        $before = strcspn(strrev($head), " \t\r\n<>\"`[");
+        $after = strcspn($text, " \t\r\n<>\"`[", 0, $limit);
+        if ($before === $limit || $after === $limit) {
+            return null;
+        }
+
+        $word = substr($head, strlen($head) - $before) . substr($text, 0, $after);
+        if (!str_contains($word, '@') && stripos($word, 'www.') === false) {
+            return null;
+        }
+
+        $offset = 0;
+        while (preg_match($this->autolink_regex, $word, $matches, PREG_OFFSET_CAPTURE, $offset)) {
+            [$token, $position] = $matches[0];
+            if ($position >= $before) {
+                break;
+            }
+
+            $offset = $position + strlen($token);
+            if ($offset >= $before) {
+                // `(www.example.com/a_b!)`: the punctuation in front of a trimmed paren goes as well.
+                [$link] = $this->trimAutolinkTrailing($token);
+                $link = rtrim($link, '?!.,:*_~\\');
+
+                return [
+                    'position' => $marker - $before + $position,
+                    'extent' => strlen($link),
+                    'markup' => $this->autolinkMarkup($link),
+                ];
+            }
+        }
+
+        // `@first_last@example.social` is a handle, not an address. It stays text up to the second `@`,
+        // or unmarkedText() would get `last@example.social` on its own and link it. The same goes for
+        // `path/first_last@example.com`, but not for `/_first@example.com_`, which is emphasis.
+        if (preg_match('~(?:@[\w.+-]*|/[\w.+-]+)$~D', substr($word, 0, $before))
+            && preg_match('~^_[\w.+-]*@~', substr($word, $before), $matches)) {
+            return ['extent' => strlen($matches[0]), 'markup' => $matches[0]];
+        }
+
+        return null;
+    }
+
+    /**
      * Apply GFM output post-passes (task lists, tagfilter) after rendering.
      *
      * @param string $text
@@ -649,17 +763,30 @@ trait ParsedownGravTrait
         }
 
         return preg_replace_callback(
-            '~(?<![\w@./])(www\.[\w-]+(?:\.[\w-]+)+(?:[/?#][^\s<]*)?|[\w.+-]+@[\w-]+(?:\.[\w-]+)+)~i',
+            $this->autolink_regex,
             function ($matches) {
-                [$token, $trailing] = $this->trimAutolinkTrailing($matches[1]);
-                if (stripos($token, 'www.') === 0) {
-                    return '<a href="http://' . $token . '">' . $token . '</a>' . $trailing;
-                }
+                [$token, $trailing] = $this->trimAutolinkTrailing($matches[0]);
 
-                return '<a href="mailto:' . $token . '">' . $token . '</a>' . $trailing;
+                return $this->autolinkMarkup($token) . $trailing;
             },
             (string) $text
         );
+    }
+
+    /**
+     * The link for a `www.` URL or an email address found in the text.
+     *
+     * @param string $token
+     * @return string
+     */
+    protected function autolinkMarkup($token)
+    {
+        // A backslash escape stands for its character, and an entity stays one.
+        $token = preg_replace('~\\\\([!-/:-@\[-`{-\~])~', '$1', (string) $token);
+        $token = htmlspecialchars($token, ENT_COMPAT | ENT_SUBSTITUTE, 'UTF-8', false);
+        $scheme = stripos($token, 'www.') === 0 ? 'http://' : 'mailto:';
+
+        return '<a href="' . $scheme . $token . '">' . $token . '</a>';
     }
 
     /**
@@ -673,11 +800,18 @@ trait ParsedownGravTrait
     {
         // Find the cut point first and cut once: peeling one character per pass
         // re-copies (and re-counts) the whole token, quadratic on a long run.
-        $linked = rtrim($token, '?!.,:*_~');
+        // A backslash at the end belongs to a cut character, as in `\*www.example.com/a\*`.
+        $linked = rtrim($token, '?!.,:*_~\\');
         $unbalanced = substr_count($linked, ')') - substr_count($linked, '(');
         if ($unbalanced > 0) {
-            $closing = strlen($linked) - strlen(rtrim($linked, ')'));
-            $linked = substr($linked, 0, strlen($linked) - min($unbalanced, $closing));
+            $end = strlen($linked);
+            while ($unbalanced-- > 0 && $end > 0 && $linked[$end - 1] === ')') {
+                $end--;
+                if ($end > 0 && $linked[$end - 1] === '\\') {
+                    $end--;
+                }
+            }
+            $linked = substr($linked, 0, $end);
         }
 
         return [$linked, substr($token, strlen($linked))];

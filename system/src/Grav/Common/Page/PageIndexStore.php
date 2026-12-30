@@ -10,6 +10,7 @@
 namespace Grav\Common\Page;
 
 use Grav\Common\Config\Env;
+use Grav\Common\Security;
 use Throwable;
 
 /**
@@ -30,7 +31,7 @@ use Throwable;
 final class PageIndexStore
 {
     /** Meta schema version for the store file itself. */
-    private const SCHEMA = 2;
+    private const SCHEMA = 3;
 
     /** @var \PDO|\YetiDevWorks\YetiSQL\PDO */
     private $pdo;
@@ -169,7 +170,7 @@ final class PageIndexStore
 
     /**
      * Check that the store contains a complete index for the given cache id,
-     * built by this Grav version.
+     * built by this Grav version and signed with the current nonce key.
      *
      * @param string $cacheId
      * @return bool
@@ -186,11 +187,24 @@ final class PageIndexStore
             return ($meta['cache_id'] ?? null) === $cacheId
                 && ($meta['grav_version'] ?? null) === GRAV_VERSION
                 && (int)($meta['schema'] ?? 0) === self::SCHEMA
-                && ($meta['complete'] ?? null) === '1';
+                && ($meta['complete'] ?? null) === '1'
+                && hash_equals(self::keyCheck($cacheId), (string)($meta['key_check'] ?? ''));
         } catch (Throwable $e) {
             // Missing tables, unreadable file, wrong format: not valid.
             return false;
         }
+    }
+
+    /**
+     * Ties the store to the key its page rows are signed with. After a key change every row would be
+     * rejected, so the whole store counts as stale and is rebuilt before the request uses it.
+     *
+     * @param string $cacheId
+     * @return string
+     */
+    private static function keyCheck(string $cacheId): string
+    {
+        return hash_hmac('sha256', 'page-index|' . $cacheId, Security::getNonceKey());
     }
 
     /**
@@ -507,6 +521,7 @@ final class PageIndexStore
             $metaInsert->execute(['schema', (string)self::SCHEMA]);
             $metaInsert->execute(['cache_id', $cacheId]);
             $metaInsert->execute(['grav_version', GRAV_VERSION]);
+            $metaInsert->execute(['key_check', self::keyCheck($cacheId)]);
             $metaInsert->execute(['complete', '1']);
             $pdo->exec('COMMIT');
 

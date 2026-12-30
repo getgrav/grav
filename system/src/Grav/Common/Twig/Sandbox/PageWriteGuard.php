@@ -133,17 +133,47 @@ final class PageWriteGuard extends AbstractExtension implements NodeVisitorInter
      * to all of them. Access rules are read the way the Login plugin reads
      * them: the page's own `access`, and its parents' when
      * `plugins.login.parent_acl` is on.
+     *
+     * A module goes with the page that holds it: content of a module reads that
+     * page and its other modules, and a module is read only where its page is.
+     *
+     * @param PageInterface|null $reader A page to count as being rendered.
      */
-    public static function mayRead(PageInterface $page): bool
+    public static function mayRead(PageInterface $page, ?PageInterface $reader = null): bool
     {
-        if (\in_array($page, self::$rendering, true)) {
-            return true;
+        foreach ($reader ? [...self::$rendering, $reader] : self::$rendering as $current) {
+            for (; $current instanceof PageInterface; $current = self::moduleParent($current)) {
+                if ($current === $page) {
+                    return true;
+                }
+            }
         }
+
+        // The page that holds a module answers for its own parents, and may be the one being rendered.
+        $parent = self::moduleParent($page);
+
+        return self::hasNoRules($page, $parent) && (null === $parent || self::mayRead($parent, $reader));
+    }
+
+    /**
+     * Whether anyone can open $page at its own URL, whatever is being rendered.
+     *
+     * @see mayRead()
+     */
+    public static function isOpen(PageInterface $page): bool
+    {
+        $parent = self::moduleParent($page);
+
+        return self::hasNoRules($page, $parent) && (null === $parent || self::isOpen($parent));
+    }
+
+    private static function hasNoRules(PageInterface $page, ?PageInterface $parent): bool
+    {
         if (!$page->published()) {
             return false;
         }
 
-        $parents = (bool) Grav::instance()['config']->get('plugins.login.parent_acl', false);
+        $parents = null === $parent && Grav::instance()['config']->get('plugins.login.parent_acl', false);
         for ($current = $page; $current instanceof PageInterface; $current = $parents ? $current->parent() : null) {
             $header = $current->header();
             if (!empty($header->access)) {
@@ -152,6 +182,15 @@ final class PageWriteGuard extends AbstractExtension implements NodeVisitorInter
         }
 
         return true;
+    }
+
+    /**
+     * The page that holds $page when it is a module, by its folder name
+     * (`_hero`, `01._hero`): isModule() is a flag content can set.
+     */
+    private static function moduleParent(PageInterface $page): ?PageInterface
+    {
+        return preg_match('/^(\d+\.)?_/', basename((string) $page->path())) ? $page->parent() : null;
     }
 
     /**

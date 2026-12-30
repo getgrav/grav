@@ -191,6 +191,13 @@ class User extends Data implements UserInterface
             $this->undef('password1');
             $this->undef('password2');
 
+            // A new account (there was no account file when this object was loaded) records when it was created, as
+            // the API plugin does: a session, a remember-me cookie or an API token of an earlier account with the same
+            // username is told apart by it. Accounts stored without it keep going without.
+            if ([] === $this->_original && !$this->get('created')) {
+                $this->set('created', time());
+            }
+
             $data = $this->items;
             if ($username === $data['username']) {
                 unset($data['username']);

@@ -505,10 +505,10 @@ class Session extends \Grav\Framework\Session\Session
                 $stored->refresh(true);
             }
 
-            // The account stored under this username was created after the one this session signed in to: it was
-            // deleted and the name given to a new account, which nobody has signed in to from here.
-            $created = (int)$stored->get('created', 0);
-            if ($created > 0 && $created !== (int)$user->get('created', 0)) {
+            // The account stored under this username is not the one this session signed in to: that one was deleted
+            // and the name given to a new account, which nobody has signed in to from here. Either of the two may
+            // have been stored without the time it was created.
+            if ((int)$stored->get('created', 0) !== (int)$user->get('created', 0)) {
                 $user->set('state', 'disabled');
                 $this->clear();
 

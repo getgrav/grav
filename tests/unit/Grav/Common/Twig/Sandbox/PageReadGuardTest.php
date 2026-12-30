@@ -174,6 +174,39 @@ class PageReadGuardTest extends TestCase
         $this->assertNotRead($this->process($this->page('/about'), $content));
     }
 
+    public function testAModuleIsReadWhereItsPageIs(): void
+    {
+        $this->grav['locator']->resetScheme('page');
+        $this->grav['locator']->addPath('page', '', 'tests/fake/modular-cache-site/user/pages', false);
+        $this->grav['pages']->reset();
+        $this->grav['pages']->init();
+        $folder = $this->grav['locator']->findResource('page://01.landing');
+        $landing = $this->grav['pages']->get($folder);
+        $intro = $this->grav['pages']->get($folder . '/_01.intro');
+        $intro->header()->note = 'Marker';
+        $plain = $this->grav['pages']->get(dirname($folder) . '/02.plain');
+        $content = "{% for m in page.find('" . $landing->route() . "').children %}{{ m.header.note }}{% endfor %}";
+
+        self::assertSame('Marker', $this->process($plain, $content));
+
+        $landing->header()->access = ['site.login' => true];
+        self::assertSame('', $this->process($plain, $content));
+        // The page, and a module in it, still reads its modules.
+        $signup = $this->grav['pages']->get($folder . '/_03.signup');
+        self::assertTrue(PageWriteGuard::rendering($landing, static fn() => PageWriteGuard::mayRead($intro)));
+        self::assertTrue(PageWriteGuard::rendering($signup, static fn() => PageWriteGuard::mayRead($intro)));
+        self::assertFalse(PageWriteGuard::rendering($plain, static fn() => PageWriteGuard::mayRead($intro)));
+
+        // The same when pages follow the access rules of their parents.
+        $this->grav['config']->set('plugins.login.parent_acl', true);
+        try {
+            self::assertTrue(PageWriteGuard::rendering($landing, static fn() => PageWriteGuard::mayRead($intro)));
+            self::assertFalse(PageWriteGuard::rendering($plain, static fn() => PageWriteGuard::mayRead($intro)));
+        } finally {
+            $this->grav['config']->set('plugins.login.parent_acl', false);
+        }
+    }
+
     public function testListingSkipsOnlyTheRestrictedPage(): void
     {
         $blog = $this->blog();
