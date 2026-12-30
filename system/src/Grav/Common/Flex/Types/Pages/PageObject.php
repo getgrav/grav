@@ -325,6 +325,10 @@ class PageObject extends FlexPageObject implements PageUuidInterface
             if (!$parent instanceof PageObject || !$parent->isAuthorized('create', null, $user)) {
                 throw new \RuntimeException('Forbidden', 403);
             }
+
+            if ($this->exists() && $this->leavesDeleteRule($parent, $user)) {
+                throw new \RuntimeException('Forbidden', 403);
+            }
         }
 
         // Saving the page in another language replaces the translation currently served for it, which has
@@ -334,6 +338,38 @@ class PageObject extends FlexPageObject implements PageUuidInterface
         if ($translation && !$translation->isAuthorized('update', null, $user)) {
             throw new \RuntimeException('Forbidden', 403);
         }
+    }
+
+    /**
+     * Whether moving this page under the given parent takes it out of reach of a page rule which denies deleting it.
+     *
+     * Only an inherited rule can be left behind: a rule in the header of the page moves with it, and so does every
+     * rule when the new parent has the same answer.
+     *
+     * @param PageObject $newParent
+     * @param UserInterface|null $user
+     * @return bool
+     */
+    protected function leavesDeleteRule(PageObject $newParent, ?UserInterface $user): bool
+    {
+        // Ask the stored page, as this object has already been given its new parent.
+        $page = $this->getFlexDirectory()->getObject($this->getMasterKey(), 'storage_key');
+        $language = $this->getLanguage() ?: Grav::instance()['language']->getDefault();
+        if ($language && $page instanceof PageObject) {
+            $page = $page->getTranslation($language) ?? $page;
+        }
+        $oldParent = $page instanceof PageObject ? $page->getPermissionsParent() : null;
+        if (!$oldParent instanceof PageObject) {
+            return false;
+        }
+
+        // A rule for authors is about the authors of the page being moved, whichever parent has the rule.
+        $actor = $user ?? $this->getActiveUser();
+        $isAuthor = $actor && $page->hasAuthor((string)$actor->username);
+
+        return $page->isParentAuthorized('delete', null, $user, $isAuthor) === false
+            && $oldParent->isParentAuthorized('delete', null, $user, $isAuthor) === false
+            && $newParent->isParentAuthorized('delete', null, $user, $isAuthor) !== false;
     }
 
     /**
