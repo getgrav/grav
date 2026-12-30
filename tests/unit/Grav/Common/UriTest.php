@@ -963,6 +963,46 @@ class UriTest extends \PHPUnit\Framework\TestCase
         self::assertSame('https://localhost/foo', (string)$uri);
     }
 
+    public function testPortFromHttpHostIsPreferredOverServerPort(): void
+    {
+        // Behind Docker port mapping the public port is in HTTP_HOST while
+        // SERVER_PORT is the internal one.
+        $uri = new Uri([
+            'HTTP_HOST' => 'example.com:8080',
+            'SERVER_PORT' => 80,
+            'REQUEST_URI' => '/foo',
+        ]);
+
+        self::assertSame('example.com', $uri->host());
+        self::assertSame(8080, $uri->port());
+        self::assertSame('http://example.com:8080/foo', (string)$uri);
+    }
+
+    public function testServerPortUsedWhenHttpHostHasNoPort(): void
+    {
+        $uri = new Uri([
+            'HTTP_HOST' => 'example.com',
+            'SERVER_PORT' => 8080,
+            'REQUEST_URI' => '/foo',
+        ]);
+
+        self::assertSame('example.com', $uri->host());
+        self::assertSame(8080, $uri->port());
+    }
+
+    public function testStandardPortInHttpHostIsDropped(): void
+    {
+        $uri = new Uri([
+            'HTTP_HOST' => 'example.com:80',
+            'SERVER_PORT' => 8080,
+            'REQUEST_URI' => '/foo',
+        ]);
+
+        self::assertSame('example.com', $uri->host());
+        self::assertNull($uri->port(true));
+        self::assertSame('http://example.com/foo', (string)$uri);
+    }
+
     public function testHost(): void
     {
         $this->runTestSet($this->tests, 'host');
