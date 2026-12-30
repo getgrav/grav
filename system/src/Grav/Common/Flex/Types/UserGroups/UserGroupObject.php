@@ -173,6 +173,12 @@ class UserGroupObject extends FlexObject implements UserGroupInterface
             return false;
         }
 
+        // A denial in a group outranks what the member's other groups grant, see UserGroupCollection::authorize().
+        // Deleting the group lifts it, which is as much a change of its members' access as writing `access` is.
+        if ($action === 'delete' && $this->hasDenial() && !$this->actorHasSuperAccess($user, $isMe)) {
+            return false;
+        }
+
         return parent::isAuthorizedOverride($user, $action, $scope, $isMe);
     }
 
@@ -186,6 +192,16 @@ class UserGroupObject extends FlexObject implements UserGroupInterface
         $access = $this->getAccess();
 
         return $access->authorize('admin.super') === true || $access->authorize('api.super') === true;
+    }
+
+    /**
+     * Whether the access map of this group denies something to its members.
+     *
+     * @return bool
+     */
+    protected function hasDenial(): bool
+    {
+        return in_array(false, $this->getAccess()->getAllActions(), true);
     }
 
     /**

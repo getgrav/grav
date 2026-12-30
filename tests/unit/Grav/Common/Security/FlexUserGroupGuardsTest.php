@@ -114,6 +114,24 @@ class FlexUserGroupGuardsTest extends \PHPUnit\Framework\TestCase
         self::assertTrue($group->authorizeFor($this->manager(), 'delete'));
     }
 
+    /** A denial outranks what the other groups of a member grant, so deleting the group would lift it. */
+    public function testManagerCannotDeleteGroupWithADenial(): void
+    {
+        $maps = [
+            ['admin' => ['super' => false]],
+            ['site' => ['login' => true], 'admin' => ['configuration' => false]],
+            ['admin.configuration' => '0'],
+            ['admin' => ['pages' => ['delete' => 'false']]],
+        ];
+        foreach ($maps as $access) {
+            $group = $this->group($access);
+
+            self::assertFalse($group->authorizeFor($this->manager(), 'delete'));
+            self::assertTrue($group->authorizeFor($this->manager(), 'update'));
+            self::assertTrue($group->authorizeFor($this->superAdmin(), 'delete'));
+        }
+    }
+
     public function testManagerCannotUpdateOrDeleteSuperAdminGroup(): void
     {
         foreach (['admin', 'api'] as $scope) {

@@ -13,6 +13,7 @@
     * The default `robots.txt` lets search engines read files in `user/media`, where Admin2's Media page stores uploads. Updates don't replace `robots.txt`, so on an existing site add `Allow: /user/media/` yourself [#4499](https://github.com/getgrav/grav/issues/4499)
     * The `[read-file]` shortcode and a form's `display` field no longer include files of another page that is unpublished or has access rules, and content Twig treats a module like the page that holds it. Files next to the page itself, in folders that are not pages, and in theme templates work as before. Needs Shortcode Core 6.2.13 and Form 9.2.18. Thanks [@SlayerSam](https://github.com/SlayerSam)
     * New accounts record when they were created, whichever way they are made (registration, the command line, classic Admin), as the API plugin already did, so a session, remember-me cookie or API token from a deleted account is not carried over to a new account with the same username. Existing accounts are not changed and stay signed in. Thanks [@inanna-malick](https://github.com/inanna-malick)
+    * With Flex accounts, deleting a user group that denies a permission takes a super admin, as changing the group's permissions already did. Thanks [@reyyanxahmed](https://github.com/reyyanxahmed)
 
 # v2.2.48
 ## 12/21/2026
