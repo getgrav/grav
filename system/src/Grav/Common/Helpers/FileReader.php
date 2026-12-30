@@ -13,6 +13,7 @@ use Grav\Common\Config\Config;
 use Grav\Common\Grav;
 use Grav\Common\Page\Interfaces\PageInterface;
 use Grav\Common\Page\Page;
+use Grav\Common\Page\PageReadRules;
 use Grav\Common\Page\Pages;
 use Grav\Common\Twig\Sandbox\PageWriteGuard;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
@@ -70,8 +71,9 @@ final class FileReader
      * Pass $page when the URI comes from a page (its content, or a form in its
      * header). Files in that page's own folder are read as usual, and files of
      * another page only when it is published and has no access rules, the rule
-     * content Twig follows (see PageWriteGuard::mayRead()). Without $page, the
-     * URI is one a theme or plugin wrote and no page is checked.
+     * content Twig follows (see PageWriteGuard::mayRead()), and its `permissions`
+     * don't deny reading it to a group that can edit $page (see PageReadRules).
+     * Without $page, the URI is one a theme or plugin wrote and no page is checked.
      *
      * @param string $uri Grav stream URI, e.g. `theme://foo.md`.
      * @param PageInterface|null $page The page that names the file.
@@ -239,7 +241,7 @@ final class FileReader
             if ($owner !== null && $owner === $reader) {
                 return true;
             }
-            if ($owner !== null && !PageWriteGuard::mayRead($owner, $reader)) {
+            if ($owner !== null && (!PageWriteGuard::mayRead($owner, $reader) || PageReadRules::isDenied($owner, $reader))) {
                 return false;
             }
 
@@ -249,7 +251,7 @@ final class FileReader
                 $source = new Page();
                 $source->init(new \SplFileInfo($file));
 
-                return PageWriteGuard::mayRead($source);
+                return PageWriteGuard::mayRead($source) && !PageReadRules::isDenied($source, $reader);
             }
 
             return true;

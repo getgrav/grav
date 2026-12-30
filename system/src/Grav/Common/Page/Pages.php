@@ -108,6 +108,10 @@ class Pages
     protected $uuids = [];
     /** @var bool Whether the running build records page ids (system.pages.uuid). */
     protected $uuid_index = false;
+    /** @var array<string,string> Pages whose own `permissions` deny reading them, by folder (see PageReadRules) */
+    protected $read_denials = [];
+    /** @var bool|null The same for `root.md`, which the cached index doesn't follow */
+    protected $root_denies_read;
     /** @var string */
     protected $check_method;
     /** @var string */
@@ -408,6 +412,8 @@ class Pages
         $this->children = [];
         $this->routes = [];
         $this->uuids = [];
+        $this->read_denials = [];
+        $this->root_denies_read = null;
         $this->uuid_index = PageIdentity::enabled();
 
         if (!$this->check_method) {
@@ -894,6 +900,10 @@ class Pages
             }
         }
 
+        if ($context['self'] instanceof PageInterface) {
+            $this->removeUnreadable($collection, $context['self']);
+        }
+
         if (isset($params['dateRange'])) {
             $start = $params['dateRange']['start'] ?? null;
             $end = $params['dateRange']['end'] ?? null;
@@ -938,6 +948,73 @@ class Pages
         }
 
         return $collection;
+    }
+
+    /**
+     * Leave out the pages $self may not show, because their `permissions` deny reading them to a
+     * group that can edit $self (see PageReadRules).
+     *
+     * A page is only denied by its own rules or by those of a page above it, so the pages with such a
+     * rule are asked first, and nothing below one that $self may show is loaded to find out.
+     *
+     * @param Collection|PageCollectionInterface $collection
+     */
+    private function removeUnreadable($collection, PageInterface $self): void
+    {
+        if (null !== $this->recurseContext) {
+            // The index is being built. A modular page is only asked for its modules' modified time then.
+            return;
+        }
+
+        $root = $this->root();
+        $this->root_denies_read ??= PageReadRules::hasDenial($root);
+        if (!$this->read_denials && !$this->root_denies_read) {
+            return;
+        }
+
+        $denied = $this->root_denies_read && PageReadRules::isDenied($root, $self);
+        $folders = [self::folderKey((string)$root->path()) => $denied];
+        $suspects = [];
+        foreach (array_keys($collection->toArray()) as $path) {
+            if ($this->isBelowDenial(self::folderKey((string)$path), $self, $folders)) {
+                $suspects[] = (string)$path;
+            }
+        }
+
+        $this->prefetch($suspects);
+        foreach ($suspects as $path) {
+            $page = $this->get($path);
+            if ($page && !PageReadRules::mayShow($page, $self)) {
+                $collection->remove($path);
+            }
+        }
+    }
+
+    /**
+     * Whether the page in $folder, or one above it, has a rule of its own that $self has to follow.
+     *
+     * @param array<string,bool> $folders Answers so far, which start with the pages root.
+     */
+    private function isBelowDenial(string $folder, PageInterface $self, array &$folders): bool
+    {
+        if (isset($folders[$folder])) {
+            return $folders[$folder];
+        }
+
+        $parent = dirname($folder);
+        $denied = $parent !== $folder && $this->isBelowDenial($parent, $self, $folders);
+        if (!$denied && isset($this->read_denials[$folder])) {
+            $page = $this->get($this->read_denials[$folder]);
+            $denied = $page && PageReadRules::isDenied($page, $self);
+        }
+
+        return $folders[$folder] = $denied;
+    }
+
+    /** Page paths mix separators on Windows, so they are compared with one kind. */
+    private static function folderKey(string $path): string
+    {
+        return DIRECTORY_SEPARATOR === '/' ? $path : str_replace(DIRECTORY_SEPARATOR, '/', $path);
     }
 
     /**
@@ -2198,9 +2275,10 @@ class Pages
         $cached = $cache->get($this->pages_cache_id);
 
         // An index cached while page ids were off has no ids to give.
-        if ($cached && $this->getVersion() === $cached[0] && (!$this->uuid_index || is_array($cached[6] ?? null))) {
+        if ($cached && $this->getVersion() === $cached[0] && (!$this->uuid_index || is_array($cached[6] ?? null)) && is_array($cached[7] ?? null)) {
             [, $this->index, $this->routes, $this->children, $taxonomy_map, $this->sort] = $cached;
             $this->uuids = $this->uuid_index ? $cached[6] : [];
+            $this->read_denials = $cached[7];
 
             /** @var Taxonomy $taxonomy */
             $taxonomy = $this->grav['taxonomy'];
@@ -2304,6 +2382,7 @@ class Pages
 
         $this->routes = [];
         $this->buildRoutes();
+        $this->findReadDenials($this->instances);
 
         // cache if needed
         if (null !== $cache) {
@@ -2320,7 +2399,7 @@ class Pages
             }
 
             // save pages, routes, taxonomy, and sort to cache
-            $cache->set($this->pages_cache_id, [$this->getVersion(), $this->index, $this->routes, $this->children, $taxonomy_map, $this->sort, $this->uuid_index ? $this->uuids : null], $ttl);
+            $cache->set($this->pages_cache_id, [$this->getVersion(), $this->index, $this->routes, $this->children, $taxonomy_map, $this->sort, $this->uuid_index ? $this->uuids : null, $this->read_denials], $ttl);
         }
     }
 
@@ -2424,6 +2503,11 @@ class Pages
             return false;
         }
 
+        // Nor does one cached by an older Grav say which pages deny reading them.
+        if (!is_array($cached[8] ?? null)) {
+            return false;
+        }
+
         // A lazy index stores true-markers instead of Page objects; the pages
         // themselves live in the per-page index store and hydrate on access.
         $lazy = !empty($cached[6]);
@@ -2435,6 +2519,7 @@ class Pages
         $this->index_store = $store;
         [, $this->index, $this->routes, $this->children, $taxonomy_map, $this->sort] = $cached;
         $this->uuids = $this->uuid_index ? $cached[7] : [];
+        $this->read_denials = $cached[8];
 
         /** @var Taxonomy $taxonomy */
         $taxonomy = $this->grav['taxonomy'];
@@ -2517,6 +2602,7 @@ class Pages
         $this->sort_lazy = false;
         $this->sort = [];
         $this->uuids = [];
+        $this->read_denials = [];
 
         /** @var Taxonomy $taxonomy */
         $taxonomy = $this->grav['taxonomy'];
@@ -2562,6 +2648,7 @@ class Pages
 
         $this->buildRoutes();
         $this->enrichChildrenIndex();
+        $this->findReadDenials($this->index);
 
         if ($this->scan_paths !== null) {
             // Cache the pages under the hash of what the scan saw rather than the hash the request
@@ -2625,14 +2712,29 @@ class Pages
 
             // Save pages, routes, taxonomy, sort and UUIDs to the selected cache.
             if ($lazy) {
-                $cached = [$this->getVersion(), $index, [], [], [], [], true, $this->uuid_index ? $this->uuids : null];
+                $cached = [$this->getVersion(), $index, [], [], [], [], true, $this->uuid_index ? $this->uuids : null, $this->read_denials];
             } else {
-                $cached = [$this->getVersion(), $index, $this->routes, $this->children, $taxonomy->taxonomy(), $this->sort, false, $this->uuid_index ? $this->uuids : null];
+                $cached = [$this->getVersion(), $index, $this->routes, $this->children, $taxonomy->taxonomy(), $this->sort, false, $this->uuid_index ? $this->uuids : null, $this->read_denials];
             }
             if ($this->isIndexShared()) {
                 $cache->saveShared($this->pages_cache_id, $cached);
             } else {
                 $cache->save($this->pages_cache_id, $cached);
+            }
+        }
+    }
+
+    /**
+     * Record which pages deny reading them, for the collections of other pages (see removeUnreadable()).
+     *
+     * @param iterable<string,mixed> $pages
+     */
+    private function findReadDenials(iterable $pages): void
+    {
+        $this->read_denials = [];
+        foreach ($pages as $path => $page) {
+            if ($page instanceof PageInterface && !$page->root() && PageReadRules::hasDenial($page)) {
+                $this->read_denials[self::folderKey((string)$path)] = (string)$path;
             }
         }
     }

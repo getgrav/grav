@@ -148,12 +148,31 @@ final class PageWriteGuard extends AbstractExtension implements NodeVisitorInter
                 }
             }
         }
+
+        // The page that holds a module answers for its own parents, and may be the one being rendered.
+        $parent = self::moduleParent($page);
+
+        return self::hasNoRules($page, $parent) && (null === $parent || self::mayRead($parent, $reader));
+    }
+
+    /**
+     * Whether anyone can open $page at its own URL, whatever is being rendered.
+     *
+     * @see mayRead()
+     */
+    public static function isOpen(PageInterface $page): bool
+    {
+        $parent = self::moduleParent($page);
+
+        return self::hasNoRules($page, $parent) && (null === $parent || self::isOpen($parent));
+    }
+
+    private static function hasNoRules(PageInterface $page, ?PageInterface $parent): bool
+    {
         if (!$page->published()) {
             return false;
         }
 
-        // The page that holds a module answers for its own parents, and may be the one being rendered.
-        $parent = self::moduleParent($page);
         $parents = null === $parent && Grav::instance()['config']->get('plugins.login.parent_acl', false);
         for ($current = $page; $current instanceof PageInterface; $current = $parents ? $current->parent() : null) {
             $header = $current->header();
@@ -162,7 +181,7 @@ final class PageWriteGuard extends AbstractExtension implements NodeVisitorInter
             }
         }
 
-        return null === $parent || self::mayRead($parent, $reader);
+        return true;
     }
 
     /**
