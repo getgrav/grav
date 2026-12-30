@@ -30,7 +30,7 @@ use Throwable;
 final class PageIndexStore
 {
     /** Meta schema version for the store file itself. */
-    private const SCHEMA = 2;
+    private const SCHEMA = 3;
 
     /** @var \PDO|\YetiDevWorks\YetiSQL\PDO */
     private $pdo;
