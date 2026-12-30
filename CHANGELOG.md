@@ -3,6 +3,7 @@
 
 1. [](#bugfix)
     * [security] Multipart `PUT` requests with more parts than PHP allows in a POST are refused, an empty or over-long boundary is ignored, and only the part headers Grav reads are kept
+    * [security] A page's blueprint is selected only by page type, never by a file path or stream, and only `.yaml` files in a blueprint, plugin or theme folder can use `data-*@`, `config-*@` and `flex-*@` fields. A blueprint kept anywhere else still loads, without those fields. Backport of the Grav 2 rules
 
 # v1.7.53.12
 ## 11/24/2026

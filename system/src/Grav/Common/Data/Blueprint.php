@@ -31,6 +31,13 @@ use function strlen;
  */
 class Blueprint extends BlueprintForm
 {
+    /**
+     * Folders whose blueprint files are the site author's, as stream URIs. Grav's own
+     * blueprints and `user://blueprints` are part of `blueprints://`, as is every folder a
+     * plugin adds to that stream.
+     */
+    public const TRUSTED_ROOTS = ['blueprints://', 'plugins://', 'themes://'];
+
     /** @var string */
     protected $context = 'blueprints://';
 
@@ -360,7 +367,79 @@ class Blueprint extends BlueprintForm
         $content = (array)$file->content();
         $file->free();
 
-        return $content;
+        // Only files in a blueprint, plugin or theme folder are the author's, and only those
+        // may name PHP callables, object methods or configuration values for their fields.
+        return self::isTrustedFile((string)$filename) ? $content : self::withoutProviders($content);
+    }
+
+    /**
+     * Whether a file is a `.yaml` file inside one of the {@see self::TRUSTED_ROOTS}.
+     *
+     * @param string $filename
+     * @return bool
+     */
+    private static function isTrustedFile(string $filename): bool
+    {
+        $realPath = realpath($filename);
+        if (!str_ends_with(strtolower($realPath ?: $filename), '.yaml')) {
+            return false;
+        }
+
+        /** @var UniformResourceLocator $locator */
+        $locator = Grav::instance()['locator'];
+
+        // A plugin or theme symlinked into its folder is a supported layout, and its real path
+        // is somewhere else. The path as the locator built it still starts with the folder, which
+        // is enough when no `..` can leave it again.
+        $isPlain = !str_contains($filename, '..');
+
+        foreach (self::TRUSTED_ROOTS as $root) {
+            if (!$locator->isStream($root)) {
+                continue;
+            }
+            foreach ($locator->findResources($root) as $folder) {
+                if ($isPlain && str_starts_with($filename, $folder . '/')) {
+                    return true;
+                }
+                $realRoot = realpath($folder);
+                // The trailing separator keeps `user/plugins` from matching `user/plugins-old`.
+                if ($realPath && $realRoot && str_starts_with($realPath, $realRoot . DIRECTORY_SEPARATOR)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Remove the `data-*@`, `config-*@` and `flex-*@` directives, in every spelling the form and
+     * the schema accept, and the `data` tables the schema reads as resolved directives.
+     *
+     * @param array $items
+     * @return array
+     */
+    private static function withoutProviders(array $items): array
+    {
+        foreach ($items as $key => $item) {
+            if (str_contains((string)$key, '@') && preg_match('/^@*(data|config|flex)/i', (string)$key)) {
+                unset($items[$key]);
+                continue;
+            }
+            if (!is_array($item)) {
+                continue;
+            }
+            if ($key === 'data' && array_filter($item, static function ($call) {
+                return is_array($call) && isset($call['action']);
+            })) {
+                unset($items[$key]);
+                continue;
+            }
+
+            $items[$key] = self::withoutProviders($item);
+        }
+
+        return $items;
     }
 
     /**

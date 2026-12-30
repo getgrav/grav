@@ -1136,6 +1136,14 @@ class Pages
             $this->blueprints = new Blueprints(self::getTypes());
         }
 
+        // The type is looked up among the page types, but Blueprint::getFiles() also takes a
+        // stream URI or the path of an existing file as the blueprint itself. The name can come
+        // from a page's `template` header or from the request, so neither selects a page blueprint.
+        // A URI of any other scheme must not reach is_file() either: PHP's own wrappers open it.
+        if (str_contains((string)$type, '://') || $this->grav['locator']->isStream($type) || is_file((string)$type)) {
+            $type = 'default';
+        }
+
         try {
             $blueprint = $this->blueprints->get($type);
         } catch (RuntimeException $e) {
