@@ -43,6 +43,15 @@ class Client
             $preferred_method = $config->get('system.gpm.method', 'auto');
         }
 
+        // The 'curl' option is only understood by CurlHttpClient; passing it to
+        // NativeHttpClient throws "Unsupported option \"curl\"". Drop it unless
+        // the selected client will actually be the curl one.
+        $uses_curl = $preferred_method === 'curl'
+            || (!in_array($preferred_method, ['fopen', 'native'], true) && extension_loaded('curl'));
+        if (!$uses_curl) {
+            unset($settings['curl']);
+        }
+
         $client = match ($preferred_method) {
             'curl' => new CurlHttpClient($settings, $connections),
             'fopen', 'native' => new NativeHttpClient($settings, $connections),
