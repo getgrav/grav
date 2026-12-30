@@ -1,8 +1,9 @@
 # v2.2.49
-## 12/25/2026
+## 12/30/2026
 
 1. [](#bugfix)
-    * [security] Updated the bundled DOM sanitizer to 1.0.23, which no longer rewrites its output after the checks (text after an inert `data:` image URL could become attributes of an inline SVG's tag), and applies its CSS checks to presentation attributes such as `mask`, so `image-set()` and `url(http:host)` there can no longer load an external resource ([GHSA-gjmj-7h64-w464](https://github.com/rhukster/dom-sanitizer/security/advisories/GHSA-gjmj-7h64-w464), [GHSA-w3pf-w5h8-wg3f](https://github.com/rhukster/dom-sanitizer/security/advisories/GHSA-w3pf-w5h8-wg3f))
+    * [security] Updated the bundled DOM sanitizer to 1.0.24, which no longer rewrites its output after the checks (text after an inert `data:` image URL could become attributes of an inline SVG's tag), and applies its CSS checks to presentation attributes such as `mask`, so `image-set()` and `url(http:host)` there can no longer load an external resource ([GHSA-gjmj-7h64-w464](https://github.com/rhukster/dom-sanitizer/security/advisories/GHSA-gjmj-7h64-w464), [GHSA-w3pf-w5h8-wg3f](https://github.com/rhukster/dom-sanitizer/security/advisories/GHSA-w3pf-w5h8-wg3f))
+    * [security] The same DOM sanitizer update removes SVG elements whose namespace declarations are not written escaped, which on servers with an older libxml2 could run script when an uploaded SVG was inlined in a page, for example with `svg_image()` ([GHSA-v56f-mw87-w87w](https://github.com/rhukster/dom-sanitizer/security/advisories/GHSA-v56f-mw87-w87w))
 
 # v2.2.48
 ## 12/21/2026
