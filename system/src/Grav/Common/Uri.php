@@ -1371,7 +1371,8 @@ class Uri implements \Stringable
         // the port the visitor actually used.
         $host_port = null;
         if (preg_match('/^(?:\[[^\]]+\]|[^:]+):(\d+)$/', $hostname, $matches)) {
-            $host_port = (int)$matches[1];
+            // Anything outside the range isn't a port, and is ignored.
+            $host_port = strlen($matches[1]) < 6 && (int)$matches[1] > 0 && (int)$matches[1] <= 65535 ? (int)$matches[1] : null;
             $hostname = substr($hostname, 0, -strlen($matches[1]) - 1);
         } else {
             // Remove port from HTTP_HOST generated $hostname
@@ -1385,12 +1386,12 @@ class Uri implements \Stringable
             $this->port = (int)$env['HTTP_X_FORWARDED_PORT'];
         } elseif (isset($env['X-FORWARDED-PORT'])) {
             $this->port = (int)$env['X-FORWARDED-PORT'];
-        } elseif ($host_port !== null) {
-            $this->port = $host_port;
         } elseif (isset($env['HTTP_CLOUDFRONT_FORWARDED_PROTO']) && $forwarded_proto) {
            // Since AWS Cloudfront does not provide a forwarded port header,
            // we have to build the port using the scheme.
             $this->port = $this->port();
+        } elseif ($host_port !== null) {
+            $this->port = $host_port;
         } elseif (isset($env['SERVER_PORT'])) {
             $this->port = (int)$env['SERVER_PORT'];
         } else {

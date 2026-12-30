@@ -5,6 +5,7 @@ use Grav\Common\Config\Config;
 use Grav\Common\Grav;
 use Grav\Common\Uri;
 use Grav\Common\Utils;
+use Grav\Framework\Uri\UriFactory;
 
 /**
  * Class UriTest
@@ -1001,6 +1002,48 @@ class UriTest extends \PHPUnit\Framework\TestCase
         self::assertSame('example.com', $uri->host());
         self::assertNull($uri->port(true));
         self::assertSame('http://example.com/foo', (string)$uri);
+    }
+
+    /** @dataProvider hostHeadersWithNoUsablePort */
+    public function testAnImpossiblePortInHttpHostIsIgnored(string $host): void
+    {
+        $env = ['HTTP_HOST' => $host, 'SERVER_PORT' => 8080, 'REQUEST_URI' => '/foo'];
+
+        $uri = new Uri($env);
+        self::assertSame('example.com', $uri->host());
+        self::assertSame(8080, $uri->port());
+        self::assertSame(8080, UriFactory::createFromEnvironment($env)->getPort());
+    }
+
+    public static function hostHeadersWithNoUsablePort(): array
+    {
+        return [['example.com:0'], ['example.com:65536'], ['example.com:99999999999999999999'], ['example.com:'], ['example.com:80a']];
+    }
+
+    public function testCloudfrontStillTakesThePortFromTheScheme(): void
+    {
+        $config = $this->grav['config'];
+        $before = $config->get('system.http_x_forwarded.protocol');
+        $config->set('system.http_x_forwarded.protocol', true);
+        try {
+            $uri = new Uri([
+                'HTTP_HOST' => 'example.com:8080',
+                'HTTP_CLOUDFRONT_FORWARDED_PROTO' => 'https',
+                'SERVER_PORT' => 8080,
+                'REQUEST_URI' => '/foo',
+            ]);
+            self::assertSame('https://example.com/foo', (string)$uri);
+        } finally {
+            $config->set('system.http_x_forwarded.protocol', $before);
+        }
+    }
+
+    public function testTheFrameworkUriTakesThePortFromHttpHostToo(): void
+    {
+        $uri = UriFactory::createFromEnvironment(['HTTP_HOST' => 'example.com:8080', 'SERVER_PORT' => 80, 'REQUEST_URI' => '/foo']);
+
+        self::assertSame('example.com', $uri->getHost());
+        self::assertSame(8080, $uri->getPort());
     }
 
     public function testHost(): void

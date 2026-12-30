@@ -1,3 +1,9 @@
+# v2.2.50
+## 12/30/2026
+
+1. [](#bugfix)
+    * Links use the port the visitor asked for when the server reports a different one, as nginx does behind Docker port mapping. A port in the host header now counts before `SERVER_PORT`. Thanks [@zeyadsleem](https://github.com/zeyadsleem) [#4501](https://github.com/getgrav/grav/pull/4501) [#1999](https://github.com/getgrav/grav/issues/1999)
+
 # v2.2.49
 ## 12/30/2026
 
