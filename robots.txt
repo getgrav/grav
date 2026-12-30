@@ -14,6 +14,7 @@ Disallow: /webserver-configs/
 Allow: /user/pages/
 Allow: /user/themes/
 Allow: /user/images/
+Allow: /user/media/
 Allow: /
 Allow: /*.css$
 Allow: /*.css?
