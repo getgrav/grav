@@ -76,11 +76,14 @@ class UriFactory
         } elseif (isset($env['SERVER_NAME'])) {
             $host = $env['SERVER_NAME'];
         }
+        // The port the visitor used is in the host header. SERVER_PORT can be
+        // an internal one, behind Docker port mapping for example.
+        $port = isset($env['SERVER_PORT']) ? (int)$env['SERVER_PORT'] : null;
+        if (preg_match('/^[^:]+:(\d{1,5})$/', (string) $host, $matches) && (int)$matches[1] > 0 && (int)$matches[1] <= 65535) {
+            $port = (int)$matches[1];
+        }
         // Remove port from HTTP_HOST generated $hostname
         $host = explode(':', (string) $host)[0];
-
-        // Build port.
-        $port = isset($env['SERVER_PORT']) ? (int)$env['SERVER_PORT'] : null;
 
         // Build path.
         $request_uri = $env['REQUEST_URI'] ?? '';

@@ -1,3 +1,10 @@
+# v2.2.50
+## 01/01/2027
+
+1. [](#bugfix)
+    * Links use the port the visitor asked for when the server reports a different one, as nginx does behind Docker port mapping. A port in the host header now counts before `SERVER_PORT`. Thanks [@zeyadsleem](https://github.com/zeyadsleem) [#4501](https://github.com/getgrav/grav/pull/4501) [#1999](https://github.com/getgrav/grav/issues/1999)
+    * Upgrading Grav from the admin no longer ends with "Grav upgrade failed: the server gave no reason" after an upgrade that finished, as it did from 2.2.48 to 2.2.49. The classes that send the answer are now loaded before the files are replaced, so old and new versions of a bundled library no longer mix. Thanks [@turbopress-de](https://github.com/turbopress-de) [#4513](https://github.com/getgrav/grav/issues/4513)
+
 # v2.2.49
 ## 12/30/2026
 
