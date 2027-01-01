@@ -737,6 +737,44 @@ ERR;
     {
         // Support install for Grav 1.6.0 - 1.6.20 by loading the original class from the older version of Grav.
         class_exists(\Grav\Console\Cli\CacheCommand::class, true);
+
+        $this->preloadClasses();
+    }
+
+    /**
+     * Load the classes the request still needs after the files are replaced.
+     *
+     * An upgrade from the admin answers the request with the new files in place. A class first loaded at that point
+     * comes from the new version and may not match what is already in memory: nyholm/psr7 1.8.3 has a Response that
+     * calls a method its MessageTrait didn't have in 1.8.2, so a finished upgrade was reported as failed.
+     */
+    private function preloadClasses(): void
+    {
+        $classes = [
+            // The response.
+            'Grav\\Framework\\Psr7\\Response',
+            'Nyholm\\Psr7\\Response',
+            'Nyholm\\Psr7\\Stream',
+            // Log messages.
+            'Grav\\Common\\Log\\RotatingStreamHandler',
+            'Grav\\Common\\Log\\LogRotator',
+            'Monolog\\LogRecord',
+            'Monolog\\DateTimeImmutable',
+            'Monolog\\JsonSerializableDateTimeImmutable',
+            'Monolog\\Formatter\\LineFormatter',
+            // Saving versions.yaml.
+            'Symfony\\Component\\Yaml\\Dumper',
+            'Symfony\\Component\\Yaml\\Escaper',
+        ];
+
+        foreach ($classes as $class) {
+            try {
+                // Classes the installed version doesn't have are skipped.
+                class_exists($class);
+            } catch (Throwable) {
+                // The upgrade itself doesn't depend on any of them.
+            }
+        }
     }
 
     private function ensureExecutablePermissions(): void
