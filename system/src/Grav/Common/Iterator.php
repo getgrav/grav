@@ -200,7 +200,8 @@ class Iterator implements \ArrayAccess, \Iterator, \Countable, \Serializable, \S
             $num = $count;
         }
 
-        $this->items = array_intersect_key($this->items, array_flip((array)array_rand($this->items, $num)));
+        // array_rand() throws on an empty array and when asked for less than one entry.
+        $this->items = $num < 1 ? [] : array_intersect_key($this->items, array_flip((array)array_rand($this->items, $num)));
 
         return $this;
     }
