@@ -2159,7 +2159,7 @@ abstract class Utils
     public static function multibyteParseUrl($url)
     {
         $enc_url = preg_replace_callback(
-            '%[^:/@?&=#]+%usD',
+            '%[^:/@?&=#\[\]]+%usD',
             static fn($matches) => urlencode((string) $matches[0]),
             $url
         );

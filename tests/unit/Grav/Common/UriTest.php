@@ -1046,6 +1046,20 @@ class UriTest extends \PHPUnit\Framework\TestCase
         self::assertSame(8080, $uri->getPort());
     }
 
+    public function testParseUrlKeepsIpv6Hosts(): void
+    {
+        $parts = Uri::parseUrl('http://[2001:db8::1]/docs');
+        self::assertSame('[2001:db8::1]', $parts['host']);
+        self::assertArrayNotHasKey('port', $parts);
+        self::assertSame('/docs', $parts['path']);
+
+        $parts = Uri::parseUrl('https://[::1]:8443/a%20b?q=[1]');
+        self::assertSame('[::1]', $parts['host']);
+        self::assertSame('8443', $parts['port']);
+        self::assertSame('/a%20b', $parts['path']);
+        self::assertSame('q=[1]', $parts['query']);
+    }
+
     public function testHost(): void
     {
         $this->runTestSet($this->tests, 'host');
