@@ -148,7 +148,11 @@ class CsvFormatter extends AbstractFormatter
                 }
             }
 
-            $value = $this->escape((string)$value);
+            $raw = (string)$value;
+            $value = $this->escape($raw);
+            if ($value === $raw && str_contains($raw, $delimiter)) {
+                $value = '"' . $raw . '"';
+            }
         }
         unset($value);
 

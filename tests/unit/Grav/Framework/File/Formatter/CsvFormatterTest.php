@@ -40,6 +40,28 @@ class CsvFormatterTest extends \PHPUnit\Framework\TestCase
         self::assertEquals('0,1,2', $lines[0]);
     }
 
+    public function testEncodeWithCustomDelimiter(): void
+    {
+        $data = [['display;name' => 'Ada;Lovelace', 'notes' => 'a "quote", here']];
+        $formatter = new CsvFormatter(['delimiter' => ';']);
+
+        self::assertSame(
+            "\"display;name\";notes\n\"Ada;Lovelace\";\"a \"\"quote\"\", here\"\n",
+            $formatter->encode($data)
+        );
+    }
+
+    public function testEncodeWithDelimiterOverride(): void
+    {
+        $formatter = new CsvFormatter(['delimiter' => ';']);
+        $data = [["display\tname" => "Ada\tLovelace", 'notes' => 'unchanged']];
+
+        self::assertSame(
+            "\"display\tname\"\tnotes\n\"Ada\tLovelace\"\tunchanged\n",
+            $formatter->encode($data, "\t")
+        );
+    }
+
     public function testEncodeEmptyData(): void
     {
         $encoded = (new CsvFormatter())->encode([]);
