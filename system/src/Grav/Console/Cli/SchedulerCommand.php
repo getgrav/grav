@@ -223,7 +223,7 @@ class SchedulerCommand extends GravCommand
             foreach ($jobs as $job) {
                 // A job that has never run has no state at all.
                 $job_state = $job_states[$job->getId()] ?? [];
-                $error = isset($job_state['error']) ? trim((string) $job_state['error']) : false;
+                $job_error = isset($job_state['error']) ? trim((string) $job_state['error']) : false;
 
                 /** @var CronExpression|null $expression */
                 $expression = $job->getCronExpression();
@@ -243,8 +243,8 @@ class SchedulerCommand extends GravCommand
                     $row[] = '<error>Invalid cron</error>';
                 }
 
-                if ($error) {
-                    $row[] = "<error>{$error}</error>";
+                if ($job_error) {
+                    $row[] = "<error>{$job_error}</error>";
                 } else {
                     $row[] = '<green>None</green>';
                 }
