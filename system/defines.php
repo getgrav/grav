@@ -9,7 +9,7 @@
 
 // Some standard defines
 define("GRAV", true);
-define("GRAV_VERSION", "2.2.50");
+define("GRAV_VERSION", "2.2.51");
 define("GRAV_SCHEMA", "2.2.46_2026-12-16_0");
 define("GRAV_TESTING", false);
 
