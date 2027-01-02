@@ -104,6 +104,8 @@ class Pages
     protected $ignore_folders;
     /** @var bool */
     protected $ignore_hidden;
+    /** @var bool Sort each folder by name when the pages are scanned */
+    protected $sorted_scan = true;
     /** @var array<string,string> Page folder for each page id (see PageIdentity), when ids are on. */
     protected $uuids = [];
     /** @var bool Whether the running build records page ids (system.pages.uuid). */
@@ -405,6 +407,7 @@ class Pages
         $this->ignore_files = (array)$config->get('system.pages.ignore_files');
         $this->ignore_folders = (array)$config->get('system.pages.ignore_folders');
         $this->ignore_hidden = (bool)$config->get('system.pages.ignore_hidden');
+        $this->sorted_scan = (bool)$config->get('system.pages.sorted_scan', true);
         $this->fire_events = (bool)$config->get('system.pages.events.page');
 
         $this->instances = [];
@@ -2916,8 +2919,8 @@ class Pages
     /**
      * List a folder for the pages scan: entry name => 'd' for folders, 'f' for everything else.
      *
-     * Broken symlinks are left out. When the last scan recorded this folder with the same
-     * modification time, and the folder was not modified in the second that scan listed it,
+     * Sorted by name unless `pages.sorted_scan` is off. Broken symlinks are left out.
+     * When the last scan recorded this folder with the same modification time, and the folder was not modified in the second that scan listed it,
      * its listing is reused instead of reading the folder again: adding, removing or renaming
      * an entry always changes the folder's time.
      *
@@ -2947,6 +2950,13 @@ class Pages
 
         if ($this->scan_folders !== null && $time !== false) {
             $this->scan_folders[$directory] = $known;
+        }
+
+        if ($this->sorted_scan) {
+            // Each file system lists a folder in its own order. Sort by name, as media and Flex pages do, so the
+            // same pages give the same site on every server. The first sort settles names that differ only in case.
+            ksort($entries, SORT_STRING);
+            ksort($entries, SORT_NATURAL | SORT_FLAG_CASE);
         }
 
         return $entries;

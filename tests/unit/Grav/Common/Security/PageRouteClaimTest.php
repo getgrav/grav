@@ -89,11 +89,33 @@ class PageRouteClaimTest extends \PHPUnit\Framework\TestCase
     /**
      * Folder and slug routes are both the place of a page in the page tree: between them the page indexed last
      * still has the route. `06.about` has the slug `company` and `07.company` the slug `about`.
+     *
+     * The test puts the pages in order itself, to check that the order is all that decides.
+     *
+     * @dataProvider indexOrders
      */
-    public function testFolderAndSlugRoutesAreEqualClaims(): void
+    public function testFolderAndSlugRoutesAreEqualClaims(string $last, string $title): void
     {
-        self::assertSame('Company', $this->pages->find('/about', true)->title());
-        self::assertSame('Company', $this->pages->find('/company', true)->title());
+        $index = new ReflectionProperty($this->pages, 'index');
+        $pages = $index->getValue($this->pages);
+        $path = current(preg_grep('~/' . preg_quote($last, '~') . '$~', array_keys($pages)));
+        $page = $pages[$path];
+        unset($pages[$path]);
+        $index->setValue($this->pages, $pages + [$path => $page]);
+
+        (new ReflectionProperty($this->pages, 'routes'))->setValue($this->pages, []);
+        (new ReflectionMethod($this->pages, 'buildRoutes'))->invoke($this->pages);
+
+        self::assertSame($title, $this->pages->find('/about', true)->title());
+        self::assertSame($title, $this->pages->find('/company', true)->title());
+    }
+
+    public static function indexOrders(): array
+    {
+        return [
+            'company indexed last' => ['07.company', 'Company'],
+            'about indexed last' => ['06.about', 'About'],
+        ];
     }
 
     public function testLastPageStillWinsBetweenEqualClaims(): void

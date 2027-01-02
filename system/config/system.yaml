@@ -46,6 +46,7 @@ pages:
     by: default                                  # Order pages by "default", "alpha" or "date"
     dir: asc                                     # Default ordering direction, "asc" or "desc"
   order_digits: 2                                # Zero-pad width of folder order prefix (1-6). Default 2 = "05.foo". Use 3 for "005.foo".
+  sorted_scan: true                              # Read page folders by name, so category and tag listings and pages that claim the same URL come out the same on every server. Set to false for the order of the server's file system, as before Grav 2.2.52
   list:
     count: 20                                    # Default item count per page
   dateformat:

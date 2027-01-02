@@ -211,6 +211,18 @@ form:
                 asc: PLUGIN_ADMIN.ASCENDING
                 desc: PLUGIN_ADMIN.DESCENDING
 
+            pages.sorted_scan:
+              type: toggle
+              label: PLUGIN_ADMIN.SORTED_SCAN
+              help: PLUGIN_ADMIN.SORTED_SCAN_HELP
+              highlight: 1
+              default: 1
+              options:
+                1: PLUGIN_ADMIN.YES
+                0: PLUGIN_ADMIN.NO
+              validate:
+                type: bool
+
             pages.order_digits:
               type: select
               size: x-small

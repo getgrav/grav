@@ -1,3 +1,9 @@
+# v2.2.52
+## 01/02/2027
+
+1. [](#bugfix)
+    * Pages are read in the same order on every server, by folder name. Before, the order came from the server's file system, so after moving a site to another server, posts with the same date or title in a category or tag listing could swap places, and a different page could answer a URL that two pages claim, one by its slug and one by its folder. If a site needs its old order back, turn off **Read folders by name** in the system configuration (`system.pages.sorted_scan: false`)
+
 # v2.2.51
 ## 01/02/2027
 
