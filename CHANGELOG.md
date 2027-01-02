@@ -1,3 +1,12 @@
+# v2.2.51
+## 01/02/2027
+
+1. [](#bugfix)
+    * `page.collection.random()` gives an empty list when the collection has no pages, or when asked for 0 of them, instead of breaking the page with an error. Thanks [@DungNguyen2203](https://github.com/DungNguyen2203) [#4509](https://github.com/getgrav/grav/pull/4509) [#4507](https://github.com/getgrav/grav/issues/4507)
+    * `bin/grav scheduler --details` no longer ends with a fatal error when the last job in the list has failed, and `-r some-job -d` returns an error code when that job fails, as it does without `-d`. Thanks [@DungNguyen2203](https://github.com/DungNguyen2203) [#4508](https://github.com/getgrav/grav/pull/4508) [#4506](https://github.com/getgrav/grav/issues/4506)
+    * CSV files written with a delimiter other than a comma, such as `;` or a tab, put quotes around values and headers that contain that delimiter, so they read back into the same columns. Thanks [@DungNguyen2203](https://github.com/DungNguyen2203) [#4511](https://github.com/getgrav/grav/pull/4511) [#4510](https://github.com/getgrav/grav/issues/4510)
+    * Markdown links and images to an IPv6 address without a port, such as `http://[2001:db8::1]/docs`, keep the whole address. Thanks [@farisbasha](https://github.com/farisbasha) [#4512](https://github.com/getgrav/grav/pull/4512)
+
 # v2.2.50
 ## 01/01/2027
 
