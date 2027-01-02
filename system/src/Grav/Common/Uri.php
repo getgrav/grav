@@ -1070,7 +1070,7 @@ class Uri implements \Stringable
         $url = preg_replace('/([^:])(\/{2,})/', '$1/', $url);
 
         $encodedUrl = preg_replace_callback(
-            '%[^:/@?&=#]+%usD',
+            '%[^:/@?&=#\[\]]+%usD',
             static fn($matches) => rawurlencode((string) $matches[0]),
             (string) $url
         );
