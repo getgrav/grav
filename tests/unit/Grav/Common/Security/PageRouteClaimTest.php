@@ -90,8 +90,7 @@ class PageRouteClaimTest extends \PHPUnit\Framework\TestCase
      * Folder and slug routes are both the place of a page in the page tree: between them the page indexed last
      * still has the route. `06.about` has the slug `company` and `07.company` the slug `about`.
      *
-     * Pages are indexed in the order the file system lists their folders, which is by name on macOS and any
-     * order on Linux, so the test puts them in order itself.
+     * The test puts the pages in order itself, to check that the order is all that decides.
      *
      * @dataProvider indexOrders
      */
