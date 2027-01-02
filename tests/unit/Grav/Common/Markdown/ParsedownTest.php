@@ -572,6 +572,26 @@ class ParsedownTest extends \PHPUnit\Framework\TestCase
         );
     }
 
+    public function testExternalLinksToIpv6Hosts(): void
+    {
+        self::assertSame(
+            '<p><a href="http://[2001:db8::1]/docs">docs</a></p>',
+            $this->parsedown->text('[docs](http://[2001:db8::1]/docs)')
+        );
+        self::assertSame(
+            '<p>Open <a href="http://[::1]/">local</a> here</p>',
+            $this->parsedown->text('Open [local](http://[::1]/) here')
+        );
+        self::assertSame(
+            '<p>See <a href="https://[2001:db8::1]:8443/status?full=1">status</a></p>',
+            $this->parsedown->text('See [status](https://[2001:db8::1]:8443/status?full=1)')
+        );
+        self::assertSame(
+            '<p><img src="http://[2001:db8::1]/chart.png" alt="chart" /></p>',
+            $this->parsedown->text('![chart](http://[2001:db8::1]/chart.png)')
+        );
+    }
+
     public function testExternalLinksSubDir(): void
     {
         $this->uri->initializeWithUrlAndRootPath('http://testing.dev/subdir/item2/item2-2', '/subdir')->init();

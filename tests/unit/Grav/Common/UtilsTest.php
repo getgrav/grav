@@ -751,6 +751,18 @@ class UtilsTest extends \PHPUnit\Framework\TestCase
         self::assertSame('//foo.com?param=x', Utils::url('//foo.com?param=x'));
     }
 
+    public function testMultibyteParseUrlKeepsIpv6Hosts(): void
+    {
+        self::assertSame(
+            ['scheme' => 'http', 'host' => '[2001:db8::1]', 'path' => '/docs'],
+            Utils::multibyteParseUrl('http://[2001:db8::1]/docs')
+        );
+        self::assertSame(
+            ['scheme' => 'https', 'host' => '[::1]', 'port' => '8443', 'path' => '/ü', 'query' => 'a=[1]'],
+            Utils::multibyteParseUrl('https://[::1]:8443/ü?a=[1]')
+        );
+    }
+
     public function testShippedDangerousExtensionsRefuseRenderedXmlFormats(): void
     {
         /** @var \Grav\Common\Config\Config $config */
